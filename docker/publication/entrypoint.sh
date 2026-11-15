@@ -1,6 +1,6 @@
 #!/bin/sh
 set -eu
-mkdir -p /var/published/db
+mkdir -p /var/published/db /var/published/data
 uvicorn backend.main:app --app-dir /workspace --host 127.0.0.1 --port 8081 &
 child=$!
 trap 'kill "$child" 2>/dev/null || true' TERM INT EXIT

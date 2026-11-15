@@ -45,7 +45,8 @@ COPY backend/ ./backend/
 COPY --from=frontend /src/frontend/dist ./frontend/dist/
 COPY platform/front.py platform/entrypoint.sh /opt/publication/
 
-RUN chmod 755 /opt/publication/entrypoint.sh
+RUN ln -s /var/published/data /workspace/backend/data \
+    && chmod 755 /opt/publication/entrypoint.sh
 
 USER 10001:10001
 
