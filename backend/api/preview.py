@@ -21,6 +21,7 @@ from backend.core.preview_backend import backend
 from backend.domain.preview import forward_secret
 from backend.domain.preview_diagnosis import diagnose
 from backend.domain import preview_env, tenant_ai
+from backend.api.google_drive import platform_environment
 
 router = APIRouter(prefix="/api/projects")
 
@@ -129,7 +130,10 @@ def launch_environment(request, project_id, tenant_id):
         saved = db.scalar(select(Project.preview_env).where(Project.id == str(project_id)))
         row = db.get(TenantAiSettings, str(tenant_id)) if tenant_id else None
         tenant = tenant_ai.environment(row, request.app.state.settings.tenant_secret_key.get_secret_value())
-    return tenant_ai.layered(tenant, preview_env.as_environment(saved))
+        drive = platform_environment(request, db, tenant_id) if tenant_id else {}
+    plain, secret, wif = tenant_ai.layered(tenant, preview_env.as_environment(saved))
+    # プラットフォームが決める値は、プロジェクトの指定より後に置いて必ず勝たせる。
+    return {**plain, **drive}, secret, wif
 
 
 def stored_environment(request, project_id) -> dict:

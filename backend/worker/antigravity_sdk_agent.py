@@ -134,7 +134,7 @@ async def gemini_turn(workspace: Path, model: str, specification, instruction, p
                       thinking_level="", notes="", text=None, installer=None, **sdk) -> dict:
     """生成エージェントから呼ぶ入口。text を渡すと、その依頼文でそのまま回す（検査の失敗を戻す修正）。"""
     prompt = text if text is not None else (
-        (instruction_prompt(instruction) if instruction else generation_prompt(specification)) + notes)
+        (instruction_prompt(instruction, specification) if instruction else generation_prompt(specification)) + notes)
     files = attached(workspace) if attachments.documents(workspace) else []
     return await run(workspace, prompt=[prompt, *files] if files else prompt, model=model,
                      progress=progress, thinking_level=thinking_level, installer=installer, **sdk)

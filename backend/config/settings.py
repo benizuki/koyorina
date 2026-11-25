@@ -69,6 +69,10 @@ class Settings(BaseSettings):
     def local_client_host_set(self) -> set[str]:
         return {item.strip() for item in self.local_client_hosts.split(",") if item.strip()}
 
+    # 生成アプリのバックエンドがKoyorinaへ届くURL（Googleドライブ連携の内部API用）。空なら、
+    # アプリへ KOYORINA_INTERNAL_URL を渡さない。プレビュー・公開版のPodから届く名前を指定する。
+    koyorina_internal_url: str = ""
+
     @property
     def apps_suffix(self) -> str:
         return app_hosts.host_suffix(self.app_origin, self.app_host_suffix)

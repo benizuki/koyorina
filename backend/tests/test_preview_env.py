@@ -13,9 +13,9 @@ def entry(name, value=None, secret=False):
 
 def test_reserved_names_come_from_the_runtime_itself():
     """向こうにキーが増えても、こちらの守りが遅れないようにする。"""
-    from backend.domain.preview import PACKAGE_SOURCE, package_source
+    from backend.domain.preview import PACKAGE_SOURCE, PLATFORM_ADDED, package_source
     assert preview_env.RESERVED == (set(runtime_environment(UUID(int=0), "", "", "", "", ""))
-                                    | set(PACKAGE_SOURCE))
+                                    | set(PACKAGE_SOURCE) | set(PLATFORM_ADDED))
     # 取得元は未設定でも予約する。値が空なら渡さないので、名前だけでは守れない。
     assert not package_source()
     assert set(package_source("https://npm.example", "7", "https://pypi.example/simple/")) \

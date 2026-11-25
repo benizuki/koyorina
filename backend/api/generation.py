@@ -18,8 +18,8 @@ from backend.core.generation_client import controller
 from backend.domain.generation import (CodeBundle, GENERATION_ERRORS, artifact_path_is_allowed,
                                        code_bundle_from_zip, conventions, gemini_settings,
                                        model_settings, validation_problems)
-from backend.domain import attachments, tenant_ai
-from backend.domain.projects import LlmAvailability, ProjectInput, project_tables
+from backend.domain import attachments, google_drive, tenant_ai
+from backend.domain.projects import GoogleDriveAvailability, LlmAvailability, ProjectInput, project_tables
 from backend.api.projects import admin_needs_support, administered, editable, readable, working
 from backend.api.support import require_support
 from backend.domain.roles import can_manage
@@ -260,6 +260,10 @@ async def dispatch(request, db, user, project, spec, instruction=None, choice=No
     # テナントに生成アプリ用のGeminiがあれば、使ってよいことだけを仕様に添える。
     if summary := tenant_ai.llm_summary(db.get(TenantAiSettings, project.tenant_id)):
         spec = spec.model_copy(update={"llm": LlmAvailability(**summary)})
+    # テナントでGoogleドライブ連携を使えるなら、使ってよいことと、使い方（スキル）へ導く印を添える。
+    from backend.api.google_drive import system_value, tenant_setting
+    if google_drive.available(system_value(db), tenant_setting(db, project.tenant_id)):
+        spec = spec.model_copy(update={"google_drive": GoogleDriveAvailability()})
     snapshot = spec.model_dump()
 
     # いま添えている資料をこの依頼に結び付ける。実行環境側は使い終わったら切り離す。

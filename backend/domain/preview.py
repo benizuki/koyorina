@@ -148,6 +148,9 @@ def dependency_digest(workspace: Path) -> str:
 # 値を持つものだけを渡すが、名前は常に予約する（未設定の環境で、画面から
 # 取得元を差し替えられてしまうことがないように）。
 PACKAGE_SOURCE = ("NPM_CONFIG_REGISTRY", "NPM_CONFIG_MIN_RELEASE_AGE", "UV_DEFAULT_INDEX")
+# 起動のときに別の経路でプラットフォームが足す値（runtime_environment には入らない）。
+# Googleドライブ連携の内部URL（domain/google_drive.environment）。画面から上書きさせない。
+PLATFORM_ADDED = ("KOYORINA_INTERNAL_URL",)
 
 
 def package_source(npm_registry: str = "", npm_min_release_age: str = "",

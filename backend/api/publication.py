@@ -17,6 +17,8 @@ from backend.core.publication_client import call
 from backend.core.cluster import clean_log_line
 from backend.core import cluster as cluster_reader
 from backend.core.secret_box import open_, seal, SecretBoxUnavailable
+from backend.api.google_drive import platform_environment
+from backend.core import drive_selections
 from backend.domain import departments as hierarchy, preview_env
 from backend.domain.publication import (published_secret, ACTIVE_BUILDS, image_reference, permitted, retention,
                                         snapshot, PublicationResources)
@@ -403,8 +405,12 @@ def environment(request, project_id):
     with request.app.state.sessions() as db:
         row = db.get(AppPublication, str(project_id))
         saved = row.environment if row else []
+        project = db.get(Project, str(project_id))
+        drive = platform_environment(request, db, project.tenant_id) if project else {}
     key = request.app.state.settings.tenant_secret_key.get_secret_value()
-    return {e['name']: open_(key, e['value']) if e['secret'] else e['value'] for e in saved}
+    values = {e['name']: open_(key, e['value']) if e['secret'] else e['value'] for e in saved}
+    # プラットフォームが決める値は、利用者の指定より後に置いて必ず勝たせる。
+    return {**values, **drive}
 
 
 @router.post('/api/projects/{project_id}/publication', status_code=202)
@@ -486,6 +492,8 @@ async def stop(project_id: UUID, request: Request):
             pub = db.get(AppPublication, project.id)
             if pub:
                 pub.status = 'stopped'
+            # 公開を止めたアプリが、利用者のGoogleドライブから受けていた選択は無効にする。
+            drive_selections.revoke_for_project(db, project.id, 'published')
             db.add(PublicationEvent(project_id=project.id, actor_id=user.id, action='stop'))
             db.add(Audit(actor_id=user.id, action='publication.stopped', resource_id=project.id))
             db.commit()
@@ -686,6 +694,7 @@ async def operation_delete(project_id: UUID, request: Request):
         pub = db.get(AppPublication, project.id, with_for_update=True)
         if pub:
             db.execute(delete(PublicationGrant).where(PublicationGrant.project_id == project.id))
+            drive_selections.revoke_for_project(db, project.id, 'published')
             db.delete(pub)
         db.add(PublicationEvent(project_id=project.id, actor_id=user.id, action='delete'))
         db.add(Audit(actor_id=user.id, action='publication.deleted', resource_id=project.id))

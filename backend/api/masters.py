@@ -10,6 +10,7 @@ from sqlalchemy.exc import IntegrityError
 from starlette.concurrency import run_in_threadpool
 from typing import Literal
 from backend.core import cluster as cluster_reader
+from backend.core import google_grants
 from backend.core.auth import actor, get_db
 from backend.core.db import (AppBuild, Audit, Department, GenerationJob, Project, PublicationGrant, Tenant,
                              TenantAiSettings, User, UserTenant, UserTenantRole)
@@ -539,6 +540,9 @@ def user_update(user_id: UUID, payload: UserInput, request: Request, db: Session
         raise HTTPException(409, "そのメールアドレスは別の利用者が使っています。")
     user.email, user.display_name, user.role, user.enabled = email, payload.display_name, role, payload.enabled
     user.codex_enabled = payload.codex_enabled
+    if not payload.enabled:
+        # 停止した利用者のGoogleドライブ連携は残さない（Googleへも失効を依頼する）。
+        google_grants.disconnect(db, [user.id], request.app.state.settings.tenant_secret_key.get_secret_value())
     user.department_id = department_of(db, payload)
     user.google_subject = payload.google_subject or None
     if payload.tenants is not None:
@@ -560,6 +564,7 @@ def user_delete(user_id: UUID, request: Request, db: Session = Depends(get_db)):
     if (db.scalar(select(Project.id).where(Project.owner_id == user.id).limit(1))
             or db.scalar(select(GenerationJob.id).where(GenerationJob.owner_id == user.id).limit(1))):
         raise HTTPException(409, "作成アプリまたは生成履歴があるため削除できません。利用を停止してください。")
+    google_grants.disconnect(db, [user.id], request.app.state.settings.tenant_secret_key.get_secret_value())
     db.delete(user)
     db.add(Audit(actor_id=admin.id, action="user.deleted", resource_id=str(user_id)))
     try:

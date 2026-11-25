@@ -279,3 +279,23 @@ export interface RegistrySettings {
 export interface RegistryIdentity { issuer: string; jwks: object; writer_subject: string; reader_subject: string }
 
 export interface BuildDockerfile { dockerfile: string; recorded: boolean }
+
+/** Googleドライブ連携のシステム設定。シークレットは値を返さず、設定済みかだけ分かる。 */
+export interface SystemGoogleDrive {
+  enabled: boolean; client_id: string; picker_api_key: string; project_number: string
+  client_secret_configured: boolean; secrets_available: boolean
+  /** Googleのクライアントに登録するリダイレクトURI（Koyorina本体の1つだけ）と、求めるスコープ。 */
+  redirect_uri: string; scope: string
+}
+/** テナントから見たGoogleドライブ連携。テナント自身のOAuthクライアントを持てる。
+ *  effective_client_id は、いま実際に使われるクライアント（組織の管理者が許可する対象）。 */
+export interface TenantGoogleDrive {
+  enabled: boolean; own_client: boolean; client_id: string; client_secret_configured: boolean
+  picker_api_key: string; project_number: string
+  system_enabled: boolean; available: boolean; effective_client_id: string
+  secrets_available: boolean; redirect_uri: string; scope: string
+}
+export interface TenantGoogleDriveInput {
+  enabled: boolean; own_client: boolean; client_id: string
+  picker_api_key: string; project_number: string
+}

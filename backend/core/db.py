@@ -83,6 +83,60 @@ class TenantAiSettings(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, onupdate=now)
 
 
+class TenantGoogleDriveSetting(Base):
+    """テナントのアプリでGoogleドライブ連携を使えるか。OAuthクライアントはシステム共通（docs/google-drive-broker.md）。"""
+    __tablename__ = "tenant_google_drive_settings"
+    tenant_id: Mapped[str] = mapped_column(ForeignKey("tenants.id", ondelete="CASCADE"), primary_key=True)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=False)
+    # テナント自身のOAuthクライアント。組織が自分のGCPプロジェクトで作る（同意画面は「内部」）。
+    # 使わないときは空。クライアントは テナント自身 → システム共通 の順に使う。
+    own_client: Mapped[bool] = mapped_column(Boolean, default=False)
+    client_id: Mapped[str] = mapped_column(String(120), default="")
+    client_secret_encrypted: Mapped[str | None] = mapped_column(Text, nullable=True)
+    picker_api_key: Mapped[str] = mapped_column(String(120), default="")
+    project_number: Mapped[str] = mapped_column(String(20), default="")
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, onupdate=now)
+
+
+class GoogleDriveGrant(Base):
+    """利用者がGoogleドライブ連携に同意した記録。リフレッシュトークンは暗号化して持つ。
+
+    アクセストークンは保存しない（使うたびに交換する）。利用者×OAuthクライアントで1行
+    （テナントごとにクライアントが違っても、別のテナントの同意を上書きしない）。
+    仕様は docs/google-drive-broker.md。
+    """
+    __tablename__ = "google_drive_grants"
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    client_id: Mapped[str] = mapped_column(String(120), primary_key=True)
+    refresh_token_encrypted: Mapped[str] = mapped_column(Text)
+    scope: Mapped[str] = mapped_column(String(500))
+    # Googleアカウントの識別子（permissionId）。メールアドレスは持たない。
+    google_subject: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    # Google側で取り消された、またはスコープが足りなくなった。再同意が要る。
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class GoogleDriveSelection(Base):
+    """アプリがGoogleドライブから受けた選択。アプリへ渡すのはidだけで、ファイルIDは持たせない。
+
+    drive.file はOAuthクライアント単位で効くため、他のアプリが選んだファイルに届かないよう、
+    アプリが読めるのは自分のプロジェクト・自分の利用者の、期限内で取り消されていない行だけにする。
+    """
+    __tablename__ = "google_drive_selections"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    kind: Mapped[str] = mapped_column(String(20))  # preview / published
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    file_id: Mapped[str] = mapped_column(String(100))
+    name: Mapped[str] = mapped_column(String(300))
+    mime_type: Mapped[str] = mapped_column(String(150))
+    is_folder: Mapped[bool] = mapped_column(Boolean, default=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
 class UserTenant(Base):
     """利用者はいくつのテナントにも属せる。身元はグループで1つなので、行を足すだけでよい。"""
     __tablename__ = "user_tenants"

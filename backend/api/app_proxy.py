@@ -11,6 +11,7 @@ import httpx
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import RedirectResponse, Response
 from starlette.concurrency import run_in_threadpool
+from backend.domain.drive_delegation import grant_headers
 from backend.core.app_session import handoff_redirect, navigation, placement, relocate, served_base, viewer
 from backend.domain.roles import can_manage, tenant_role
 from backend.core.db import Project
@@ -115,6 +116,8 @@ async def proxy(project_id: UUID, path: str, request: Request):
 
     headers = request_headers(request.headers.items(), identifier, request.app.state.session_cookie)
     headers.update(identity_headers(forward_secret(identifier, settings.app_session_secret), identity))
+    # Googleドライブ連携を使うアプリが、いま要求している利用者の分だけ操作を頼めるようにする。
+    headers.update(grant_headers(settings.app_session_secret, identity["id"], identifier, "preview"))
     target = f"{base}/{path}"
 
     if request.url.query:

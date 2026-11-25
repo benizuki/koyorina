@@ -11,6 +11,10 @@ ingress:
   className: traefik
   annotations: {}
 
+# 生成アプリが、Googleドライブ連携の内部APIを呼ぶためのKoyorina本体のURL。
+# 空ならクラスタ内のService（http://<release>.<release>.svc）を使う。
+koyorinaInternalUrl: ""
+
 # app / agent / preview-runtime イメージの置き場（レジストリのホスト名のみ）。
 registry: registry.example.com
 

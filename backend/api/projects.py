@@ -240,7 +240,7 @@ def create_project(payload: ProjectInput, request: Request, tenant_id: UUID | No
         raise HTTPException(403, "アプリを作れるのは開発の役割を持つ利用者だけです。")
     # テナントは仕様（ProjectInput）ではなく置き場の区分。生成への入力には混ぜない。
     project = Project(owner_id=user.id, tenant_id=chosen_tenant(db, user, tenant_id),
-                      **payload.model_dump(exclude={"llm"}))
+                      **payload.model_dump(exclude={"llm", "google_drive"}))
     db.add(project)
     db.flush()
     db.add(Audit(actor_id=user.id, action="project.created", resource_id=project.id))
@@ -306,7 +306,7 @@ def update_project(project_id: UUID, payload: UpdateInput, request: Request, db:
         raise HTTPException(409, "別の画面で更新されています。再読み込みしてください。")
     if project.status not in {"draft", "approved"}:
         raise HTTPException(409, "実行中の仕様は編集できません。")
-    for key, value in payload.model_dump(exclude={"revision", "llm"}).items():
+    for key, value in payload.model_dump(exclude={"revision", "llm", "google_drive"}).items():
         setattr(project, key, value)
     project.revision += 1
     project.approved_revision = None

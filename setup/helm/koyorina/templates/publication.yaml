@@ -278,6 +278,14 @@ spec:
   egress:
     - to: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: kube-system}}}]
       ports: [{protocol: UDP, port: 53}, {protocol: TCP, port: 53}]
+    # Googleドライブ連携: アプリのバックエンドが、Koyorina本体の内部API（/internal/google/）だけを呼ぶ。
+    # NetworkPolicyはパスを絞れない。本体は内部URLのホスト宛てには /internal/google/ しか返さないが、
+    # Hostヘッダーはアプリが決められるので、これは誤接続を防ぐだけで、境界ではない。
+    # 境界は、本体の他のAPIがすべて利用者の認証を要することと、内部APIが委任＋合言葉を要すること。
+    - to:
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: {{ .Release.Name }}}}
+          podSelector: {matchLabels: {app: {{ .Release.Name }}}}
+      ports: [{protocol: TCP, port: 8080}]
     - to: [{ipBlock: {cidr: 0.0.0.0/0, except: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16]}}]
       ports: [{protocol: TCP, port: 443}]
 {{- if $pub.ciliumEnabled }}

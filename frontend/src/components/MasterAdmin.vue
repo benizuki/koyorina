@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import SystemRegistry from '@/components/SystemRegistry.vue'
 import SystemLlmSettings from '@/components/SystemLlmSettings.vue'
+import SystemGoogleDrive from '@/components/SystemGoogleDrive.vue'
 import TenantSettings from '@/components/TenantSettings.vue'
 import DepartmentMaster from '@/components/DepartmentMaster.vue'
 import { computed, onMounted, ref, watch } from 'vue'
@@ -343,7 +344,13 @@ const claimText = (claim: { status: string; used_bytes: number; requested_bytes:
   </template>
 
   <SystemRegistry v-if="tab === 'registry'" />
-  <SystemLlmSettings v-if="tab === 'ai-settings'" />
+  <template v-if="tab === 'ai-settings'">
+    <SystemLlmSettings />
+    <v-card class="pa-6 mt-4" border>
+      <h2>Googleドライブ連携</h2>
+      <SystemGoogleDrive />
+    </v-card>
+  </template>
 
   <template v-if="tab === 'support'">
     <div class="page-heading mb-4">

@@ -311,6 +311,42 @@ Koyorina の外で単体配備することになったら、そのときに改�
 - `llm.available` が無い、または `false` のときは、要件にあっても Gemini を組み込まない。
   代わりに `NEXT:` 行で「テナントに Gemini の設定が必要」と伝える。
 
+## Googleドライブから読み込む機能
+
+要件が「Googleドライブのファイルやフォルダを読み込む」ことを含むときは、**必ず**
+`google-drive-integration` スキル（`.agents/skills/google-drive-integration/SKILL.md`）に従う。
+仕様 JSON の `google_drive.available` が `true` のときだけ組み込む。
+
+- **アプリは Google の資格情報を持たない。** サービスアカウント、APIキー、アプリ独自の OAuth クライアント、
+  Google ログインは作らない。「管理者が共有フォルダをアプリへ共有する」「共有フォルダのIDを設定する」
+  方式も作らない。同意（OAuth）・トークン・取得は Koyorina が仲介する。
+- 利用者が、自分の Google アカウントで開けるファイル・フォルダの共有リンクまたはIDを貼る。バックエンドは
+  それを Koyorina へ渡し（`DriveClient.request_selection`）、返った確認画面のURLを、画面がポップアップで開く。
+  利用者がそこで「許可する」を押して初めて指定が成立する。アプリが読めるのは、許可されたもの
+  （フォルダなら配下）だけ。読み取り専用。確認画面を省く作りにしない。
+- 呼び出しには、受けた要求の `X-Forge-Drive-Grant` ヘッダーをそのまま添える。保存せず、ログへ出さず、
+  別の要求へ持ち越さない。`X-Forge-Auth` の照合は従来どおり先に行う。
+- 環境変数 `KOYORINA_INTERNAL_URL` が無いとき（連携が使えないテナント）は、この機能だけを止め、
+  「管理者に有効化を依頼してください」と分かるようにする。アプリの起動は止めない。
+- `google_drive.available` が無い、または `false` のときは、要件にあっても Drive の読み取りを組み込まない。
+  ファイルのアップロードで代える設計にし、`NEXT:` 行で「テナントで Google ドライブ連携を有効にする必要」を伝える。
+- `pyproject.toml` の `dependencies` に `httpx` を入れる。
+- ファイルの名前・内容・共有リンクをログへ出さない（「ログとエラー」の節を守る）。
+
+スキルを読めないときは、次の内部API（`KOYORINA_INTERNAL_URL` の下。ヘッダーは `X-Forge-Drive-Grant` と
+`X-Forge-Auth`）を、同じ意味で呼ぶクライアントを `httpx` で書く。
+
+| 呼び出し | 返るもの |
+|---|---|
+| `GET /internal/google/connection` | `{connected, connect_url}`。`connected` が false なら `connect_url` をポップアップで開く |
+| `POST /internal/google/selections` `{"reference": "共有リンクまたはID"}` | `{confirm_url}`。ポップアップで開く。許可されると `postMessage` で `{type: "koyorina.drive.selected", selections}`、やめると `koyorina.drive.cancelled` が届く（`event.origin` を `confirm_url` のオリジンと照合する） |
+| `GET /internal/google/selections` / `DELETE /internal/google/selections/{id}` | 許可された指定の一覧 `{selections: [{id, name, mime_type, is_folder, …}]}` / 取り消し |
+| `GET /internal/google/selections/{id}/children?ref=&page_token=` | フォルダ直下 `{items: [{ref, name, mime_type, is_folder, size}], next_page_token}` |
+| `GET /internal/google/selections/{id}/content?ref=&format=` | ファイルの内容（Google形式は `format` で書き出し。1ファイル50MBまで） |
+
+エラーは `{"error": 日本語}` と状態コード。`409` かつ応答ヘッダー `X-Koyorina-Needs-Consent: true` は、
+同意が要るという意味（`connect_url` を開いてから、やり直す）。
+
 ## 成果物の制約（Koyorina の受け取り検査）
 
 生成が終わると、Koyorina が作業場所を次の条件で機械的に検査する。**1つでも外れると、

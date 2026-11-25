@@ -142,6 +142,16 @@ class LlmAvailability(BaseModel):
     backend: Literal["gemini_api", "vertex"]
 
 
+class GoogleDriveAvailability(BaseModel):
+    """テナントでGoogleドライブ連携が使えるか。生成AIが「使ってよい」と分かるための印。
+
+    接続先や秘密は入れない。アプリはKoyorinaの仲介を通し、Googleの資格情報を持たない（AGENTS.md）。
+    仕様として保存はせず、生成を依頼するときにテナントの設定から付ける。
+    """
+    model_config = ConfigDict(extra="forbid")
+    available: bool = True
+
+
 class ProjectInput(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     name: str = Field(min_length=1, max_length=80)
@@ -161,6 +171,7 @@ class ProjectInput(BaseModel):
     creation_profile: CreationProfile | None = Field(default=None, exclude_if=lambda value: value is None)
     # 生成の依頼時にだけ付ける（保存しない）。画面から送られても無視する。
     llm: LlmAvailability | None = Field(default=None, exclude_if=lambda value: value is None)
+    google_drive: GoogleDriveAvailability | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @model_validator(mode="before")
     @classmethod

@@ -133,7 +133,7 @@ async def claude_turn(workspace: Path, model: str, specification, instruction, p
                       effort="", notes="", text=None, installer=None, **sdk) -> dict:
     """生成エージェントから呼ぶ入口。text を渡すと、その依頼文でそのまま回す（検査の失敗を戻す修正）。"""
     prompt = text if text is not None else (
-        (instruction_prompt(instruction) if instruction else generation_prompt(specification)) + notes)
+        (instruction_prompt(instruction, specification) if instruction else generation_prompt(specification)) + notes)
     return await run(workspace, prompt=prompt, model=model, progress=progress, effort=effort,
                      installer=installer, **sdk)
 

@@ -104,7 +104,7 @@ async def run(workspace: Path, specification, instruction, progress, *, model: s
                          default_headers=headers or None, timeout=120.0, max_retries=0)
     tool_map = _tools(workspace, progress, installer)
     text = (prompt_override if prompt_override is not None else
-            (instruction_prompt(instruction) if instruction else generation_prompt(specification))) + notes
+            (instruction_prompt(instruction, specification) if instruction else generation_prompt(specification))) + notes
     messages = [{"role": "system", "content": conventions(with_skills=False) +
                  "\n\nUse the tools to create and edit files. You cannot run commands. "
                  "Call check_files before finishing and fix every problem."},

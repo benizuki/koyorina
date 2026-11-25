@@ -14,6 +14,7 @@ from backend.core.publication_client import call
 from backend.domain.roles import can_manage
 from backend.domain.publication import published_secret, permitted, published_base
 from backend.domain.preview import request_headers, response_headers, identity_headers, forward_secret
+from backend.domain.drive_delegation import grant_headers
 from backend.api.app_proxy import MAX_BODY, METHODS, notice
 
 router = APIRouter(prefix='/published-apps')
@@ -99,6 +100,8 @@ async def proxy(project_id: UUID, path: str, request: Request):
     headers = request_headers(request.headers.items(), cookie_id, request.app.state.session_cookie)
     headers.update(identity_headers(published_secret(project_id,
         request.app.state.settings.app_session_secret), identity))
+    headers.update(grant_headers(request.app.state.settings.app_session_secret, identity['id'], project_id,
+                                 'published'))
     target += '/' + path
 
     if request.url.query:

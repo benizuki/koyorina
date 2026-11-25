@@ -10,7 +10,7 @@
 """
 import re
 from uuid import UUID
-from backend.domain.preview import PACKAGE_SOURCE, runtime_environment
+from backend.domain.preview import PACKAGE_SOURCE, PLATFORM_ADDED, runtime_environment
 
 NAME = re.compile(r"[A-Z_][A-Z0-9_]{0,63}")
 MAX_ENTRIES = 50
@@ -22,7 +22,8 @@ CONTROL = re.compile(r"[\x00-\x1f\x7f]")
 # 向こうにキーが増えてもこちらの守りが遅れない。
 # 取得元は未設定でも予約しておく。あとから設定したときに、画面で先に同じ名前を
 # 入れていた人のプレビューだけ別のレジストリを見る、という状態を作らない。
-RESERVED = frozenset(runtime_environment(UUID(int=0), "", "", "", "", "")) | set(PACKAGE_SOURCE)
+RESERVED = (frozenset(runtime_environment(UUID(int=0), "", "", "", "", "")) | set(PACKAGE_SOURCE)
+            | set(PLATFORM_ADDED))
 
 
 class InvalidEnvironment(ValueError):

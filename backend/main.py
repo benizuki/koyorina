@@ -22,6 +22,10 @@ from backend.api.pdf_fields import router as pdf_router
 from backend.api.sample_data import router as sample_data_router
 from backend.api.system_settings import router as system_settings_router
 from backend.api.tenant_llm import router as tenant_llm_router
+from backend.api.google_drive import router as google_drive_router
+from backend.api.google_oauth import router as google_oauth_router
+from backend.api.google_picker import router as google_picker_router
+from backend.api.google_internal import router as google_internal_router
 from backend.api.masters import router as masters_router
 from backend.api.voice import router as voice_router
 from backend.api.codex import router as codex_router
@@ -34,7 +38,7 @@ from backend.api.app_handoff import router as app_handoff_router
 from backend.api.support import router as support_router
 from backend.core import gemini_client
 from backend.core.gemini_client import available as gemini_available
-from backend.domain import app_hosts, system_gemini, system_llm, tenant_ai
+from backend.domain import app_hosts, google_drive, system_gemini, system_llm, tenant_ai
 from backend.core import app_session
 from backend.api.support import expire_sessions
 from backend.api.tenant_migrations import router as tenant_migration_router
@@ -104,6 +108,9 @@ def create_app(settings: Settings | None = None):
                        session_cookie=app.state.session_cookie,
                        https_only=settings.app_env == "production", same_site="lax", max_age=28800)
     hosts = [urlparse(settings.app_origin).hostname, f"*.{settings.apps_suffix}"]
+    if settings.koyorina_internal_url:
+        # アプリのバックエンドは、クラスタ内の名前でKoyorinaを呼ぶ（Googleドライブ連携の内部API）。
+        hosts.append(urlparse(settings.koyorina_internal_url).hostname)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=hosts + ["testserver"] if settings.app_env == "local" else hosts)
 
     if settings.app_env == "local":
@@ -125,8 +132,17 @@ def create_app(settings: Settings | None = None):
     # プレビューは管理画面のiframeに別オリジンとして載る。
     app_frames = app_hosts.wildcard_source(settings.app_origin, settings.apps_suffix)
 
+    internal_host = (urlparse(settings.koyorina_internal_url).hostname or "") if settings.koyorina_internal_url else ""
+    public_host = urlparse(settings.app_origin).hostname
+
     @app.middleware("http")
     async def security(request, call_next):
+        if internal_host and internal_host != public_host:
+            called = urlparse(f"//{request.headers.get('host', '')}").hostname
+            if called == internal_host and not request.url.path.startswith("/internal/google/"):
+                # クラスタ内の名前で届く口は、生成アプリのためのもの。管理画面やAPIは返さない。
+                # Hostはアプリが決められるので、これは誤接続を防ぐだけで境界ではない（他のAPIは認証が要る）。
+                return JSONResponse({"error": "見つかりません。", "status_code": 404}, status_code=404)
         where = app_hosts.parse_host(request.headers.get("host", ""), settings.apps_suffix)
         if where is not None:
             # 生成アプリ専用のホスト。届くのはそのアプリのパスと引き渡しの口だけで、
@@ -152,7 +168,8 @@ def create_app(settings: Settings | None = None):
                 response.headers["Strict-Transport-Security"] = "max-age=31536000"
             response.headers.setdefault("X-Content-Type-Options", "nosniff")
             return response
-        if request.method not in {"GET", "HEAD", "OPTIONS"}:
+        if request.method not in {"GET", "HEAD", "OPTIONS"} and not request.url.path.startswith("/internal/google/"):
+            # /internal/google/ はCookieを使わず、署名付きの委任と合言葉のヘッダーで認証する。
             expected_content_type = ("application/pdf" if request.url.path == "/api/pdf-fields"
                                      else "audio/wav" if request.url.path == "/api/voice"
                                      # 添付は画像・PDF・テキストが来る。中身で種類を確かめるので、
@@ -169,8 +186,14 @@ def create_app(settings: Settings | None = None):
                 response = await call_next(request)
         else:
             response = await call_next(request)
+        picker_policy = ("default-src 'self'; script-src 'self' https://apis.google.com; "
+                         "style-src 'self' 'unsafe-inline' https://www.gstatic.com; "
+                         "img-src 'self' data: https://*.googleusercontent.com https://*.gstatic.com https://*.google.com; "
+                         "connect-src 'self' https://apis.google.com https://content.googleapis.com https://www.googleapis.com; "
+                         "frame-src https://docs.google.com https://content.googleapis.com https://drive.google.com; "
+                         "object-src 'none'; base-uri 'none'; frame-ancestors 'none'")
         response.headers.update({
-            "Content-Security-Policy": f"default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client; style-src 'self' 'unsafe-inline' https://accounts.google.com/gsi/style; img-src 'self' data: blob:; font-src 'self'; connect-src 'self' https://accounts.google.com/gsi/; frame-src 'self' {app_frames} https://accounts.google.com/gsi/; object-src 'none'; base-uri 'none'; frame-ancestors 'none'",
+            "Content-Security-Policy": picker_policy if request.url.path in {"/api/google/picker"} else f"default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client; style-src 'self' 'unsafe-inline' https://accounts.google.com/gsi/style; img-src 'self' data: blob:; font-src 'self'; connect-src 'self' https://accounts.google.com/gsi/; frame-src 'self' {app_frames} https://accounts.google.com/gsi/; object-src 'none'; base-uri 'none'; frame-ancestors 'none'",
             "X-Content-Type-Options": "nosniff", "X-Frame-Options": "DENY",
             "Referrer-Policy": "no-referrer", "Permissions-Policy": "camera=(), microphone=(self), geolocation=()",
             "Cache-Control": "no-store",
@@ -181,14 +204,17 @@ def create_app(settings: Settings | None = None):
 
     @app.exception_handler(HTTPException)
     async def http_error(request, exc):
-        return JSONResponse({"error": exc.detail, "status_code": exc.status_code}, status_code=exc.status_code)
+        # 例外に付けたヘッダー（X-Koyorina-Needs-Consent など）も返す。
+        return JSONResponse({"error": exc.detail, "status_code": exc.status_code}, status_code=exc.status_code,
+                            headers=getattr(exc, "headers", None))
 
     @app.exception_handler(RequestValidationError)
     async def validation_error(request, exc):
         # 入力値そのものは返さない。こちらが書いた日本語の理由（TenantAiError）だけは、
         # 何を直せばよいかが分かるようにそのまま返す。
         reasons = [str(error["ctx"]["error"]) for error in exc.errors()
-                   if isinstance((error.get("ctx") or {}).get("error"), tenant_ai.TenantAiError)]
+                   if isinstance((error.get("ctx") or {}).get("error"),
+                                     (tenant_ai.TenantAiError, google_drive.GoogleDriveError))]
         message = reasons[0] if reasons else "入力内容を確認してください。必須項目・文字数・項目名の重複を見直してください。"
         return JSONResponse({"error": message, "status_code": 422}, status_code=422)
 
@@ -295,6 +321,10 @@ def create_app(settings: Settings | None = None):
     app.include_router(voice_router)
     app.include_router(masters_router)
     app.include_router(tenant_llm_router)
+    app.include_router(google_drive_router)
+    app.include_router(google_oauth_router)
+    app.include_router(google_picker_router)
+    app.include_router(google_internal_router)
     app.include_router(system_settings_router)
     app.include_router(support_router)
     app.include_router(tenant_migration_router)

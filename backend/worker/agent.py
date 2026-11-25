@@ -244,7 +244,7 @@ def antigravity_prompt(payload, notes: str = "") -> str:
     manifest_promptを渡してはいけない。「宣言だけ書け、アプリのコードは書くな」と
     読み、frontend/src/App.vue などを書かずに終わる（実際に起きた）。
     """
-    task = (instruction_prompt(payload.instruction) if payload.instruction
+    task = (instruction_prompt(payload.instruction, payload.specification) if payload.instruction
             else generation_prompt(payload.specification))
     return ("Koyorinaで承認済みの仕様に従って、現在渡されたworkspaceのアプリを実装してください。\n"
             "生成物だけをworkspaceへ書き込み、説明や秘密情報は出力しないでください。\n"
@@ -1460,7 +1460,7 @@ class Agent:
         bridge = self.bridge if reuse and self.bridge else await self.replace_bridge(
             working_directory=workspace)
         text = text if text is not None else (
-            (instruction_prompt(payload.instruction) if payload.instruction
+            (instruction_prompt(payload.instruction, payload.specification) if payload.instruction
              else generation_prompt(payload.specification, shell=True)) + notes)
         self.stage = "turn_start"
         chosen = model_settings(payload.model or self.settings.codex_model,

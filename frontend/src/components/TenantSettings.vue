@@ -2,6 +2,7 @@
 import { onMounted, ref } from 'vue'
 import SystemLlmSettings from '@/components/SystemLlmSettings.vue'
 import TenantAiSettings from '@/components/TenantAiSettings.vue'
+import TenantGoogleDrive from '@/components/TenantGoogleDrive.vue'
 import { useTenantLlm } from '@/composables/useTenantLlm'
 import type { Tenant } from '@/types'
 
@@ -10,7 +11,7 @@ import type { Tenant } from '@/types'
 const props = defineProps<{ tenant: Tenant }>()
 const emit = defineEmits<{ close: [] }>()
 const llm = useTenantLlm(props.tenant.id)
-const tab = ref<'generation' | 'apps'>('generation')
+const tab = ref<'generation' | 'apps' | 'drive'>('generation')
 onMounted(llm.refresh)
 </script>
 
@@ -23,9 +24,11 @@ onMounted(llm.refresh)
     <v-tabs v-model="tab" color="primary" density="comfortable" class="my-2 outer-tabs">
       <v-tab value="generation" prepend-icon="mdi-robot-outline">アプリの生成に使うAI</v-tab>
       <v-tab value="apps" prepend-icon="mdi-application-outline">生成したアプリが使う Gemini</v-tab>
+      <v-tab value="drive" prepend-icon="mdi-google-drive">Googleドライブ連携</v-tab>
     </v-tabs>
     <SystemLlmSettings v-if="tab === 'generation'" :tenant="llm" />
-    <TenantAiSettings v-else :tenant="tenant" embedded @close="emit('close')" />
+    <TenantAiSettings v-else-if="tab === 'apps'" :tenant="tenant" embedded @close="emit('close')" />
+    <TenantGoogleDrive v-else :tenant="tenant" />
   </v-card>
 </template>
 

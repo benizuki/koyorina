@@ -6,6 +6,9 @@ metadata:
 data:
   APP_ENV: production
   APP_ORIGIN: "https://{{ .Values.domain }}"
+  # 生成アプリのバックエンドが、Googleドライブ連携の内部APIを呼ぶためのURL（クラスタ内のService）。
+  # 連携を使えるテナントのアプリにだけ KOYORINA_INTERNAL_URL として渡る。
+  KOYORINA_INTERNAL_URL: {{ .Values.koyorinaInternalUrl | default (printf "http://%s.%s.svc" .Release.Name .Release.Name) | quote }}
   # 規約をイメージ外から読ませるときだけ、マウント先を指す。
   # 空ならイメージ同梱（backend/conventions/）を使う。
   CONVENTIONS_ROOT: ""
