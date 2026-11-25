@@ -25,12 +25,27 @@ SILENT = {"/healthz"}
 SLOW_MS = 2000
 
 
+class HideGoogleQuery(logging.Filter):
+    """uvicorn の1行ログから、Googleドライブ連携のURLの ? 以降を落とす。
+
+    同意の認可コード・state、ダイアログや確認画面のトークンがクエリに入る。
+    """
+    def filter(self, record):
+        args = record.args
+        if isinstance(args, tuple) and len(args) == 5 and str(args[2]).startswith("/api/google/"):
+            record.args = (*args[:2], str(args[2]).split("?", 1)[0], *args[3:])
+        return True
+
+
 def configure_logging() -> None:
     """koyorina.* を INFO で標準出力へ出す。何度呼んでも1つだけ付ける。
 
     上位（root）への伝播は残す。テストの caplog は root で受け取るため。
     本番の root には出力先が無いので、同じ行が二重に出ることはない。
     """
+    uvicorn_access = logging.getLogger("uvicorn.access")
+    if not any(isinstance(item, HideGoogleQuery) for item in uvicorn_access.filters):
+        uvicorn_access.addFilter(HideGoogleQuery())
     logger = logging.getLogger("koyorina")
     if any(getattr(handler, "koyorina", False) for handler in logger.handlers):
         return

@@ -192,10 +192,13 @@ def create_app(settings: Settings | None = None):
                          "connect-src 'self' https://apis.google.com https://content.googleapis.com https://www.googleapis.com; "
                          "frame-src https://docs.google.com https://content.googleapis.com https://drive.google.com; "
                          "object-src 'none'; base-uri 'none'; frame-ancestors 'none'")
+        picker = request.url.path == "/api/google/picker"
         response.headers.update({
-            "Content-Security-Policy": picker_policy if request.url.path in {"/api/google/picker"} else f"default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client; style-src 'self' 'unsafe-inline' https://accounts.google.com/gsi/style; img-src 'self' data: blob:; font-src 'self'; connect-src 'self' https://accounts.google.com/gsi/; frame-src 'self' {app_frames} https://accounts.google.com/gsi/; object-src 'none'; base-uri 'none'; frame-ancestors 'none'",
+            "Content-Security-Policy": picker_policy if picker else f"default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client; style-src 'self' 'unsafe-inline' https://accounts.google.com/gsi/style; img-src 'self' data: blob:; font-src 'self'; connect-src 'self' https://accounts.google.com/gsi/; frame-src 'self' {app_frames} https://accounts.google.com/gsi/; object-src 'none'; base-uri 'none'; frame-ancestors 'none'",
             "X-Content-Type-Options": "nosniff", "X-Frame-Options": "DENY",
-            "Referrer-Policy": "no-referrer", "Permissions-Policy": "camera=(), microphone=(self), geolocation=()",
+            # ダイアログのページだけは、オリジンをGoogleへ伝える。APIキーのウェブサイト制限は呼び出し元で
+            # 判定されるため、伝えないと正しいキーでも弾かれる。URL（トークンを含む）は送らない。
+            "Referrer-Policy": "strict-origin" if picker else "no-referrer", "Permissions-Policy": "camera=(), microphone=(self), geolocation=()",
             "Cache-Control": "no-store",
         })
         if settings.app_env == "production":

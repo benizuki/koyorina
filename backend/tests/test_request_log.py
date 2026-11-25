@@ -74,3 +74,18 @@ def test_koyorina_info_reaches_stdout_once(capsys):
     handlers[0].setStream(__import__("sys").stdout)
     logging.getLogger("koyorina.codex-controller").info("reaped_idle_agent example")
     assert capsys.readouterr().out.count("reaped_idle_agent example") == 1
+
+
+def test_the_google_consent_code_and_tokens_never_reach_the_access_log(caplog):
+    configure_logging()
+    configure_logging()  # 何度呼んでも1つだけ
+    access = logging.getLogger("uvicorn.access")
+    assert len([item for item in access.filters if type(item).__name__ == "HideGoogleQuery"]) == 1
+    form = '%s - "%s %s HTTP/%s" %d'
+    with caplog.at_level(logging.INFO, logger="uvicorn.access"):
+        access.info(form, "10.0.0.1:1", "GET", "/api/google/oauth/callback?state=s3cret&code=c0de", "1.1", 303)
+        access.info(form, "10.0.0.1:1", "GET", "/api/google/picker?token=t0ken", "1.1", 200)
+        access.info(form, "10.0.0.1:1", "GET", "/api/projects?page=2", "1.1", 200)
+    text = caplog.text
+    assert "s3cret" not in text and "c0de" not in text and "t0ken" not in text
+    assert "/api/google/oauth/callback HTTP" in text and "/api/projects?page=2" in text

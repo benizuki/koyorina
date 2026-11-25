@@ -105,4 +105,5 @@ Googleの資格情報を持たない。
 - Googleの同意画面を通ったあとも、ポップアップと元の画面の繋がりが保たれるか。切れる場合に備え、部品は画面へ
   戻ったときに一覧を読み直す
 - 実クラスタ（Cilium）でのNetworkPolicy
-- `drive.readonly` のトークンと、Koyorinaのページ（CSP）の中で、ダイアログが開くか。公式ガイドが例示するスコープは `drive.file`
+- ダイアログでの選択の完了（実機では、`drive.readonly` の同意が通り、ダイアログを開く段階まで進んだ。APIキーの検証で止まった）。
+  ダイアログのページは `Referrer-Policy: strict-origin`。`no-referrer` では、ウェブサイト制限付きのキーに呼び出し元が伝わらない

@@ -80,6 +80,14 @@ def test_the_cluster_internal_name_serves_only_the_internal_drive_api():
         assert outside.get("/api/config").status_code == 200  # 公開のホストは今までどおり
 
 
+def test_only_the_dialog_page_tells_google_its_origin_and_never_its_url():
+    """APIキーのウェブサイト制限は呼び出し元で判定される。伝えないと、正しいキーでもダイアログが開かない。"""
+    with TestClient(application(""), base_url="https://forge.test") as client:
+        assert client.get("/api/google/picker?token=x").headers["referrer-policy"] == "strict-origin"
+        for path in ("/api/config", "/api/google/picker.js", "/api/google/confirm?token=x"):
+            assert client.get(path).headers["referrer-policy"] == "no-referrer", path
+
+
 def test_without_an_internal_url_nothing_changes():
     with TestClient(application(""), base_url="https://forge.test") as client:
         assert client.get("/api/config").status_code == 200
