@@ -9,8 +9,8 @@ Googleの資格情報を持たない。
 ## 1. 範囲
 
 - 読み取りだけ。書き込み・共有の変更・削除はしない。Gmail（メール）は対象外
-- 利用者が共有リンクまたはIDを貼り、**Koyorinaの画面で許可したもの**（フォルダなら配下も）をアプリが読む
-- Pickerで選ぶ方法も残す（任意）
+- 利用者が**ファイル選択ダイアログ（Google Picker）で選んだもの**（フォルダなら配下も）をアプリが読む。これを標準とする
+- 共有リンク・IDで指定する方法は、要件が求めるときだけ。Koyorinaの確認画面で許可して成立する
 - サービスアカウント方式（無人での処理）は対象外
 
 ## 2. スコープと、組織ごとのクライアント
@@ -42,7 +42,8 @@ Googleの資格情報を持たない。
 
 - システム共通: `SystemSetting`（キー `google_drive`）。シークレットは `secret_box` で暗号化し、画面へ返さない
 - テナント: `tenant_google_drive_settings`。有効/無効、専用クライアント（シークレットは暗号化）
-- PickerのAPIキーとプロジェクト番号は任意
+- ダイアログ用のAPIキーとプロジェクト番号。公式ガイドはAPIキーの作成を手順に含む。キーをウェブサイトで制限するなら
+  `https://docs.google.com/*` も許可する。ダイアログを使わない運用に備え、入力は必須にしていない
 - クライアントIDを替えると、前のシークレットは引き継がない
 - 仕様JSONの `google_drive.available` は、生成を依頼するときに付ける（保存しない）
 
@@ -58,9 +59,10 @@ Googleの資格情報を持たない。
 
 ## 6. 流れ
 
-1. アプリが共有リンクを `POST /internal/google/selections` へ渡し、`confirm_url` を受け取る
+1. アプリが `POST /internal/google/picker-sessions` で `picker_url` を受け取る
+   （リンクで指定するときは `POST /internal/google/selections` の `confirm_url`）
 2. 画面がポップアップで開く。同意がまだなら、Googleの同意（PKCE・使い捨ての `state`）を経て戻る
-3. 確認画面がアプリ名・ファイル名・範囲を見せ、利用者が許可すると指定が成立する
+3. 利用者がダイアログで選ぶ（リンクのときは、確認画面で許可する）と、指定が成立する
 4. 結果を `postMessage`（宛先はアプリのオリジン1つ）で返す。アプリは一覧と内容を内部APIで読む
 
 ## 7. 内部API（アプリ → Koyorina）
@@ -74,7 +76,7 @@ Googleの資格情報を持たない。
 | `GET` / `DELETE /internal/google/selections[/{id}]` | 一覧 / 取り消し |
 | `GET /internal/google/selections/{id}/children` | フォルダ直下（100件ずつ、8階層まで） |
 | `GET /internal/google/selections/{id}/content` | 内容（50MBまで、利用者あたり同時3つ）。Google形式は書き出す |
-| `POST /internal/google/picker-sessions` | Picker用URL（任意） |
+| `POST /internal/google/picker-sessions` | ファイル選択ダイアログのURL `{picker_url}`（標準） |
 
 上限を超えた転送は、切り詰めずに異常終了させる。同意が切れたら `409` と `X-Koyorina-Needs-Consent: true`。
 
@@ -103,3 +105,4 @@ Googleの資格情報を持たない。
 - Googleの同意画面を通ったあとも、ポップアップと元の画面の繋がりが保たれるか。切れる場合に備え、部品は画面へ
   戻ったときに一覧を読み直す
 - 実クラスタ（Cilium）でのNetworkPolicy
+- `drive.readonly` のトークンと、Koyorinaのページ（CSP）の中で、ダイアログが開くか。公式ガイドが例示するスコープは `drive.file`

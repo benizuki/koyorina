@@ -78,6 +78,10 @@ class DriveClient:
     def selections(self) -> list[dict]:
         return self._call("GET", "/selections")["selections"]
 
+    def picker_url(self) -> str:
+        """ファイル選択ダイアログのURL。画面がポップアップで開き、利用者が選ぶと指定が成立する（標準の方法）。"""
+        return self._call("POST", "/picker-sessions")["picker_url"]
+
     def request_selection(self, reference: str) -> str:
         """利用者が貼った共有リンクまたはIDについて、Koyorina の確認画面のURLを返す。
 

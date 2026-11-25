@@ -320,10 +320,14 @@ Koyorina の外で単体配備することになったら、そのときに改�
 - **アプリは Google の資格情報を持たない。** サービスアカウント、APIキー、アプリ独自の OAuth クライアント、
   Google ログインは作らない。「管理者が共有フォルダをアプリへ共有する」「共有フォルダのIDを設定する」
   方式も作らない。同意（OAuth）・トークン・取得は Koyorina が仲介する。
-- 利用者が、自分の Google アカウントで開けるファイル・フォルダの共有リンクまたはIDを貼る。バックエンドは
-  それを Koyorina へ渡し（`DriveClient.request_selection`）、返った確認画面のURLを、画面がポップアップで開く。
-  利用者がそこで「許可する」を押して初めて指定が成立する。アプリが読めるのは、許可されたもの
-  （フォルダなら配下）だけ。読み取り専用。確認画面を省く作りにしない。
+- **ファイルは、ファイル選択ダイアログから選ばせる。** 画面に「Googleドライブから選ぶ」ボタンを置き、押されたら
+  `POST /internal/google/picker-sessions`（`DriveClient.picker_url`）が返す `picker_url` をポップアップで開く。
+  手元のファイルを選ぶのと同じ操作にする。**共有リンクやIDの入力欄は作らない**（要件が明示したときだけ、
+  ダイアログに加えて置く）。選ばずに閉じたときはエラーにしない。扱えない種類が選ばれたら、選べる種類を伝える。
+- アプリが読めるのは、利用者が選んだもの（フォルダなら配下）だけ。読み取り専用。リンクで指定する場合
+  （`DriveClient.request_selection`）は、返った確認画面のURLをポップアップで開き、「許可する」が押されて初めて
+  成立する。確認画面を省く作りにしない。
+- ブラウザで処理するアプリ（`local_file_visualization`）でも、Drive連携の中継だけはバックエンドに置いてよい。
 - 呼び出しには、受けた要求の `X-Forge-Drive-Grant` ヘッダーをそのまま添える。保存せず、ログへ出さず、
   別の要求へ持ち越さない。`X-Forge-Auth` の照合は従来どおり先に行う。
 - 環境変数 `KOYORINA_INTERNAL_URL` が無いとき（連携が使えないテナント）は、この機能だけを止め、
@@ -339,7 +343,8 @@ Koyorina の外で単体配備することになったら、そのときに改�
 | 呼び出し | 返るもの |
 |---|---|
 | `GET /internal/google/connection` | `{connected, connect_url}`。`connected` が false なら `connect_url` をポップアップで開く |
-| `POST /internal/google/selections` `{"reference": "共有リンクまたはID"}` | `{confirm_url}`。ポップアップで開く。許可されると `postMessage` で `{type: "koyorina.drive.selected", selections}`、やめると `koyorina.drive.cancelled` が届く（`event.origin` を `confirm_url` のオリジンと照合する） |
+| `POST /internal/google/picker-sessions` | `{picker_url}`。**標準の方法。** ポップアップで開く。選ばれると `postMessage` で `{type: "koyorina.drive.selected", selections}`、やめると `koyorina.drive.cancelled` が届く（`event.origin` を `picker_url` のオリジンと照合する） |
+| `POST /internal/google/selections` `{"reference": "共有リンクまたはID"}` | `{confirm_url}`。リンクで指定するときだけ使う。ポップアップで開き、結果は上と同じ形で届く |
 | `GET /internal/google/selections` / `DELETE /internal/google/selections/{id}` | 許可された指定の一覧 `{selections: [{id, name, mime_type, is_folder, …}]}` / 取り消し |
 | `GET /internal/google/selections/{id}/children?ref=&page_token=` | フォルダ直下 `{items: [{ref, name, mime_type, is_folder, size}], next_page_token}` |
 | `GET /internal/google/selections/{id}/content?ref=&format=` | ファイルの内容（Google形式は `format` で書き出し。1ファイル50MBまで） |

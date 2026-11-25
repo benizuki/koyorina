@@ -49,8 +49,9 @@ async function copy(text: string) { await navigator.clipboard?.writeText(text) }
           外部の利用者がいるなら「外部」で、公開ステータスを「本番」にして審査を受ける
           （「テスト中」のままだと、利用者が100人までで、同意が7日で切れる）。</li>
         <li>OAuth クライアント（ウェブアプリケーション）を作り、承認済みのリダイレクトURIに下の値を登録する。</li>
-        <li>（任意）Pickerを使うなら、APIキーを作り、Google Picker API だけに制限して、リファラ（このKoyorinaのオリジン）を絞る。
-          共有リンクやIDで指定する運用なら、不要。</li>
+        <li>ファイル選択ダイアログ用に Google Picker API を有効にし、APIキーを作る。キーは Google Picker API だけに制限する。
+          ウェブサイトで制限するときは、このKoyorinaのオリジンに加えて <code>https://docs.google.com/*</code> も許可する
+          （許可しないとダイアログが「API developer key is invalid」で開かない）。</li>
       </ol>
       <div class="redirect">
         <span class="label">リダイレクトURI</span>
@@ -65,9 +66,9 @@ async function copy(text: string) { await navigator.clipboard?.writeText(text) }
         <v-text-field v-model="secret" type="password" autocomplete="off" label="クライアントシークレット"
           :placeholder="drive.current.value.client_secret_configured ? '設定済み（入れ替えるときだけ入力）' : ''"
           :disabled="blocked" persistent-placeholder class="wide" />
-        <v-text-field v-model="form.picker_api_key" label="Picker用のAPIキー（任意）"
+        <v-text-field v-model="form.picker_api_key" label="ファイル選択ダイアログ用のAPIキー（Google Picker）"
           hint="入れる場合は、画面に渡る値です。Googleのコンソールで、APIとリファラを制限してください" persistent-hint />
-        <v-text-field v-model="form.project_number" label="プロジェクト番号（任意）" hint="Pickerを使うときだけ" persistent-hint />
+        <v-text-field v-model="form.project_number" label="プロジェクト番号" hint="ファイル選択ダイアログに使います" persistent-hint />
       </div>
       <v-switch v-model="form.enabled" color="primary" hide-details class="mt-3"
         label="Googleドライブ連携を使えるようにする" />

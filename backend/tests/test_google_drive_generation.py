@@ -39,6 +39,9 @@ def test_an_enabled_tenant_is_told_to_use_the_broker_and_the_skill():
     assert note == GOOGLE_DRIVE_NOTE
     assert "google-drive-integration" in note and "never holds a Google credential" in note
     assert "service account" in note and "Do not use" in note
+    # リンクやIDを貼らせるのではなく、ファイル選択ダイアログから選ばせる。
+    assert "file selection dialog" in note and "Googleドライブから選ぶ" in note
+    assert "Do NOT build an input field for a share link" in note
     assert "httpx" in note and "request_selection" in note and "Never try to skip that confirmation" in note
     prompt = generation_prompt(spec(DRIVE, GoogleDriveAvailability()))
     assert "google-drive-integration" in prompt
@@ -96,12 +99,13 @@ def test_the_conventions_name_the_skill_and_the_same_contract_as_the_code():
     section = text.split("## Googleドライブから読み込む機能")[1].split("\n## ")[0]
     for word in ("google-drive-integration", "google_drive.available", "X-Forge-Drive-Grant", "KOYORINA_INTERNAL_URL",
                  "/internal/google/connection", "/internal/google/selections", "X-Koyorina-Needs-Consent", "httpx",
-                 "confirm_url", "request_selection", "koyorina.drive.selected", "koyorina.drive.cancelled"):
+                 "confirm_url", "request_selection", "picker-sessions", "picker_url", "ファイル選択ダイアログ",
+                 "共有リンクやIDの入力欄は作らない", "koyorina.drive.selected", "koyorina.drive.cancelled"):
         assert word in section, word
     assert "サービスアカウント" in section and "作らない" in section
     # 規約に書いたAPIが、実際の本体に存在する。
     api = (ROOT / "backend/api/google_internal.py").read_text(encoding="utf-8")
-    for path in ("/connection", "/selections", "/children", "/content"):
+    for path in ("/connection", "/picker-sessions", "/selections", "/children", "/content"):
         assert path in api
 
 
@@ -117,6 +121,17 @@ def test_every_part_follows_the_confirmation_flow():
     pages = (ROOT / "backend/api/google_picker.py").read_text(encoding="utf-8")
     for kind in ("koyorina.drive.selected", "koyorina.drive.cancelled", "koyorina.drive.connected"):
         assert kind in pages, kind
+
+
+def test_the_dialog_is_the_standard_way_to_choose_a_file():
+    """OAuthで同意した利用者に、リンクやIDを調べて貼らせない。部品そのものが、その形になっていること。"""
+    selector = (SKILL / "assets/frontend/src/components/DriveFileSelector.vue").read_text(encoding="utf-8")
+    assert "drive.pick()" in selector and "Googleドライブから選ぶ" in selector
+    assert "v-text-field" not in selector and "共有リンク" not in selector
+    text = (SKILL / "SKILL.md").read_text(encoding="utf-8")
+    for rule in ("選び方は、ファイル選択ダイアログが標準", "共有リンクやIDの入力欄は作らない",
+                 "選ばずに閉じたときはエラーにしない", "扱えない種類が選ばれたら"):
+        assert rule in text, rule
 
 
 def test_the_generated_code_parts_hold_no_google_credentials():

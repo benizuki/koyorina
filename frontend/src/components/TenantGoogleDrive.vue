@@ -15,7 +15,7 @@ watch(drive.current, value => {
   if (!value) return
   form.value = { enabled: value.enabled, own_client: value.own_client, client_id: value.client_id,
     picker_api_key: value.picker_api_key, project_number: value.project_number }
-  showPicker.value = !!(value.picker_api_key || value.project_number)
+  showPicker.value = true
 })
 onMounted(drive.refresh)
 
@@ -48,7 +48,7 @@ async function copy(text: string) { await navigator.clipboard?.writeText(text) }
 
       <template v-if="form.own_client">
         <ol class="steps">
-          <li>組織のGCPプロジェクトで Google Drive API を有効にする。</li>
+          <li>組織のGCPプロジェクトで Google Drive API と Google Picker API を有効にする。</li>
           <li>OAuth 同意画面を<strong>「内部」</strong>で作り、スコープに <code>drive.readonly</code> を追加する
             （内部なら、Googleの審査は要らない。組織のアカウントだけが使える）。</li>
           <li>OAuth クライアント（ウェブアプリケーション）を作り、承認済みのリダイレクトURIに下の値を登録する。</li>
@@ -71,11 +71,11 @@ async function copy(text: string) { await navigator.clipboard?.writeText(text) }
             :disabled="blocked" persistent-placeholder class="wide" />
         </div>
         <v-btn variant="text" :prepend-icon="showPicker ? 'mdi-chevron-up' : 'mdi-chevron-down'" class="mt-1"
-          @click="showPicker = !showPicker">Pickerを使う場合の設定（任意）</v-btn>
+          @click="showPicker = !showPicker">ファイル選択ダイアログの設定（Google Picker）</v-btn>
         <div v-if="showPicker" class="form">
-          <v-text-field v-model="form.picker_api_key" label="Picker用のAPIキー（任意）"
-            hint="入れる場合は、画面に渡る値です。APIとリファラを制限してください" persistent-hint />
-          <v-text-field v-model="form.project_number" label="プロジェクト番号（任意）" />
+          <v-text-field v-model="form.picker_api_key" label="APIキー（Google Picker）"
+            hint="ウェブサイトで制限するときは、Koyorinaのオリジンと docs.google.com の両方を許可してください" persistent-hint />
+          <v-text-field v-model="form.project_number" label="プロジェクト番号" />
         </div>
       </template>
 

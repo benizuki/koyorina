@@ -1032,9 +1032,12 @@ specification), and the requirements involve reading files or folders from Googl
 - the application never holds a Google credential. Do not use a service account, an API key, a shared-folder
   credential, an OAuth client or Google sign-in in the application, and do not ask an administrator to
   "register a shared folder" for the application;
-- the user pastes the Google Drive share link or ID of a file or folder. The backend sends it to Koyorina's broker
-  (`request_selection` in the skill's `koyorina_drive.py`) and gets a confirmation URL; the screen opens it in a
-  popup, and the file becomes readable only after the user allows it there. Never try to skip that confirmation;
+- the user chooses the file in a file selection dialog, just like choosing a local file. Put a
+  「Googleドライブから選ぶ」 button on the screen that opens the dialog served by Koyorina in a popup (`pick()` and
+  `DriveFileSelector.vue` in the skill). Do NOT build an input field for a share link or file ID, unless the request
+  explicitly asks for it, and then only in addition to the dialog. Closing the dialog without choosing is not an error;
+- when a link is explicitly requested, `request_selection` returns a confirmation URL to open in a popup; the file
+  becomes readable only after the user allows it there. Never try to skip that confirmation;
 - read only through the broker (`children` to list a folder, `content` for the bytes), within its limits
   (50 MB per file, 8 folder levels), and never log file names or contents;
 - include `httpx` in `dependencies`.

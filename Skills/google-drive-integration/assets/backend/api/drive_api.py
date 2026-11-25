@@ -7,7 +7,7 @@ X-Forge-Auth の照合（APP_FORWARD_SECRET）は、このアプリの他のAPI�
 from __future__ import annotations
 
 from fastapi import APIRouter, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from backend.core.koyorina_drive import GRANT_HEADER, DriveClient, DriveError
@@ -46,6 +46,15 @@ def selections(request: Request):
         return failure(error)
 
 
+@router.post("/picker")
+def picker(request: Request):
+    """ファイル選択ダイアログのURL。画面がポップアップで開く。"""
+    try:
+        return {"picker_url": drive(request).picker_url()}
+    except DriveError as error:
+        return failure(error)
+
+
 @router.post("/selections")
 def request_selection(payload: ReferenceInput, request: Request):
     """Koyorina の確認画面のURL。画面がポップアップで開き、利用者が許可すると指定が成立する。"""
@@ -70,3 +79,24 @@ def children(selection_id: str, request: Request, ref: str = "", page_token: str
         return drive(request).children(selection_id, ref, page_token)
     except DriveError as error:
         return failure(error)
+
+
+@router.get("/selections/{selection_id}/content")
+def content(selection_id: str, request: Request, ref: str = "", format: str = ""):
+    """選ばれたファイルの内容を、そのまま画面へ流す（ブラウザで処理するアプリ向け）。
+
+    サーバーで処理するアプリは、これを使わず、domain 層から DriveClient.read() / stream() で読む。
+    """
+    try:
+        opened = drive(request).stream(selection_id, ref, format)
+        response = opened.__enter__()
+    except DriveError as error:
+        return failure(error)
+
+    def body():
+        try:
+            yield from response.iter_bytes(65536)
+        finally:
+            opened.__exit__(None, None, None)
+    return StreamingResponse(body(), media_type=response.headers.get("content-type", "application/octet-stream"),
+                             headers={"Cache-Control": "no-store", "Content-Disposition": "attachment"})
