@@ -45,6 +45,7 @@ from backend.worker.antigravity_sdk_agent import gemini_turn
 from backend.worker.claude_agent import claude_turn
 from backend.worker.gemini_agent import ProviderUnavailable, QuotaExceeded, structured_interview
 from backend.worker.openai_compatible_agent import run as openai_compatible_turn
+from backend.domain.toolchain import native_binding_report, split_native_binding
 from backend.worker import toolchain_runner
 from backend.worker import usage_meter
 from backend.worker.dependency_coordinator import DependencyCoordinator
@@ -1379,7 +1380,8 @@ class Agent:
             return {}
         usages = []
         previous = None
-        for attempt in range(self.settings.repair_attempts + 1):
+        attempt, cleaned = 0, False
+        while attempt <= self.settings.repair_attempts:
             problems = await self.prepare_dependencies(payload, workspace, progress)
             if problems:
                 # 部品が入っていない状態で検査しても、道具が無いだけで落ちる。
@@ -1397,6 +1399,20 @@ class Agent:
                 if accepted := check_sources(workspace)["problems"]:
                     progress.record("command", check_report(accepted), key="check", state="failed")
                     problems = [check_report(accepted, limit=40)] + list(problems or [])
+            # 検査の道具そのものが、この環境で動かない失敗。アプリの不具合ではないので、
+            # モデルには返さない（返すと依存の宣言を書き換えて、かえって壊す）。
+            # まず基盤が入れ直し、それでも同じなら環境の問題として伝える。
+            native, problems = split_native_binding(list(problems or []))
+            if native:
+                coordinator = getattr(self, "dependency_coordinator", None)
+                if not cleaned and coordinator is not None:
+                    cleaned = True
+                    coordinator.reset()
+                    progress.record("status", "検査の道具がこの実行環境向けに入っていないため、部品を入れ直します。")
+                    continue  # 修正の回数は使わない
+                progress.record("command", native_binding_report(), key="verify", state="failed")
+                if not problems:
+                    return self.merged_usage(*usages)
             if not problems:
                 progress.record("command", "検査はすべて通りました。", key="verify", state="done")
                 return self.merged_usage(*usages)
@@ -1410,6 +1426,7 @@ class Agent:
                 break
             previous = problems
             progress.record("status", f"通らなかった箇所を直しています（{attempt + 1}回目）。")
+            attempt += 1
             text = verification_repair_prompt(problems)
             try:
                 usages.append(await repair(text) if repair else await self.codex_turn(

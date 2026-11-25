@@ -224,3 +224,82 @@ def test_the_repair_loop_also_returns_acceptance_problems(tmp_path, monkeypatch)
         (workspace / item["path"]).write_text(item["content"], encoding="utf-8")
     asyncio.run(agent.verify_and_repair(payload, workspace, _Progress(), repair=repair))
     assert len(requests) == 1 and "画面の入口" in requests[0] and "backend/main.py" in requests[0]
+
+
+# ---- ビルド道具そのものが動かないとき（環境の問題）-----------------------------------------------
+
+NATIVE = ("$ node_modules/.bin/vite build\n(終了コード 1)\nError: Cannot find module "
+          "'@rollup/rollup-linux-x64-musl'. npm has a bug related to optional dependencies")
+
+
+def native_agent(tmp_path, monkeypatch, outcomes):
+    """verify の結果を順に返す Agent。モデルへの修正依頼と、入れ直しの回数を記録する。"""
+    import asyncio
+    from uuid import uuid4
+    from backend.worker import toolchain_runner
+    from backend.worker.agent import Agent, AgentSettings, GenerationInput
+    from backend.tests.test_projects import INPUT
+    from backend.tests.test_codex_generation import BUNDLE
+
+    rounds = iter(outcomes)
+    state = {"verify": 0, "installs": 0, "prompts": [], "events": []}
+
+    async def verify(workspace, report=None, cache=None):
+        state["verify"] += 1
+        return next(rounds)
+
+    async def install(*args, **kwargs):
+        state["installs"] += 1
+        return []
+
+    async def available(*args, **kwargs):
+        return ""
+
+    monkeypatch.setattr(toolchain_runner, "verify", verify)
+    monkeypatch.setattr(toolchain_runner, "install", install)
+    monkeypatch.setattr(toolchain_runner, "sandbox_problem", available)
+
+    class Recorder:
+        def record(self, kind, message, **kwargs):
+            state["events"].append((kind, message, kwargs.get("state")))
+
+    agent = Agent(AgentSettings(_env_file=None, user_id=uuid4(), token="test-only-" + "x" * 40, root=tmp_path))
+    payload = GenerationInput(job_id=uuid4(), project_id=uuid4(), specification=INPUT)
+    workspace = agent.workspace_path(payload.project_id)
+    for item in BUNDLE["files"]:
+        (workspace / item["path"]).parent.mkdir(parents=True, exist_ok=True)
+        (workspace / item["path"]).write_text(item["content"], encoding="utf-8")
+
+    async def repair(text):
+        state["prompts"].append(text)
+        return {"total_tokens": 1}
+
+    asyncio.run(agent.verify_and_repair(payload, workspace, Recorder(), repair=repair))
+    return state
+
+
+def test_a_toolchain_that_cannot_start_is_reinstalled_by_koyorina_and_never_sent_to_the_model(tmp_path, monkeypatch):
+    state = native_agent(tmp_path, monkeypatch, [[NATIVE], []])
+    assert state["prompts"] == []                       # モデルに直させない
+    assert state["verify"] == 2 and state["installs"] == 2  # 入れ直して、もう一度検査した
+    assert ("command", "検査はすべて通りました。", "done") in state["events"]
+
+
+def test_if_reinstalling_does_not_help_it_is_reported_as_an_environment_problem(tmp_path, monkeypatch):
+    state = native_agent(tmp_path, monkeypatch, [[NATIVE], [NATIVE], [NATIVE]])
+    assert state["prompts"] == [] and state["verify"] == 2  # 同じものを何度も回さない
+    report = [message for kind, message, st in state["events"] if st == "failed"]
+    assert any("アプリの不具合ではない" in message and "コードは直していません" in message for message in report)
+
+
+def test_real_application_errors_still_go_to_the_model_while_the_native_failure_is_set_aside(tmp_path, monkeypatch):
+    real = "$ vue-tsc --noEmit\n(終了コード 2)\nsrc/App.vue(9,1): error TS1005"
+    state = native_agent(tmp_path, monkeypatch, [[NATIVE, real], [NATIVE, real], []])
+    assert len(state["prompts"]) == 1
+    assert "TS1005" in state["prompts"][0] and "rollup-linux-x64-musl" not in state["prompts"][0]
+
+
+def test_the_repair_prompt_forbids_swapping_the_toolchain():
+    from backend.domain.generation import verification_repair_prompt
+    text = verification_repair_prompt(["x"])
+    assert "Never change the build toolchain" in text and "overrides" in text

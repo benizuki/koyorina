@@ -31,6 +31,14 @@
 実際にコードを動かすので、終了コードを基盤が直接受け取る形にしておかないと、
 モデルの「通りました」を証拠として扱うことになってしまう。
 """
+import functools
+import glob
+import hashlib
+import os
+import platform
+import re
+import subprocess
+import sys
 from pathlib import Path
 from typing import NamedTuple
 
@@ -237,3 +245,61 @@ def failure_detail(step: Step, returncode: int, output: str) -> str:
 def failure_summary(step: Step) -> str:
     """画面へ出す形。利用者はコマンドも英語のログも読まない。"""
     return step.label.rstrip("。") + "が通りませんでした。"
+
+
+# ---- 実行環境が変わったときの扱い ----------------------------------------------------------
+#
+# 入れた依存には、その環境でしか動かない部分がある（Rollup・esbuild・swc のネイティブ部品は
+# libc と CPU ごとに別のパッケージ）。ベースイメージやNodeの版が変わったあとも、宣言ファイルが
+# 同じだからと古い node_modules を使い続けると、道具そのものが起動せず、ビルドが一瞬で落ちる。
+# それはアプリの不具合ではない。モデルに「直せ」と返すと、直せないまま、アプリの依存宣言を
+# 書き換えてしまう（実際に、RollupをWASM版へ、さらにViteの版へと替えていった）。
+
+# 入れ直すと消えるもの。成果物ではなく、導入の結果だけ。
+STALE_INSTALLS = ("frontend/node_modules", ".venv")
+
+# ネイティブ部品を読めない、または別の環境向けのものが入っているときの出力。
+NATIVE_BINDING = re.compile(
+    r"Cannot find module '@rollup/rollup-[\w-]+'"
+    r"|Cannot find module '@esbuild/[\w-]+'"
+    r"|Cannot find module '@swc/core-[\w-]+'"
+    r"|Failed to load native binding"
+    r"|Cannot find native binding"
+    r"|You installed esbuild for another platform"
+    r"|npm has a bug related to optional dependencies"
+    r"|ERR_DLOPEN_FAILED|Error loading shared library|invalid ELF header")
+
+
+@functools.lru_cache(maxsize=1)
+def platform_fingerprint() -> str:
+    """導入結果が使える環境かどうか。CPU・libc・Nodeの版・Pythonの版。"""
+    libc = "musl" if glob.glob("/lib/ld-musl-*") or glob.glob("/usr/lib/ld-musl-*") else "glibc"
+    detail = ""
+    if libc == "glibc":
+        try:
+            detail = os.confstr("CS_GNU_LIBC_VERSION") or ""
+        except (AttributeError, ValueError, OSError):
+            detail = ""
+    try:
+        node = subprocess.run(["node", "-v"], capture_output=True, text=True, timeout=5).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        node = ""
+    return "|".join((platform.machine(), libc, detail, node, f"py{sys.version_info[0]}.{sys.version_info[1]}"))
+
+
+def platform_stamp() -> str:
+    return hashlib.sha256(platform_fingerprint().encode()).hexdigest()[:16]
+
+
+def split_native_binding(problems: list[str]) -> tuple[list[str], list[str]]:
+    """(ネイティブ部品が使えない失敗, それ以外)。後者だけがアプリの不具合として直せる。"""
+    native = [item for item in problems if NATIVE_BINDING.search(item)]
+    return native, [item for item in problems if item not in native]
+
+
+def native_binding_report() -> str:
+    """入れ直しても直らなかったときに、利用者と管理者へ見せる文。"""
+    return ("検査の道具（ビルド用の部品）が、この生成Podの環境で動きません（"
+            + platform_fingerprint().replace("|", " / ")
+            + "）。アプリの不具合ではないため、コードは直していません。"
+              "管理者に、生成Podの実行環境と依存の取得元の確認を依頼してください。")
