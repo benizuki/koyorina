@@ -5,6 +5,7 @@
   KoyorinaはKubernetes APIの認証情報を持たない。
 """
 from datetime import datetime, timezone
+import logging
 import secrets
 from uuid import UUID
 import httpx
@@ -14,6 +15,8 @@ from backend.domain.preview import (PreviewPaths, allocate_port, dependency_dige
                                     materialize, package_source,
                                     read_state, remove_workspace, runtime_environment,
                                     service_target, startup_expired, write_state)
+
+logger = logging.getLogger("koyorina.preview")
 
 STARTING = "依存関係の導入と起動を実行中です。完了まで数分かかることがあります。"
 STOPPED = "プレビューが停止しました。"
@@ -151,6 +154,12 @@ class ControllerBackend:
                                                 json=body)
             if response.status_code == 409:
                 raise HTTPException(409, conflict)
+            if response.status_code in (400, 413, 422):
+                # 依頼の中身が断られた。待っても直らないので「準備中」とは言わない。応答の本文には
+                # 送った値（秘密を含む）が入りうるため、画面にもログにも出さない。
+                logger.warning("preview_controller_rejected method=%s status=%d", method, response.status_code)
+                raise HTTPException(502, f"プレビューの実行環境が依頼を受け付けませんでした（{response.status_code}）。"
+                                         "やり直しても直らないときは、管理者に連絡してください。")
             response.raise_for_status()
             return response.json()
         except (httpx.HTTPError, ValueError):

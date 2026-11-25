@@ -26,8 +26,25 @@ RESERVED = (frozenset(runtime_environment(UUID(int=0), "", "", "", "", "")) | se
             | set(PLATFORM_ADDED))
 
 
+# プラットフォームが足す値の形。クラスタ内のServiceなどのURLだけで、資格情報もパスも持たない。
+PLATFORM_URL = re.compile(r"https?://[A-Za-z0-9.-]{1,253}(:[0-9]{1,5})?")
+
+
 class InvalidEnvironment(ValueError):
     """画面へそのまま出せる日本語の理由を持つ。"""
+
+
+def without_platform(values: dict) -> dict:
+    """実行環境の制御役が受け取った環境変数から、本体が足した値を除く。値の形はここで確かめる。
+
+    PLATFORM_ADDED は利用者には指定させない（RESERVED）が、本体は正規に渡す。制御役が RESERVED を
+    そのまま当てると、本体が渡した起動の依頼まで断る（実際に、Googleドライブ連携を有効にした
+    テナントのプレビューがすべて起動できなくなった）。
+    """
+    for name in PLATFORM_ADDED:
+        if name in values and not PLATFORM_URL.fullmatch(values[name]):
+            raise InvalidEnvironment(f"{name} の値が不正です。")
+    return {name: value for name, value in values.items() if name not in PLATFORM_ADDED}
 
 
 def parse(entries) -> list[dict]:

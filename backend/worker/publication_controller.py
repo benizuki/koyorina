@@ -114,12 +114,14 @@ class PublishInput(BaseModel):
     image: str = Field(max_length=500)
     app_origin: str = Field(max_length=200)
     forward_secret: str = Field(min_length=32, max_length=200)
-    environment: dict[str, str] = Field(default_factory=dict, max_length=50)
+    # 件数の上限は parse が見る（本体が足す値は数えない）。ここは桁違いの入力を止めるだけ。
+    environment: dict[str, str] = Field(default_factory=dict, max_length=100)
     resources: PublicationResources | None = None
 
     @model_validator(mode='after')
     def safe(self):
-        preview_env.parse([{'name': k, 'value': v} for k, v in self.environment.items()])
+        preview_env.parse([{'name': k, 'value': v}
+                           for k, v in preview_env.without_platform(self.environment).items()])
         return self
 
 

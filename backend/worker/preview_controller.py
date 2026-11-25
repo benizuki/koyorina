@@ -29,7 +29,7 @@ from backend.domain.preview import (PreviewPaths, dependency_digest, materialize
                                     startup_expired, write_state)
 from backend.domain.preview_env import (CONTROL as CONTROL_CHARS, MAX_ENTRIES as MAX_EXTRA_ENV,
                                         MAX_VALUE_BYTES as MAX_ENV_VALUE, NAME as ENV_NAME,
-                                        RESERVED as RESERVED_ENV)
+                                        RESERVED as RESERVED_ENV, without_platform)
 from backend.domain.tenant_storage import (canonical_tenant_id, preview_claim, quantity_bytes,
                                            storage_measurement_pod, tenant_hash)
 from backend.domain import gemini_probe
@@ -222,11 +222,13 @@ class LaunchInput(BaseModel):
 
     @model_validator(mode="after")
     def safe_environment(self):
-        if len(self.extra_env) + len(self.secret_env) > MAX_EXTRA_ENV:
+        # 本体が足した値は、予約名の検査と件数から外す（形だけ確かめる）。利用者の分は従来どおり。
+        given = without_platform(self.extra_env)
+        if len(given) + len(self.secret_env) > MAX_EXTRA_ENV:
             raise ValueError("環境変数の件数が上限を超えています。")
         if set(self.extra_env) & set(self.secret_env):
             raise ValueError("環境変数の名前が重複しています。")
-        for name, value in {**self.extra_env, **self.secret_env}.items():
+        for name, value in {**given, **self.secret_env}.items():
             if not ENV_NAME.fullmatch(name) or name in RESERVED_ENV:
                 raise ValueError("環境変数の名前が不正です。")
             if len(value.encode()) > MAX_ENV_VALUE or CONTROL_CHARS.search(value):
