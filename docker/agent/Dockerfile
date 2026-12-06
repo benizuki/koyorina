@@ -9,7 +9,7 @@ RUN npm install --global --no-audit --no-fund npm@12.2.1
 # npm 12 は既定で install スクリプトを止める。Claude Code は postinstall で実行部を置くので、
 # それだけを許可する。
 RUN npm install --global --no-audit --no-fund --allow-scripts=@anthropic-ai/claude-code \
-    @openai/codex@0.164.0 @anthropic-ai/claude-code@2.1.310 \
+    @openai/codex@0.174.0 @anthropic-ai/claude-code@2.1.310 \
  && npm cache clean --force
 
 # ---
