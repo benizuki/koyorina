@@ -22,6 +22,7 @@ from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 from backend.config.settings import SECRETS_DIR
 from backend.core.request_log import RequestLogMiddleware, configure_logging
 from backend.domain.generation import model_settings
+from backend.domain.project_archive import WorkspaceSources
 from backend.domain.projects import ProjectInput
 from backend.domain.tenant_copy import copy_script
 from backend.domain.tenant_storage import (auth_worker, canonical_tenant_id,
@@ -1785,6 +1786,11 @@ def create_controller(settings=None):
     async def files(tenant_id: UUID, user_id: UUID, project_id: UUID, path: str = ""):
         query = "?path=" + quote(path, safe="") if path else ""
         return await provisioner.relay(user_id, "GET", f"/projects/{project_id}/files{query}", tenant=tenant_id)
+
+    @app.post("/tenants/{tenant_id}/users/{user_id}/projects/{project_id}/import-sources")
+    async def import_sources(tenant_id: UUID, user_id: UUID, project_id: UUID, payload: WorkspaceSources):
+        return await provisioner.relay(user_id, "POST", f"/projects/{project_id}/import-sources",
+                                       payload.model_dump(), prepare=True, tenant=tenant_id)
 
     @app.get("/tenants/{tenant_id}/users/{user_id}/projects/{project_id}/archive")
     async def archive(tenant_id: UUID, user_id: UUID, project_id: UUID):

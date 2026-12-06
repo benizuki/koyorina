@@ -20,6 +20,7 @@ from backend.core.request_log import configure_logging
 from backend.api.projects import router as project_router
 from backend.api.pdf_fields import router as pdf_router
 from backend.api.sample_data import router as sample_data_router
+from backend.api.branding import router as branding_router
 from backend.api.system_settings import router as system_settings_router
 from backend.api.tenant_llm import router as tenant_llm_router
 from backend.api.google_drive import router as google_drive_router
@@ -171,12 +172,16 @@ def create_app(settings: Settings | None = None):
         if request.method not in {"GET", "HEAD", "OPTIONS"} and not request.url.path.startswith("/internal/google/"):
             # /internal/google/ はCookieを使わず、署名付きの委任と合言葉のヘッダーで認証する。
             expected_content_type = ("application/pdf" if request.url.path == "/api/pdf-fields"
+                                     else "image/png" if request.method == "PUT" and request.url.path in (
+                                         "/api/system/login-art/light", "/api/system/login-art/dark",
+                                         "/api/system/login-art/wordmark")
                                      else "audio/wav" if request.url.path == "/api/voice"
                                      # 添付は画像・PDF・テキストが来る。中身で種類を確かめるので、
                                      # ここは1つの形式に固定し、宣言そのものは信用しない。
                                      else "application/octet-stream"
                                      if request.url.path.endswith("/attachments")
-                                     else "application/zip" if request.url.path.endswith("/local-artifact")
+                                     else "application/zip" if (request.url.path.endswith("/local-artifact")
+                                                                or request.url.path == "/api/projects/import-archive")
                                      else "application/json")
             if request.headers.get("origin") != settings.app_origin:
                 response = JSONResponse({"error": "元の画面から操作をやり直してください。", "status_code": 403}, status_code=403)
@@ -235,7 +240,8 @@ def create_app(settings: Settings | None = None):
     def config():
         # Antigravity と OpenAI 互換 API は、システム設定で有効・無効を変えられる。
         current = gemini_client.effective(settings)
-        return {"auth_mode": "dev-bypass" if settings.app_env == "local" else "google",
+        return {"app_display_name": settings.app_display_name.strip(),
+                "auth_mode": "dev-bypass" if settings.app_env == "local" else "google",
                 "google_client_id": settings.google_oauth_client_id, "generation_ready": bool(settings.codex_controller_url),
                 "gemini_available": bool(settings.codex_controller_url and gemini_available(settings)),
                 "antigravity_available": bool(settings.codex_controller_url and current.antigravity_enabled),
@@ -329,6 +335,7 @@ def create_app(settings: Settings | None = None):
     app.include_router(google_picker_router)
     app.include_router(google_internal_router)
     app.include_router(system_settings_router)
+    app.include_router(branding_router)
     app.include_router(support_router)
     app.include_router(tenant_migration_router)
     app.include_router(storage_usage_router)

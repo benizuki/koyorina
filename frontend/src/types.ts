@@ -171,7 +171,7 @@ export interface Project extends ProjectInput {
   generation_prompt: string
   specification: { screens: string[]; stack: string; preview: string; production: string; storage: string; creation_profile?: CreationProfile | null }
 }
-export interface Config { auth_mode: 'google' | 'dev-bypass'; google_client_id: string; generation_ready: boolean; codex_available: boolean; gemini_available: boolean; antigravity_available: boolean; openai_compatible_available: boolean; claude_available?: boolean; openai_compatible_label: string; pdf_extraction_enabled: boolean; preview_enabled: boolean
+export interface Config { app_display_name?: string; auth_mode: 'google' | 'dev-bypass'; google_client_id: string; generation_ready: boolean; codex_available: boolean; gemini_available: boolean; antigravity_available: boolean; openai_compatible_available: boolean; claude_available?: boolean; openai_compatible_label: string; pdf_extraction_enabled: boolean; preview_enabled: boolean
   // 公開サービスでは閉じておく口。サーバーの設定で有効なときだけ画面に出す。
   preview_shell_enabled: boolean; local_codex_enabled: boolean }
 export interface ExtractedFields { fields: FieldSpec[]; warnings: string[] }

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import SystemLoginArt from '@/components/SystemLoginArt.vue'
 import SystemRegistry from '@/components/SystemRegistry.vue'
 import SystemLlmSettings from '@/components/SystemLlmSettings.vue'
 import SystemGoogleDrive from '@/components/SystemGoogleDrive.vue'
@@ -157,6 +158,7 @@ const claimText = (claim: { status: string; used_bytes: number; requested_bytes:
   <h1 class="mb-5">システム設定</h1>
   <v-alert v-if="error" type="error" class="mb-4">{{ error }}</v-alert>
   <v-tabs v-model="tab" density="comfortable" show-arrows class="mb-5">
+    <v-tab value="branding">ログイン画像</v-tab>
     <v-tab value="users">ユーザー</v-tab>
     <v-tab value="departments">組織</v-tab>
     <v-tab value="tenants">テナント</v-tab>
@@ -343,6 +345,7 @@ const claimText = (claim: { status: string; used_bytes: number; requested_bytes:
     <p v-if="!tenants.length" class="tip mt-4">まだテナントがありません。「テナントを追加」から登録してください。</p>
   </template>
 
+  <SystemLoginArt v-if="tab === 'branding'" />
   <SystemRegistry v-if="tab === 'registry'" />
   <template v-if="tab === 'ai-settings'">
     <SystemLlmSettings />

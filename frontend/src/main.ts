@@ -15,9 +15,9 @@ import './styles/base.css'
 
 import App from './App.vue'
 import HomeView from './views/HomeView.vue'
-import { APP_NAME } from './branding'
+import { setDisplayName } from './branding'
 
-document.title = `${APP_NAME} — アプリ作成`
+setDisplayName()
 
 // Vuetify のテーマ色は styles/tokens.css の写し。
 // Vuetify は on-primary などを自前で計算するため、hex を直接渡す必要がある。

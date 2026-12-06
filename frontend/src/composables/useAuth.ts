@@ -1,5 +1,6 @@
 import { ref, readonly, computed } from 'vue'
 import type { User, Config } from '@/types'
+import { setDisplayName } from '@/branding'
 import { api, ApiError } from './useApi'
 const user = ref<User | null>(null)
 const config = ref<Config | null>(null)
@@ -13,7 +14,11 @@ declare global { interface Window { google?: GoogleIdentity } }
 export function useAuth() {
   async function fetchMe() {
     error.value = ''
-    try { config.value = await api<Config>('/api/config'); user.value = await api<User>('/api/me') }
+    try {
+      config.value = await api<Config>('/api/config')
+      setDisplayName(config.value.app_display_name)
+      user.value = await api<User>('/api/me')
+    }
     catch (e) { user.value = null; if (!(e instanceof ApiError && e.status === 401)) error.value = e instanceof Error ? e.message : '接続を確認してください。' }
     finally { loaded.value = true }
   }

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { APP_NAME } from '@/branding'
 import { computed, onMounted, ref, watch } from 'vue'
 import { useTenantGoogleDrive } from '@/composables/useGoogleDrive'
 import type { Tenant } from '@/types'
@@ -31,7 +32,7 @@ async function copy(text: string) { await navigator.clipboard?.writeText(text) }
 <template>
   <div>
     <p class="lead">このテナントで作るアプリが、利用者の指定したGoogleドライブのファイル・フォルダを読めるようにします。
-      読み取り専用で、Googleのトークンはアプリには渡らず、Koyorinaが仲介します。</p>
+      読み取り専用で、Googleのトークンはアプリには渡らず、{{ APP_NAME }}が仲介します。</p>
     <v-alert v-if="drive.error.value" type="error" density="compact" class="my-3">{{ drive.error.value }}</v-alert>
     <v-progress-linear v-if="drive.loading.value" indeterminate color="primary" class="my-3" />
     <template v-else-if="drive.current.value">
@@ -74,7 +75,7 @@ async function copy(text: string) { await navigator.clipboard?.writeText(text) }
           @click="showPicker = !showPicker">ファイル選択ダイアログの設定（Google Picker）</v-btn>
         <div v-if="showPicker" class="form">
           <v-text-field v-model="form.picker_api_key" label="APIキー（Google Picker）"
-            hint="ウェブサイトで制限するときは、Koyorinaのオリジンと docs.google.com の両方を許可してください" persistent-hint />
+            :hint="`${APP_NAME}のオリジンと docs.google.com の両方を許可してください`" persistent-hint />
           <v-text-field v-model="form.project_number" label="プロジェクト番号" />
         </div>
       </template>
@@ -90,7 +91,7 @@ async function copy(text: string) { await navigator.clipboard?.writeText(text) }
         </div>
       </template>
       <p class="meta mt-3">求めるスコープは <code>{{ drive.current.value.scope }}</code>（読み取りだけ）です。
-        アプリが読めるのは、利用者がKoyorinaの確認画面で許可したファイル・フォルダ（と配下）だけです。</p>
+        アプリが読めるのは、利用者が{{ APP_NAME }}の確認画面で許可したファイル・フォルダ（と配下）だけです。</p>
       <div class="actions">
         <v-btn color="primary" :loading="drive.saving.value" :disabled="blocked || secretMissing"
           @click="save">保存する</v-btn>

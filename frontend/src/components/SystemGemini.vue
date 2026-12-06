@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { APP_NAME } from '@/branding'
 import { computed, onMounted, ref, watch } from 'vue'
 import { useSystemSettings, type SystemGeminiForm } from '@/composables/useSystemSettings'
 import { tenantGemini, type TenantLlm } from '@/composables/useTenantLlm'
@@ -174,7 +175,7 @@ const stepLabels: Record<string, string> = {
 
       <h3 class="section">生成で選べるモデル</h3>
       <p class="meta">開発画面のモデルの選択肢に出す Gemini のモデルです。空のときは環境の設定（{{ defaultModels }}）を使います。
-        思考レベルを選べるのは、Koyorina で確かめたモデルだけです。</p>
+        思考レベルを選べるのは、{{ APP_NAME }} で確かめたモデルだけです。</p>
       <!-- 候補は保存済みの接続先から取る。開いたときに取得し、一覧から選ぶ。手入力でも足せる。
            hide-no-data を切る。既定のままだと、候補が0件（取得前）の間は開けず矢印も出ないため、
            「開いたら取得する」が一度も起きない。 -->

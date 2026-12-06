@@ -142,6 +142,8 @@ services:
       # ゲートウェイはホスト側のアドレスで、コンテナ（プレビュー含む）には名乗れない。
       LOCAL_CLIENT_HOSTS: ${COMPOSE_GATEWAY:-172.29.80.1},${COMPOSE_PREVIEW_GATEWAY:-172.29.81.1}
       PREVIEW_SHELL_ENABLED: "true"
+      APP_DISPLAY_NAME: ${APP_DISPLAY_NAME:-}
+      LOCAL_CODEX_ENABLED: ${LOCAL_CODEX_ENABLED:-false}
     volumes:
       - app-secrets:/run/koyorina:ro
       - /var/run/docker.sock:/var/run/docker.sock

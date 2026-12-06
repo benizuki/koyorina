@@ -15,7 +15,9 @@
           <div class="login__brand">
             <KoyoriLogo :size="52" />
             <div>
-              <img class="login__wordmark" :src="wordmark" :alt="APP_NAME" />
+              <strong v-if="!versions.wordmark && APP_NAME !== 'Koyorina'" class="text-h4">{{ APP_NAME }}</strong>
+              <img v-else class="login__wordmark" :class="{ 'login__wordmark--default': !versions.wordmark }"
+                :src="source('wordmark')" :alt="APP_NAME" />
             </div>
           </div>
           <p class="login__lead">小さなアイデアをより合わせ、役立つアプリに。</p>
@@ -30,10 +32,8 @@
 </template>
 
 <script setup lang="ts">
-import { computed } from 'vue'
-import darkLoginArt from '@/assets/brand-login-art.png'
-import lightLoginArt from '@/assets/brand-login-art-light.png'
-import wordmark from '@/assets/brand-wordmark.png'
+import { computed, onMounted } from 'vue'
+import { useLoginArt } from '@/composables/useLoginArt'
 import KoyoriLogo from '@/components/KoyoriLogo.vue'
 import LoginAmbient from '@/components/LoginAmbient.vue'
 import { APP_NAME } from '@/branding'
@@ -42,7 +42,9 @@ import { useThemeMode } from '@/composables/useThemeMode'
 defineProps<{ configured: boolean }>()
 
 const { effectiveTheme } = useThemeMode()
-const loginArt = computed(() => effectiveTheme.value === 'light' ? lightLoginArt : darkLoginArt)
+const { refresh, source, versions } = useLoginArt()
+onMounted(() => refresh().catch(() => {})) // 初回取得に失敗しても同梱画像でログインできる。
+const loginArt = computed(() => source(effectiveTheme.value === 'light' ? 'light' : 'dark'))
 </script>
 
 <style scoped>
@@ -107,7 +109,7 @@ const loginArt = computed(() => effectiveTheme.value === 'light' ? lightLoginArt
   color: var(--ink-1);
 }
 .login--light .login__brand { color: var(--ink-1); }
-.login--light .login__wordmark {
+.login--light .login__wordmark--default {
   filter: brightness(0) saturate(100%) invert(20%) sepia(15%) saturate(1280%) hue-rotate(128deg) brightness(88%) contrast(88%);
 }
 

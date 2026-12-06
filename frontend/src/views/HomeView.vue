@@ -35,6 +35,42 @@ const canAdminTenant = computed(() => !!user.value && (user.value.can_manage_use
 const viewerOnly = computed(() => !!user.value && !canDevelop.value && !canOperate.value && !canAdminTenant.value)
 const publicationOperationProjectId = ref<string>()
 const { projects, loading, error, perform, refresh, save, approve, remove } = useProjects()
+const importing = ref(false), importFile = ref<File>(), importTenant = ref<string>()
+function showImport() {
+  error.value = ''
+  importFile.value = undefined
+  importTenant.value = tenantChoices.value.find(t => t.value === filterTenant.value)?.value
+    ?? tenantChoices.value[0]?.value
+  importing.value = true
+}
+async function importArchive() {
+  if (!importFile.value || !importTenant.value) return
+  const file = importFile.value, tenant = importTenant.value
+  const project = await perform(async () => {
+    const response = await fetch(`/api/projects/import-archive?tenant_id=${encodeURIComponent(tenant)}`, {
+      method: 'POST', headers: { 'Content-Type': 'application/zip' }, body: file,
+    })
+    if (!response.ok) throw new Error((await response.json().catch(() => null))?.error ?? '取り込みに失敗しました。')
+    return await response.json() as Project
+  })
+  if (project) {
+    importing.value = false
+    open(project)
+    await perform(refresh)
+  }
+}
+async function exportArchive(project: Project) {
+  await perform(async () => {
+    const response = await fetch(`/api/projects/${project.id}/project-archive`)
+    if (!response.ok) throw new Error((await response.json().catch(() => null))?.error ?? '書き出しに失敗しました。')
+    const url = URL.createObjectURL(await response.blob())
+    const link = document.createElement('a')
+    link.href = url
+    link.download = `koyorina-project-${project.id}.zip`
+    link.click()
+    setTimeout(() => URL.revokeObjectURL(url), 1000)
+  })
+}
 const deleting = ref<Project>(), confirmName = ref(''), removalNotice = ref('')
 function askDelete(project: Project) { deleting.value = project; confirmName.value = '' }
 async function confirmDelete() {
@@ -457,6 +493,7 @@ onMounted(async () => {
             <div class="page-heading">
               <div><p class="eyebrow">YOUR WORKSPACE</p><h1>つくりたいを、かたちに。</h1><p class="subheading">質問に答えて仕様を確認。納得してから開発を始めましょう。</p></div>
               <div class="heading-actions">
+                <v-btn variant="outlined" prepend-icon="mdi-import" @click="showImport">ZIPをインポート</v-btn>
                 <v-btn variant="outlined" prepend-icon="mdi-text-box-edit-outline" @click="startPrompt()">プロンプトから作る</v-btn>
                 <v-btn color="primary" prepend-icon="mdi-plus" @click="start()">新しいアプリを作る</v-btn>
               </div>
@@ -494,6 +531,7 @@ onMounted(async () => {
                 <p class="meta mb-4">更新：{{ new Date(project.updated_at).toLocaleString('ja-JP') }}</p>
                 <div class="card-actions">
                   <v-btn variant="outlined" @click="open(project)">仕様を見る</v-btn>
+                  <v-btn v-if="project.can_edit" variant="outlined" :disabled="loading" @click="exportArchive(project)">ZIPをエクスポート</v-btn>
                   <v-btn v-if="project.can_administer" variant="outlined" color="error"
                     :disabled="loading" @click="askDelete(project)">削除</v-btn>
                 </div>
@@ -679,6 +717,22 @@ onMounted(async () => {
         </template>
       </template>
       <!-- タブの外に置く。中に入れると、そのタブを開いているときしか開けない。 -->
+      <v-dialog v-model="importing" max-width="520" :persistent="loading">
+        <v-card title="プロジェクトZIPをインポート">
+          <v-card-text>
+            <p class="mb-4">仕様とソースを新しいプロジェクトに取り込みます。仕様を確認・承認して開発を再開できます。</p>
+            <p v-if="!config?.local_codex_enabled" class="mb-4">この環境では仕様のみ取り込めます。ソースを含むZIPには管理者によるコード取り込みの有効化が必要です。</p>
+            <v-select v-model="importTenant" :items="tenantChoices" label="取り込み先テナント" />
+            <v-file-input v-model="importFile" accept=".zip" label="プロジェクトZIP" />
+            <v-alert v-if="error" type="error">{{ error }}</v-alert>
+          </v-card-text>
+          <v-card-actions>
+            <v-btn :disabled="loading" @click="importing = false">キャンセル</v-btn>
+            <v-btn color="primary" :loading="loading" :disabled="!importFile || !importTenant"
+              @click="importArchive">インポート</v-btn>
+          </v-card-actions>
+        </v-card>
+      </v-dialog>
       <v-dialog :model-value="!!deleting" max-width="560"
         @update:model-value="value => { if (!value) deleting = undefined }">
         <v-card class="pa-6">

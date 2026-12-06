@@ -1,0 +1,32 @@
+# 既存のk3sにKoyorinaを配備する。以下はリポジトリのルートで実行する。
+# helm upgrade --install koyorina ./setup/helm/koyorina --namespace koyorina --create-namespace -f setup/helm/values.standalone.yaml
+#
+# 前提: マイグレーション済みのPostgreSQL、local-path StorageClass、
+# Traefik、domainと*.domainのDNS、入口でのHTTPS終端。
+# Secretは既存の秘密管理基盤から以下のnamespaceへ供給する。
+#   koyorina: koyorina-runtime、koyorina-codex-client、koyorina-preview-client
+#   koyorina-codex: koyorina-codex-controller
+#   koyorina-preview: koyorina-preview-controller
+# clientのCODEX_CONTROLLER_TOKEN / PREVIEW_CONTROLLER_TOKENは、
+# 対応するcontrollerのtokenとそれぞれ同じ値にする。
+# koyorina-runtimeのキーはsetup/manifest/provision.pyを参照。
+
+domain: koyorina.example.com
+registry: registry.example.com
+
+# 各イメージをpushしたレジストリのdigestに置き換える。
+images:
+  app:          # koyorina
+    digest: "sha256:758a18cb8c75c3cd6ac15005c09ec2aaa62c69e8f7b2ac363bdd1f129a58bce1"
+  agent:        # koyorina-agent
+    digest: "sha256:01ffb7dfd177721c42b42142531bd091a7136e18e62d6a6383f0a2c5db0d8992"
+  previewRuntime: # koyorina-preview-runtime
+    digest: "sha256:7a9d1a89a309b2a99755459c85c79279336a683c7b2355dd11e082194460cb61"
+
+ingress:
+  enabled: true
+  className: traefik
+
+# 単一ノード用。複数ノードでlocal-pathを使う場合は生成とプレビューを
+# 同じノードに配置する。例: {kubernetes.io/hostname: k3s-agent-1}
+nodeSelector: {}

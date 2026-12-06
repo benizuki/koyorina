@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { APP_NAME } from '@/branding'
 import { computed, onMounted, ref, watch } from 'vue'
 import { useSystemGoogleDrive } from '@/composables/useGoogleDrive'
 
@@ -50,7 +51,7 @@ async function copy(text: string) { await navigator.clipboard?.writeText(text) }
           （「テスト中」のままだと、利用者が100人までで、同意が7日で切れる）。</li>
         <li>OAuth クライアント（ウェブアプリケーション）を作り、承認済みのリダイレクトURIに下の値を登録する。</li>
         <li>ファイル選択ダイアログ用に Google Picker API を有効にし、APIキーを作る。キーは Google Picker API だけに制限する。
-          ウェブサイトで制限するときは、このKoyorinaのオリジンに加えて <code>https://docs.google.com/*</code> も許可する
+          ウェブサイトで制限するときは、この{{ APP_NAME }}のオリジンに加えて <code>https://docs.google.com/*</code> も許可する
           （許可しないとダイアログが「API developer key is invalid」で開かない）。</li>
       </ol>
       <div class="redirect">
@@ -73,7 +74,7 @@ async function copy(text: string) { await navigator.clipboard?.writeText(text) }
       <v-switch v-model="form.enabled" color="primary" hide-details class="mt-3"
         label="Googleドライブ連携を使えるようにする" />
       <p class="meta mt-2">求めるスコープは <code>{{ drive.current.value.scope }}</code>（読み取りだけ）です。
-        アプリが読めるのは、利用者がKoyorinaの確認画面で許可したファイル・フォルダ（と配下）だけです。</p>
+        アプリが読めるのは、利用者が{{ APP_NAME }}の確認画面で許可したファイル・フォルダ（と配下）だけです。</p>
       <p class="meta">組織がサードパーティアプリを制限している場合、その組織の管理者が、
         Google管理コンソールでこのクライアントIDを許可する必要があります。</p>
       <div class="actions">

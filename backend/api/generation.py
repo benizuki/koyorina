@@ -12,13 +12,16 @@ from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
+from backend.core.request_body import request_body
 from backend.core.auth import actor, audit, get_db
 from backend.core.db import Audit, GenerationJob, Project, TenantAiSettings, TenantMigration, User
 from backend.core.generation_client import controller
 from backend.domain.generation import (CodeBundle, GENERATION_ERRORS, artifact_path_is_allowed,
                                        code_bundle_from_zip, conventions, gemini_settings,
                                        model_settings, validation_problems)
-from backend.domain import attachments, google_drive, tenant_ai
+from backend.domain import attachments, google_drive, tenant_ai, project_archive
+from backend.api.projects import chosen_tenant, output as project_output
+from backend.domain.roles import can_develop_somewhere
 from backend.domain.projects import GoogleDriveAvailability, LlmAvailability, ProjectInput, project_tables
 from backend.api.projects import admin_needs_support, administered, editable, readable, working
 from backend.api.support import require_support
@@ -376,12 +379,71 @@ async def current_code(settings, user_id, tenant_id, project_id, artifact) -> li
 
         if result.get("truncated"):
             raise HTTPException(413, "ファイルの合計が大きすぎるため、まとめてダウンロードできません。")
-        collected = result.get("files") or []
+        if not isinstance(result.get("files"), list):
+            raise HTTPException(503, "作業場所のファイル一覧を取得できませんでした。")
+        collected = result["files"]
 
     # 作業場所から来たパスも、画面で読むときと同じ基準で確かめてから入れる。
     return sorted((item["path"], item["content"]) for item in collected
                   if isinstance(item, dict) and isinstance(item.get("path"), str)
                   and isinstance(item.get("content"), str) and artifact_path_is_allowed(item["path"]))
+
+
+@router.get("/{project_id}/project-archive")
+async def export_project(project_id: UUID, request: Request, db: Session = Depends(get_db)):
+    user = actor(request, db)
+    project = editable(db, project_id, user)
+    spec = ProjectInput(name=project.name, purpose=project.purpose, audience=project.audience,
+                        fields=project.fields, tables=project_tables(project),
+                        requirements=project.requirements or [], generation_prompt=project.generation_prompt or "",
+                        creation_profile=project.creation_profile)
+    latest = db.scalar(select(GenerationJob).where(GenerationJob.project_id == project.id)
+                       .order_by(GenerationJob.created_at.desc()).limit(1))
+    if latest and latest.status in {"starting", "generating"}:
+        raise HTTPException(409, "生成が終わってからエクスポートしてください。")
+    imported = db.scalar(select(Audit.id).where(Audit.resource_id == project.id,
+                         Audit.action == "project.sources_imported").limit(1))
+    entries = []
+    if latest or imported:
+        artifact = latest.artifact if latest and latest.source_type == "local_codex" else None
+        entries = await current_code(request.app.state.settings, user.id, project.tenant_id, project.id, artifact)
+    try:
+        data = await run_in_threadpool(project_archive.pack, spec, entries)
+    except ValueError:
+        raise HTTPException(422, "このプロジェクトのソース構成または容量は移行上限を超えています。") from None
+    db.add(Audit(actor_id=user.id, action="project.exported", resource_id=project.id))
+    db.commit()
+    return Response(data, media_type="application/zip", headers={
+        "Content-Disposition": f'attachment; filename="koyorina-project-{project_id}.zip"'})
+
+
+@router.post("/import-archive", status_code=201)
+async def import_project(request: Request, tenant_id: UUID | None = None, db: Session = Depends(get_db)):
+    user = actor(request, db)
+    if not can_develop_somewhere(db, user):
+        raise HTTPException(403, "プロジェクトの作成権限が必要です。")
+    destination = chosen_tenant(db, user, tenant_id)
+    data = await request_body(request, project_archive.MAX_ARCHIVE)
+    try:
+        spec, sources = await run_in_threadpool(project_archive.unpack, data)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from None
+    if sources.files and not request.app.state.settings.local_codex_enabled:
+        raise HTTPException(403, "ソースの取り込みが無効です。管理者に設定を確認してください。")
+    project = Project(owner_id=user.id, tenant_id=destination,
+                      **spec.model_dump(exclude={"llm", "google_drive"}))
+    db.add(project)
+    db.flush()
+    if sources.files:
+        result = await controller(request.app.state.settings, user.id, "POST",
+                                  f"/projects/{project.id}/import-sources", sources.model_dump(),
+                                  tenant_id=destination)
+        if result.get("status") != "imported":
+            raise HTTPException(503, "ソースの取り込みを確認できませんでした。")
+        db.add(Audit(actor_id=user.id, action="project.sources_imported", resource_id=project.id))
+    db.add(Audit(actor_id=user.id, action="project.imported", resource_id=project.id))
+    db.commit()
+    return project_output(project, user=user, db=db)
 
 
 @router.get("/{project_id}/local-package")
@@ -768,19 +830,6 @@ async def files_archive(project_id: UUID, request: Request):
 
     return Response(data, media_type="application/zip",
                     headers={"Content-Disposition": f'attachment; filename="app-{project_id}.zip"'})
-
-
-async def request_body(request, limit: int) -> bytearray:
-    data = bytearray()
-    try:
-        async with asyncio.timeout(30):
-            async for chunk in request.stream():
-                if len(data) + len(chunk) > limit:
-                    raise HTTPException(413, "ファイルが大きすぎます。")
-                data.extend(chunk)
-    except TimeoutError:
-        raise HTTPException(408, "送信に時間がかかっています。再度お試しください。") from None
-    return data
 
 
 @router.get("/{project_id}/attachments")

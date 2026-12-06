@@ -25,6 +25,7 @@ class Settings(BaseSettings):
     app_env: str = "production"
     # Kubernetesのリリース名。画面表示用のVITE_APP_NAMEとは別。
     app_name: str = "koyorina"
+    app_display_name: str = Field(default="", max_length=100)
     database_url: str
     app_origin: str = "http://127.0.0.1:8080"
     # 生成アプリを配信するホストの親ドメイン（<id>.<ここ>、<id>-dev.<ここ>）。

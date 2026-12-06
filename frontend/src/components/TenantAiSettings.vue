@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { APP_NAME } from '@/branding'
 import { computed, onMounted, ref, watch } from 'vue'
 import { useTenantAi } from '@/composables/useTenantAi'
 import type { Tenant, TenantAiSettings } from '@/types'
@@ -121,7 +122,7 @@ const stepLabels: Record<string, string> = {
       <template v-if="vertex">
         <div class="form">
           <v-text-field v-model="form.gcp_project" label="Vertex AI を使うGCPプロジェクトID"
-            hint="Koyorina と別のプロジェクトでも使えます" persistent-hint />
+            :hint="`${APP_NAME} と別のプロジェクトでも使えます`" persistent-hint />
           <v-combobox v-model="form.location" :items="locationChoices" label="リージョン" />
         </div>
         <h3 class="mt-5">Workload Identity 連携</h3>

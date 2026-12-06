@@ -104,7 +104,7 @@ export function useGeneration(projectId: string) {
       const url = URL.createObjectURL(blob)
       const anchor = document.createElement('a')
       anchor.href = url
-      anchor.download = `${APP_NAME.toLowerCase()}-${projectId}.zip`
+      anchor.download = `${APP_NAME.value.toLowerCase()}-${projectId}.zip`
       anchor.style.display = 'none'
       document.body.appendChild(anchor)
       anchor.click()

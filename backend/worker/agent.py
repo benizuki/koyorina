@@ -5,6 +5,7 @@ import fcntl
 import logging
 from contextlib import asynccontextmanager, suppress
 import shutil
+from tempfile import TemporaryDirectory
 import time
 from datetime import datetime, timezone, timedelta
 import json
@@ -35,6 +36,7 @@ from backend.domain.interview import (INTERVIEW_ERRORS, MAX_ROUNDS, failure_stat
                                        interview_failure_code, interview_json, redacted_reason,
                                        validation_problems)
 from backend.domain.generation import validation_problems as bundle_validation_problems
+from backend.domain.project_archive import WorkspaceSources
 from backend.domain.projects import ProjectInput
 from backend.domain.generation_progress import (Progress, command_exit, command_label,
                                                 plan_summary, report_body, safe_commentary, safe_report)
@@ -1895,6 +1897,22 @@ def create_agent(settings=None):
         if not workspace.is_dir():
             return {"status": "listed", "files": [], "truncated": False}
         return read_source(workspace, path) if path else list_sources(workspace)
+
+    @app.post("/projects/{project_id}/import-sources")
+    def import_sources(project_id: UUID, payload: WorkspaceSources):
+        with agent.acquire_storage_lock(project_id):
+            workspace = agent.workspace_path(project_id)
+            if workspace.exists():
+                raise HTTPException(409, "既存の作業場所には取り込めません。")
+            with TemporaryDirectory(dir=workspace.parent) as temp:
+                staged = Path(temp) / "workspace"
+                staged.mkdir(mode=0o700)
+                for name, content in payload.files.items():
+                    target = staged / name
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    target.write_bytes(content.encode())
+                staged.rename(workspace)
+        return {"status": "imported"}
 
     @app.get("/projects/{project_id}/archive")
     async def archive(project_id: UUID):

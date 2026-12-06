@@ -3,6 +3,8 @@
 # この既定値は `helm lint`/`helm template` がそのまま動く最小構成 = 開発向け。
 
 domain: koyorina.example.com
+# 画面とブラウザタブに表示する名前。空ならビルド時の表示名を使う。
+appDisplayName: ""
 
 # 公開の入口(Ingress)。オンプレはMetalLB+Gateway(setup/manifest/gateway.yaml)を
 # 使うので既定では作らない。GCEはTraefik Ingressをtrueにする。
