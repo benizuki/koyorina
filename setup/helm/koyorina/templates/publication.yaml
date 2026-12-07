@@ -1,10 +1,11 @@
 {{- if .Values.publication.enabled }}
 {{- $pub := .Values.publication }}
 {{- if and $pub.registryHttp (ne .Values.appRegistryKind "private") }}{{ fail "registryHttp requires private registry" }}{{ end }}
-{{- $buildImage := required "publication.buildkitImage (digest) is required" $pub.buildkitImage }}
-{{- $helperImage := required "publication.helperImage (digest) is required" $pub.helperImage }}
-{{- if not (regexMatch "@sha256:[0-9a-f]{64}$" $buildImage) }}{{ fail "publication.buildkitImage must use a digest" }}{{ end }}
-{{- if not (regexMatch "@sha256:[0-9a-f]{64}$" $helperImage) }}{{ fail "publication.helperImage must use a digest" }}{{ end }}
+{{- $buildImage := required "publication.buildkitImage is required" $pub.buildkitImage }}
+{{- $helperImage := required "publication.helperImage is required" $pub.helperImage }}
+{{- range $key, $image := dict "buildkitImage" $buildImage "helperImage" $helperImage }}
+{{- if not (or (regexMatch "@sha256:[0-9a-f]{64}$" $image) (regexMatch "^([a-z0-9.-]+(:[0-9]+)?/)?([a-z0-9._-]+/)*[a-z0-9._-]+:[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$" $image)) }}{{ fail (printf "publication.%s must use an explicit tag or digest" $key) }}{{ end }}
+{{- end }}
 {{- if not (has $pub.dataAccessMode (list "ReadWriteOnce" "ReadWriteOncePod")) }}{{ fail "publication.dataAccessMode must be ReadWriteOnce or ReadWriteOncePod" }}{{ end }}
 {{- $_ := required "publication.dataStorageClass is required" $pub.dataStorageClass }}
 {{- $apiCidr := required "publication.kubernetesApiCidr is required" $pub.kubernetesApiCidr }}
@@ -148,7 +149,9 @@ spec:
         seccompProfile: {type: RuntimeDefault}
       containers:
         - name: controller
-          image: {{ default (printf "%s/%s@%s" .Values.registry .Release.Name .Values.images.app.digest) .Values.publicationControllerImage | quote }}
+          {{- $image := default (include "koyorina.image" (list . "app")) .Values.publicationControllerImage }}
+          image: {{ $image | quote }}
+          imagePullPolicy: {{ ternary "IfNotPresent" "Always" (contains "@sha256:" $image) }}
           command: [python, -m, uvicorn, "backend.worker.publication_controller:create_controller", --factory, --host, "0.0.0.0", --port, "8080", --no-proxy-headers]
           securityContext:
             readOnlyRootFilesystem: true

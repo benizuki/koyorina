@@ -1,3 +1,4 @@
+{{- $proxy := .Values.preview.packageProxy | default dict }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -36,7 +37,9 @@ spec:
         seccompProfile: {type: RuntimeDefault}
       containers:
         - name: controller
-          image: "{{ .Values.registry }}/{{ .Release.Name }}@{{ .Values.images.app.digest }}"
+          {{- $image := include "koyorina.image" (list . "app") }}
+          image: {{ $image | quote }}
+          imagePullPolicy: {{ ternary "IfNotPresent" "Always" (contains "@sha256:" $image) }}
           command: [python, -m, uvicorn, backend.worker.preview_controller:create_controller, --factory,
                     --host, 0.0.0.0, --port, "8080", --no-access-log, --no-proxy-headers]
           securityContext:
@@ -50,7 +53,7 @@ spec:
                 secretKeyRef: {name: {{ .Release.Name }}-preview-controller, key: token}
             # 実行環境のイメージ。秘密ではないのでvalues.yamlに置く。make pinが差し替える。
             - {name: PREVIEW_CONTROLLER_RUNTIME_IMAGE,
-               value: "{{ .Values.registry }}/{{ .Release.Name }}-preview-runtime@{{ .Values.images.previewRuntime.digest }}"}
+               value: {{ include "koyorina.image" (list . "previewRuntime") | quote }}}
             - {name: PREVIEW_CONTROLLER_IMAGE_REGISTRY, value: {{ .Values.registry | quote }}}
             - {name: PREVIEW_CONTROLLER_APP_NAME, value: {{ .Release.Name | quote }}}
             # controller自身が使うnamespace。このチャートが作るNamespaceと必ず揃える。
@@ -69,6 +72,9 @@ spec:
             # 数日のうちに取り下げられる。環境ではなく方針なので、ここに置く。
             - {name: PREVIEW_CONTROLLER_NPM_MIN_RELEASE_AGE, value: "7"}
             - {name: PREVIEW_CONTROLLER_PYPI_INDEX, value: {{ .Values.pypiIndex | quote }}}
+            {{- if $proxy.secretName }}
+            - {name: PREVIEW_CONTROLLER_PACKAGE_PROXY_SECRET, value: {{ $proxy.secretName | quote }}}
+            {{- end }}
             # 生成アプリ1つぶんの枠。要求はノードの空きを押さえる量、上限は
             # 使ってよい量。依存の導入とビルドで一時的に伸びるので、要求は
             # 控えめ・上限は広めに取る。クラスタの大きさに合わせてここで変える。
@@ -170,3 +176,11 @@ spec:
             # VMの身元でトークンを取れてしまう。オンプレでは無害だが、塞いでおく。
             except: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16, 127.0.0.0/8]
       ports: [{protocol: TCP, port: 443}]
+    {{- if and $proxy.secretName $proxy.egressCidrs }}
+    - to:
+        {{- range $proxy.egressCidrs }}
+        {{- if not (regexMatch "^([0-9.]+/32|[0-9A-Fa-f:]+/128)$" .) }}{{ fail "preview.packageProxy.egressCidrs requires individual hosts (/32 or /128)" }}{{ end }}
+        - ipBlock: {cidr: {{ . | quote }}}
+        {{- end }}
+      ports: [{protocol: TCP, port: {{ $proxy.port }}}]
+    {{- end }}

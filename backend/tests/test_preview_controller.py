@@ -50,6 +50,16 @@ class FakeKube:
         return {}
 
 
+@pytest.mark.parametrize("secret", ["", "preview-package-proxy"])
+def test_preview_proxy_is_an_optional_secret_reference(tmp_path, secret):
+    settings = controller_settings(tmp_path).model_copy(update={"package_proxy_secret": secret})
+    deployment = manifests(PROJECT, TENANT, settings, {})["deployments"]
+    env = deployment["spec"]["template"]["spec"]["containers"][0]["env"]
+    proxy = [item for item in env if item["name"] == "KOYORINA_PACKAGE_PROXY"]
+    assert proxy == ([{"name": "KOYORINA_PACKAGE_PROXY",
+                       "valueFrom": {"secretKeyRef": {"name": secret, "key": "url"}}}] if secret else [])
+
+
 def test_manifests_are_fixed_and_least_privilege(tmp_path):
     shapes = manifests(PROJECT, controller_settings(tmp_path), {"APP_ORIGIN": "https://forge.test"},
                        "2026-09-12T05:00:00+00:00")

@@ -127,6 +127,7 @@ services:
       # codex_controller_token / tenant_secret_key はファイルで受け取る（volume-init が配る）。
       KOYORINA_SECRETS_DIR: /run/koyorina
       PREVIEW_ENABLED: "true"
+      PREVIEW_PACKAGE_PROXY: ${PREVIEW_PACKAGE_PROXY:-}
       PUBLICATION_ENABLED: "true"
       PUBLICATION_CONTROLLER_URL: http://publication-controller:8080
       APP_REGISTRY_KIND: private

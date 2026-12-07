@@ -24,7 +24,7 @@ def test_reserved_names_come_from_the_runtime_itself():
 
 def test_the_package_source_cannot_be_redirected_from_the_screen():
     """取得元を画面から差し替えられると、検査済みの経路を外れてしまう。"""
-    for name in ("NPM_CONFIG_REGISTRY", "UV_DEFAULT_INDEX", "NPM_CONFIG_MIN_RELEASE_AGE"):
+    for name in ("NPM_CONFIG_REGISTRY", "UV_DEFAULT_INDEX", "NPM_CONFIG_MIN_RELEASE_AGE", "KOYORINA_PACKAGE_PROXY"):
         with pytest.raises(preview_env.InvalidEnvironment, match="Koyorinaが設定する"):
             preview_env.parse([entry(name, "https://elsewhere.example")])
 

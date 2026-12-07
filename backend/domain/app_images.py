@@ -19,6 +19,19 @@ ARTIFACT_HOST = re.compile(
 PRIVATE_HOST = re.compile(r"^(?:[a-z0-9-]+(?:\.[a-z0-9-]+)*(?::\d{2,5})?|127\.0\.0\.1:\d{2,5})$")
 
 
+# OCI tag or content-addressed digest. The repository is checked independently.
+IMAGE_TAG = r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}"
+IMAGE_SUFFIX = rf"(?::{IMAGE_TAG}|@sha256:[0-9a-f]{{64}})"
+
+
+def matches_repository(image: str, repository: str) -> bool:
+    return re.fullmatch(re.escape(repository) + IMAGE_SUFFIX, image) is not None
+
+
+def pull_policy(image: str) -> str:
+    return "IfNotPresent" if "@sha256:" in image else "Always"
+
+
 def validate(kind: str, host: str) -> None:
     if kind not in KINDS:
         raise ValueError("イメージの置き場は private か artifact を指定してください。")

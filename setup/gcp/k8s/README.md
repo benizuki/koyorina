@@ -34,8 +34,7 @@ Chartが作らない・作ってはいけないもの——Secretのガード付
 で指定する。当面は手作業で用意する（group_varsからの自動生成は未実装）。
 イメージは`imageTag`（例: `v0.1.0-dev`）で指定でき、`helm_upgrade`が配備のたびに
 `gcloud artifacts docker images describe`で3イメージのdigestへ解決して
-`--set images.*.digest=...`として渡す。controllerはdigest固定のイメージしか
-起動しないため、クラスタへはタグを渡さない。`imageTag`が空なら
+`--set images.*.digest=...`として渡す。これにより同じタグの再ビルドもDeploymentの差分に反映する。`imageTag`が空なら
 `images.*.digest`をそのまま使う。
 
 各スクリプトは `--environment <名前>` で `setup/environments/<名前>.env`

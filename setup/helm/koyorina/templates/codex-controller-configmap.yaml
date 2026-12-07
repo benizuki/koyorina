@@ -31,7 +31,7 @@ data:
   # 空なら imagePullSecrets を付けない。
   CONTROLLER_IMAGE_PULL_SECRET: {{ .Values.generationImagePullSecret | quote }}
   # 生成を実行するイメージ。values.yaml の digest を make pin が差し替える。
-  CONTROLLER_AGENT_IMAGE: "{{ .Values.registry }}/{{ .Release.Name }}-agent@{{ .Values.images.agent.digest }}"
+  CONTROLLER_AGENT_IMAGE: {{ include "koyorina.image" (list . "agent") | quote }}
   # CONTROLLER_CODEX_MODEL / CONTROLLER_CODEX_EFFORT は未指定。Codexの既定に任せる。
   CONTROLLER_VERTEX_PROJECT: {{ .Values.vertexProject | quote }}
   # Vertex AI方式はADC、APIキー方式は<APP_NAME>-gemini-api Secretを使う。

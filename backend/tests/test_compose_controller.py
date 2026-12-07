@@ -46,11 +46,11 @@ def agent(monkeypatch):
     return seen
 
 
-def test_compose_needs_no_agent_image_but_kubernetes_still_pins_a_digest():
+def test_compose_needs_no_agent_image_but_kubernetes_requires_an_explicit_reference():
     assert compose_settings().agent_image == ""
     with pytest.raises(ValidationError):
         with patch.dict(os.environ, {}, clear=True):
-            ControllerSettings(_env_file=None, token="c" * 48, agent_image="registry.example.com/koyorina-agent:latest")
+            ControllerSettings(_env_file=None, token="c" * 48, agent_image="registry.example.com/koyorina-agent")
 
 
 def test_compose_requires_the_agent_token():

@@ -103,9 +103,7 @@ def top_level(text, key):
 def resolve_image_tag(release, values_file):
     """imageTag（例: v0.1.0-dev）を、配備の瞬間に3イメージのdigestへ解決する。
 
-    生成・プレビューのcontrollerは、digestで固定されたイメージしか起動しない
-    （タグは後から別の中身へ付け替えられるため。worker/controller.py参照）。
-    人が書くのはタグ、クラスタへ渡るのは常にdigest、という分担にする。
+    GCEの配備では同じタグの再ビルドもDeploymentの差分にする。
     同じタグで押し直した場合も、再配備すれば新しい中身に追従する。
     空なら何もせず、values.yamlのimages.*.digestをそのまま使う。
     """
@@ -137,9 +135,12 @@ def helm_upgrade(release, chart, namespace, values_file):
     （Chartはそれらを一切作らない。既存のSecretを名前で参照するだけ）。
     --create-namespaceは「Helmが所有していないnamespaceを作る」動作で、
     bootstrap-gce.py prepareが先に作るkoyorinaを壊さない。"""
+    overrides = resolve_image_tag(release, values_file)
+    if overrides:
+        overrides += ["--set-string", "imageTag="]
     run(["helm", "upgrade", "--install", release, chart,
          "--namespace", namespace, "--create-namespace", "-f", values_file,
-         *resolve_image_tag(release, values_file),
+         *overrides,
          "--kubeconfig", "/etc/rancher/k3s/k3s.yaml", "--kube-context", "default"])
 
 

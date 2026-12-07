@@ -20,6 +20,7 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
+from backend.domain.app_images import matches_repository, pull_policy
 from backend.core.request_log import RequestLogMiddleware, configure_logging
 from backend.domain.generation import CodeBundle
 from backend.domain.tenant_copy import copy_script
@@ -104,6 +105,7 @@ class ControllerSettings(BaseSettings):
     npm_registry: str = Field(default="", max_length=300)
     npm_min_release_age: str = Field(default="", max_length=20)
     pypi_index: str = Field(default="", max_length=300)
+    package_proxy_secret: str = Field(default="", pattern=r"^[a-z0-9.-]*$", max_length=253)
     image_pull_secret: str = Field(default="", pattern=r"^[a-z0-9.-]*$", max_length=253)
     agent_toleration: bool = False
 
@@ -112,16 +114,9 @@ class ControllerSettings(BaseSettings):
         return f"{self.app_name}-preview"
 
     @model_validator(mode="after")
-    def pinned_runtime_image(self):
-        """digest固定のまま、取得元だけを設定で変えられるようにする。
-
-        取得元を固定するのは、controllerに任意のイメージを起動させないため。
-        """
-        expected = re.compile(re.escape(f"{self.image_registry}/{self.app_name}-preview-runtime")
-                              + r"@sha256:[0-9a-f]{64}$")
-        if not expected.fullmatch(self.runtime_image):
-            raise ValueError("プレビュー実行環境のイメージは "
-                             "PREVIEW_CONTROLLER_IMAGE_REGISTRY のdigest参照で指定してください。")
+    def validate_runtime_settings(self):
+        if not matches_repository(self.runtime_image, f"{self.image_registry}/{self.app_name}-preview-runtime"):
+            raise ValueError("設定したプレビューリポジトリのタグまたはdigestを指定してください。")
         if (self.storage_access_mode == "ReadWriteOnce"
                 and not self.node_selector and not self.node):
             raise ValueError("ReadWriteOnce では node か node_selector のどちらかが必要です。")
@@ -271,6 +266,10 @@ def manifests(project_id, tenant_id, settings: ControllerSettings = None, enviro
     labels = {"app.kubernetes.io/name": name, "app.kubernetes.io/part-of": settings.preview_label,
               "koyorina/tenant": canonical_tenant_id(tenant_id)}
     meta = {"name": name, "namespace": settings.namespace, "labels": labels}
+    env = gemini_env(environment, secret_names, secret_env_name(project_id))
+    if settings.package_proxy_secret:
+        env.append({"name": "KOYORINA_PACKAGE_PROXY", "valueFrom": {"secretKeyRef": {
+            "name": settings.package_proxy_secret, "key": "url"}}})
     return {
         "services": {"apiVersion": "v1", "kind": "Service", "metadata": meta,
             "spec": {"selector": labels, "ports": [{"name": "http", "port": 8080, "targetPort": 8080}]}},
@@ -298,11 +297,12 @@ def manifests(project_id, tenant_id, settings: ControllerSettings = None, enviro
                                     "fsGroup": 10001, "fsGroupChangePolicy": "OnRootMismatch",
                                     "seccompProfile": {"type": "RuntimeDefault"}},
                 "containers": [{"name": "app", "image": settings.runtime_image,
+                    "imagePullPolicy": pull_policy(settings.runtime_image),
                     "securityContext": {"allowPrivilegeEscalation": False,
                                         "capabilities": {"drop": ["ALL"]}},
                     "workingDir": "/workspace",
                     "ports": [{"containerPort": 8080}],
-                    "env": gemini_env(environment, secret_names, secret_env_name(project_id)),
+                    "env": env,
                     "resources": {"requests": {"cpu": settings.cpu_request,
                                                "memory": settings.memory_request},
                                   "limits": {"cpu": settings.cpu_limit,
@@ -424,6 +424,7 @@ class Provisioner:
                                     "fsGroup": 10001, "fsGroupChangePolicy": "OnRootMismatch",
                                     "seccompProfile": {"type": "RuntimeDefault"}},
                 "containers": [{"name": "copy", "image": self.settings.runtime_image,
+                    "imagePullPolicy": pull_policy(self.settings.runtime_image),
                     "command": ["python", "-c", script],
                     "securityContext": {"allowPrivilegeEscalation": False,
                                         "readOnlyRootFilesystem": True, "capabilities": {"drop": ["ALL"]}},
@@ -468,6 +469,7 @@ class Provisioner:
                                     "fsGroupChangePolicy": "OnRootMismatch",
                                     "seccompProfile": {"type": "RuntimeDefault"}},
                 "containers": [{"name": "cleanup", "image": self.settings.runtime_image,
+                    "imagePullPolicy": pull_policy(self.settings.runtime_image),
                     "command": ["python", "-c", script],
                     "securityContext": {"allowPrivilegeEscalation": False,
                                         "readOnlyRootFilesystem": True,
@@ -516,6 +518,7 @@ class Provisioner:
                                     "fsGroup": 10001, "fsGroupChangePolicy": "OnRootMismatch",
                                     "seccompProfile": {"type": "RuntimeDefault"}},
                 "containers": [{"name": "stage", "image": self.settings.runtime_image,
+                    "imagePullPolicy": pull_policy(self.settings.runtime_image),
                     "command": ["sleep", "600"],
                     "securityContext": {"allowPrivilegeEscalation": False,
                                         "readOnlyRootFilesystem": True, "capabilities": {"drop": ["ALL"]}},
@@ -689,6 +692,7 @@ class Provisioner:
                 "securityContext": {"runAsNonRoot": True, "runAsUser": 10001, "runAsGroup": 10001,
                                     "seccompProfile": {"type": "RuntimeDefault"}},
                 "containers": [{"name": "probe", "image": self.settings.runtime_image,
+                    "imagePullPolicy": pull_policy(self.settings.runtime_image),
                     "command": ["python", "-c", gemini_probe.source()],
                     "env": gemini_env(payload.extra_env, list(payload.secret_env), name),
                     "securityContext": {"allowPrivilegeEscalation": False, "readOnlyRootFilesystem": True,

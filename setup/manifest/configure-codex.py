@@ -53,8 +53,8 @@ def main():
     app_name = environments.required(args.environment, "APP_NAME")
     codex_ns = f"{app_name}-codex"
     for image, repository in [(args.app_image, app_name), (args.agent_image, f"{app_name}-agent")]:
-        if not re.fullmatch(re.escape(registry) + "/" + repository + r"@sha256:[0-9a-f]{64}", image):
-            parser.error(f"{registry} のビルド済みイメージを、sha256 digestで指定してください。")
+        if not re.fullmatch(re.escape(f"{registry}/{repository}") + r"(?::[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}|@sha256:[0-9a-f]{64})", image):
+            parser.error(f"{registry} のビルド済みイメージを、タグまたはsha256 digestで指定してください。")
     # マニフェストはテンプレート。埋めてから読む。埋め残しは render 側で止まる。
     documents = [document for document in yaml.safe_load_all(environments.render(
         Path(__file__).with_name("codex-controller.yaml").read_text(), args.environment)) if document]
@@ -110,7 +110,9 @@ def main():
         if document["kind"] == "ConfigMap":
             continue  # イメージを差し込んだものを上で適用済み。
         if document["kind"] == "Deployment":
-            document["spec"]["template"]["spec"]["containers"][0]["image"] = args.app_image
+            container = document["spec"]["template"]["spec"]["containers"][0]
+            container["image"] = args.app_image
+            container["imagePullPolicy"] = "IfNotPresent" if "@sha256:" in args.app_image else "Always"
         apply(document)
 
     # Podの入れ替えはここまで終えてから。先に消すと、まだ古いコントローラが

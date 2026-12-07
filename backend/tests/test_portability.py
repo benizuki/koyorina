@@ -40,7 +40,7 @@ def test_the_preview_registry_can_be_moved_to_another_domain():
 
 @pytest.mark.parametrize("image", [
     f"registry.attacker.test/koyorina-agent@{DIGEST}",   # 別の取得元
-    "registry.example.test/koyorina-agent:latest",        # digest固定でない
+    f"{OTHER}/koyorina-agent:-invalid",                   # 不正なタグ
     f"{OTHER}/something-else@{DIGEST}",                    # 別のリポジトリ
 ])
 def test_an_image_outside_the_configured_registry_is_refused(image):
@@ -49,9 +49,18 @@ def test_an_image_outside_the_configured_registry_is_refused(image):
         codex_settings(image_registry=OTHER, agent_image=image)
 
 
-def test_the_preview_runtime_is_pinned_to_a_digest_too():
-    with pytest.raises(ValueError):
-        preview_settings(image_registry=OTHER, runtime_image=f"{OTHER}/koyorina-preview-runtime:latest")
+@pytest.mark.parametrize("tag", ["latest", "v1.2.3-dev"])
+def test_controllers_pull_a_configured_tag(tag):
+    from backend.worker.preview_controller import manifests
+    from uuid import uuid4
+    agent = f"{OTHER}/koyorina-agent:{tag}"
+    runtime = f"{OTHER}/koyorina-preview-runtime:{tag}"
+    pod = agent_pod(image_registry=OTHER, agent_image=agent)["pods"]["spec"]
+    settings = preview_settings(image_registry=OTHER, runtime_image=runtime)
+    preview = manifests(uuid4(), str(uuid4()), settings, environment={})
+    for spec, image in [(pod, agent), (preview["deployments"]["spec"]["template"]["spec"], runtime)]:
+        assert spec["containers"][0]["image"] == image
+        assert spec["containers"][0]["imagePullPolicy"] == "Always"
 
 
 # ---- クラスタごとに変わる値 -------------------------------------------------

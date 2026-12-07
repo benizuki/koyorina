@@ -12,6 +12,18 @@ export HOME="$VAR/home"
 export XDG_CACHE_HOME="$VAR/cache"
 export npm_config_cache="$VAR/cache/npm"
 
+# 管理者が指定したプロキシは依存を取得する子プロセスにだけ渡す。
+package_proxy=${KOYORINA_PACKAGE_PROXY:-}
+unset KOYORINA_PACKAGE_PROXY
+install_dependencies() (
+  if [ -n "$package_proxy" ]; then
+    export HTTP_PROXY="$package_proxy" HTTPS_PROXY="$package_proxy"
+    export http_proxy="$package_proxy" https_proxy="$package_proxy"
+    export npm_config_proxy="$package_proxy" npm_config_https_proxy="$package_proxy"
+  fi
+  exec "$@"
+)
+
 # Leave 1 GiB of the 3 GiB container budget for native memory and other processes.
 export NODE_OPTIONS="${NODE_OPTIONS:---max-old-space-size=2048}"
 
@@ -40,17 +52,17 @@ if [ "$(cat "$VAR/python.sha" 2>/dev/null || echo none)" != "$python_digest" ]; 
 
   # 認証・DB・フォームなど、Koyorinaの標準構成に必要な実行依存は必ず入れる。
   # 生成側がrequirements.txtへ1件書き忘れても、プレビュー自体は起動できるようにする。
-  uv pip install --quiet fastapi sqlalchemy pydantic "psycopg[binary]" "google-auth[requests]" \
+  install_dependencies uv pip install --quiet fastapi sqlalchemy pydantic "psycopg[binary]" "google-auth[requests]" \
     itsdangerous httpx python-multipart email-validator "uvicorn[standard]"
 
   # 生成アプリはuvプロジェクト。依存の宣言は pyproject.toml の [project].dependencies
   # ひとつだけにする。-r に pyproject.toml を渡すと、uv はそこから依存だけを読む
   # （アプリ自体をパッケージとしてビルドしない。生成物にビルドバックエンドは無い）。
   if [ -f pyproject.toml ]; then
-    uv pip install --quiet -r pyproject.toml
+    install_dependencies uv pip install --quiet -r pyproject.toml
   elif [ -f backend/requirements.txt ]; then
     # pyproject.toml を持たない、以前の規約で作られたアプリ。
-    uv pip install --quiet -r backend/requirements.txt
+    install_dependencies uv pip install --quiet -r backend/requirements.txt
   else
     echo "[preview] pyproject.toml がないため、標準構成の依存だけで起動します。"
   fi
@@ -65,7 +77,7 @@ if [ -f frontend/package.json ] && [ "$(cat "$VAR/node.sha" 2>/dev/null || echo 
   echo "[preview] 画面の依存関係を導入しています。"
 
   rm -rf frontend/node_modules
-  npm install --prefix frontend --no-audit --no-fund
+  install_dependencies npm install --prefix frontend --no-audit --no-fund
 
   printf '%s' "$node_digest" > "$VAR/node.sha"
 fi

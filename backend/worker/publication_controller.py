@@ -22,7 +22,7 @@ from backend.core.cluster import clean_log_line, pod_problem
 from backend.worker.registry_node import CONFIG as TRANSPORT_CONFIG, LABEL as NODE_LABEL, transport_hash
 from backend.domain.system_registry import RegistrySelection
 from backend.core import k8s_token
-from backend.domain.app_images import validate
+from backend.domain.app_images import IMAGE_TAG, pull_policy, validate
 from backend.domain.publication import (image_reference, version_image_reference, build_base, ROOT_BASE, DIGEST_PREFIX,
                                         ACTIVE_BUILDS, PublicationResources)
 from backend.domain import preview_env
@@ -71,8 +71,9 @@ class ControllerSettings(BaseSettings):
         else:
             validate(self.registry_kind, self.registry_host)
         for image in (self.buildkit_image, self.helper_image):
-            if not re.search(r'@sha256:[0-9a-f]{64}$', image):
-                raise ValueError('Infrastructure images require digest references')
+            if not (re.search(r'@sha256:[0-9a-f]{64}\Z', image) or re.fullmatch(
+                    r'(?:[a-z0-9.-]+(?::[0-9]+)?/)?(?:[a-z0-9._-]+/)*[a-z0-9._-]+:' + IMAGE_TAG, image)):
+                raise ValueError('Infrastructure images require an explicit tag or digest')
         if self.registry_kind == 'artifact' and self.build_timeout > 3000:
             raise ValueError('Artifact builds must finish within the short-lived token lifetime (3000s)')
         if self.registry_kind == 'private' and not self.registry_secret:
@@ -544,12 +545,14 @@ sed -n 's/.*"containerimage.digest": "\(sha256:[a-f0-9]*\)".*/\1/p' /tmp/result.
             'enableServiceLinks': False,
             'securityContext': {'runAsNonRoot': True, 'runAsUser': 1000, 'runAsGroup': 1000, 'fsGroup': 1000},
             'initContainers': [{'name': 'prepare', 'image': s.helper_image,
+                                'imagePullPolicy': pull_policy(s.helper_image),
                 'command': ['python', '-c', prepare],
                 'securityContext': {'allowPrivilegeEscalation': False, 'capabilities': {'drop': ['ALL']},
                     'seccompProfile': {'type': 'RuntimeDefault'}},
                 'volumeMounts': [*source_mounts, {'name': 'source', 'mountPath': '/source'},
                     {'name': 'platform', 'mountPath': '/platform', 'readOnly': True}]}],
             'containers': [{'name': 'build', 'image': s.buildkit_image,
+                            'imagePullPolicy': pull_policy(s.buildkit_image),
                 'command': ['sh', '-c', build_script], 'env': env,
                 'securityContext': {'seccompProfile': {'type': 'Unconfined'},
                     'appArmorProfile': {'type': 'Unconfined'}},

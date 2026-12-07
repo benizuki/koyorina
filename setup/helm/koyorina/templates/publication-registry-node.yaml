@@ -45,7 +45,9 @@ spec:
         seccompProfile: {type: RuntimeDefault}
       containers:
         - name: registry-node
-          image: {{ default (printf "%s/%s@%s" .Values.registry .Release.Name .Values.images.app.digest) .Values.publicationControllerImage | quote }}
+          {{- $image := default (include "koyorina.image" (list . "app")) .Values.publicationControllerImage }}
+          image: {{ $image | quote }}
+          imagePullPolicy: {{ ternary "IfNotPresent" "Always" (contains "@sha256:" $image) }}
           command: [python, -m, backend.worker.registry_node]
           securityContext:
             readOnlyRootFilesystem: true

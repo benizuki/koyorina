@@ -2,6 +2,8 @@
 from hashlib import sha256
 from uuid import UUID
 
+from backend.domain.app_images import pull_policy
+
 
 _BINARY_QUANTITIES = {"Ki": 1024, "Mi": 1024 ** 2, "Gi": 1024 ** 3,
                       "Ti": 1024 ** 4}
@@ -83,7 +85,7 @@ def storage_measurement_pod(name: str, namespace: str, claim: str, image: str,
             "securityContext": {"runAsNonRoot": True, "runAsUser": 10001,
                                 "runAsGroup": 10001, "fsGroupChangePolicy": "OnRootMismatch",
                                 "seccompProfile": {"type": "RuntimeDefault"}},
-            "containers": [{"name": "measure", "image": image,
+            "containers": [{"name": "measure", "image": image, "imagePullPolicy": pull_policy(image),
                 "command": ["python", "-c", script],
                 "securityContext": {"allowPrivilegeEscalation": False,
                                     "readOnlyRootFilesystem": True,

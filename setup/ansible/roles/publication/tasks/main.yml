@@ -79,10 +79,10 @@
     forge_publication_data_access_mode == 'ReadWriteOncePod' and
     (publication_storage.stdout | from_json).provisioner == 'rancher.io/local-path'
 
-- name: 公開コントローラーのイメージ固定を確認する
+- name: 公開コントローラーのイメージ参照を確認する
   ansible.builtin.assert:
     that:
-      - ((publication_app.stdout | from_json).spec.template.spec.containers | selectattr('name', 'equalto', 'app') | first).image is match('.*@sha256:[a-f0-9]{64}$')
+      - ((publication_app.stdout | from_json).spec.template.spec.containers | selectattr('name', 'equalto', 'app') | first).image is match('^[a-z0-9./:_-]+(:[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}|@sha256:[a-f0-9]{64})$')
 
 - name: 公開基盤の一時設定を作る
   ansible.builtin.tempfile:

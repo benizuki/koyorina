@@ -139,3 +139,15 @@ def test_registry_node_has_only_scoped_host_files_and_readonly_api_permissions()
     role = next(doc for doc in docs if doc['kind'] == 'Role')
     assert role['rules'][0]['resourceNames'] == ['registry-pull-transport']
     assert all('secrets' not in rule['resources'] and 'pods' not in rule['resources'] for rule in role['rules'])
+
+
+def test_build_and_management_images_accept_explicit_tags():
+    result = render(template='publication.yaml', imageTag='latest', **{
+        'publication.buildkitImage': 'registry.example.com:5050/tools/buildkit:v1',
+        'publication.helperImage': 'python:3.14-slim'})
+    assert result.returncode == 0, result.stderr
+    manifests = list(yaml.safe_load_all(result.stdout))
+    deployment = next(m for m in manifests if m['kind'] == 'Deployment')
+    container = deployment['spec']['template']['spec']['containers'][0]
+    assert container['image'] == 'registry.example.com/koyorina:latest'
+    assert container['imagePullPolicy'] == 'Always'

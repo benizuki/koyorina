@@ -27,7 +27,7 @@ registry: asia-northeast1-docker.pkg.dev/your-project/koyorina
 # 配備するイメージのタグ。Cloud Buildで3イメージに同じタグを付けてpushする:
 #   gcloud builds submit . --config=cloudbuild.yaml --substitutions=_TAG=v0.1.0-dev ...
 # deploy-*-gce.py が配備のたびに3イメージのdigestへ解決してからHelmへ渡す
-# （クラスタへ渡るのは常にdigest。controllerはdigest固定のイメージしか起動しない）。
+# （GCE配備スクリプトは共通タグをdigestへ解決する）。
 # 同じタグで押し直した場合も、platform.ymlを再実行すれば新しい中身に追従する。
 imageTag: v0.1.0-dev
 

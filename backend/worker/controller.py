@@ -19,6 +19,7 @@ from fastapi.responses import JSONResponse
 from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic import BaseModel
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
+from backend.domain.app_images import matches_repository, pull_policy
 from backend.config.settings import SECRETS_DIR
 from backend.core.request_log import RequestLogMiddleware, configure_logging
 from backend.domain.generation import model_settings
@@ -199,11 +200,8 @@ class ControllerSettings(BaseSettings):
             if len(self.agent_token.get_secret_value()) < 32:
                 raise ValueError("composeでは常駐エージェントの認証鍵(CONTROLLER_AGENT_TOKEN)が必要です。")
         else:
-            # digest固定のまま、取得元だけを設定で変えられるようにする。
-            expected = re.compile(re.escape(f"{self.image_registry}/{self.app_name}-agent")
-                                  + r"@sha256:[0-9a-f]{64}$")
-            if not expected.fullmatch(self.agent_image):
-                raise ValueError("エージェントのイメージは CONTROLLER_IMAGE_REGISTRY のdigest参照で指定してください。")
+            if not matches_repository(self.agent_image, f"{self.image_registry}/{self.app_name}-agent"):
+                raise ValueError("設定したエージェントリポジトリのタグまたはdigestを指定してください。")
         model_settings(self.codex_model, self.codex_effort)
         if self.openai_compatible_enabled and not (self.openai_compatible_base_url
                                                     and self.openai_compatible_model):
@@ -669,6 +667,7 @@ def resources(user_id: UUID, settings: ControllerSettings, route=None,
                                     "localhostProfile": settings.apparmor_profile}}
                                    if settings.apparmor_profile else {})},
             "containers": [{"name": "agent", "image": settings.agent_image,
+                "imagePullPolicy": pull_policy(settings.agent_image),
                 "securityContext": security, "ports": [{"containerPort": 8080}],
                 "env": [{"name": "AGENT_USER_ID", "value": str(user_id)},
                         {"name": "AGENT_TOKEN", "valueFrom": {"secretKeyRef": {"name": name, "key": "token"}}},
@@ -747,7 +746,8 @@ def resources(user_id: UUID, settings: ControllerSettings, route=None,
         # Every tenant PVC is initially empty, so both Codex and Gemini need this initializer.
         shared = ("projects", "jobs", "history")
         result["pods"]["spec"]["initContainers"] = [{"name": "prepare-storage",
-            "image": settings.agent_image, "securityContext": security,
+            "image": settings.agent_image,
+            "imagePullPolicy": pull_policy(settings.agent_image), "securityContext": security,
             "command": ["python", "-c", "from pathlib import Path; " + "; ".join(
                 f"Path('/data/{subpath}').mkdir(parents=True, exist_ok=True, mode=0o700)"
                 for subpath in shared)],
@@ -767,6 +767,7 @@ def resources(user_id: UUID, settings: ControllerSettings, route=None,
                  "readOnly": True})
             result["pods"]["spec"]["initContainers"].append({
                 "name": "prepare-audit-ca", "image": settings.agent_image,
+                "imagePullPolicy": pull_policy(settings.agent_image),
                 "securityContext": security,
                 "command": ["/bin/sh", "-c",
                     "cat /etc/ssl/certs/ca-certificates.crt /run/audit-ca/ca.crt "
@@ -875,6 +876,7 @@ class Provisioner:
                                     "fsGroup": 10001, "fsGroupChangePolicy": "OnRootMismatch",
                                     "seccompProfile": {"type": "RuntimeDefault"}},
                 "containers": [{"name": "copy", "image": self.settings.agent_image,
+                    "imagePullPolicy": pull_policy(self.settings.agent_image),
                     "command": ["python", "-c", script], "securityContext": security,
                     "resources": {"requests": {"cpu": "50m", "memory": "128Mi"},
                                   "limits": {"cpu": "1", "memory": "1Gi"}},
@@ -926,6 +928,7 @@ class Provisioner:
                                     "fsGroupChangePolicy": "OnRootMismatch",
                                     "seccompProfile": {"type": "RuntimeDefault"}},
                 "containers": [{"name": "cleanup", "image": self.settings.agent_image,
+                    "imagePullPolicy": pull_policy(self.settings.agent_image),
                     "command": ["python", "-c", script], "securityContext": security,
                     "volumeMounts": [{"name": "source", "mountPath": "/source"},
                                      {"name": "tmp", "mountPath": "/tmp"}]}],

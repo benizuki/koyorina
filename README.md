@@ -84,6 +84,22 @@ k3s版との違い:
 - プレビューを起動するため、管理アプリにDockerのソケットを渡しています。
   これはホストのroot相当の権限です。信頼できない環境では動かさないでください
 
+## プレビューの依存取得にプロキシを使う
+
+Compose版は `.env` に `PREVIEW_PACKAGE_PROXY=http://proxy.example.com:3128` を設定し、`docker compose up -d app` で反映します。プロキシにはプレビューコンテナから到達できるアドレスを指定します。
+
+Helm版はプレビュー名前空間（既定 `koyorina-preview`）にSecretを作り、`url` キーにプロキシURLを保存します。認証が必要な場合はパッケージ取得用の資格情報を使ってください。プロキシ側ではプレビューから接続できる宛先を制限してください。依存パッケージのインストールスクリプトもこのプロキシを利用できます。
+
+```yaml
+preview:
+  packageProxy:
+    secretName: preview-package-proxy
+    egressCidrs: ["192.0.2.25/32"]  # プロキシの実IPに置き換える
+    port: 3128
+```
+
+`egressCidrs` と `port` はプレビューPodのNetworkPolicyに追加する通信先です。既に到達できる場合は `secretName` だけで設定できます。Helmを更新した後、プレビューを再起動すると、次に必要なPython・npmパッケージの取得から適用されます。導入済みの依存はキャッシュを再利用します。
+
 ## デプロイ
 
 デプロイ作業は、特記があるものを除いてローカルPCから実行します。必要な設定値と

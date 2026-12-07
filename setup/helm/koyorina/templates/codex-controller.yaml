@@ -32,7 +32,9 @@ spec:
           # 適用前に検証済みの管理イメージdigestへ差し替える。
           # 生成規約(AGENTS.md)はエージェント側のイメージに入るため、規約を更新したら
           # agentイメージも必ず作り直し、values.yamlのdigestを更新する。
-          image: "{{ .Values.registry }}/{{ .Release.Name }}@{{ .Values.images.app.digest }}"
+          {{- $image := include "koyorina.image" (list . "app") }}
+          image: {{ $image | quote }}
+          imagePullPolicy: {{ ternary "IfNotPresent" "Always" (contains "@sha256:" $image) }}
           command: [python, -m, uvicorn, "backend.worker.controller:create_controller", --factory, --host, "0.0.0.0", --port, "8080", --no-access-log, --no-proxy-headers]
           securityContext:
             readOnlyRootFilesystem: true

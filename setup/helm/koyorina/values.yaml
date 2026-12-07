@@ -20,9 +20,9 @@ koyorinaInternalUrl: ""
 # app / agent / preview-runtime イメージの置き場（レジストリのホスト名のみ）。
 registry: registry.example.com
 
-# GCE(deploy-*-gce.py経由)だけで効く。タグ(例: v0.1.0-dev)を書くと、配備時に
-# 3イメージのdigestへ解決して下のimages.*.digestを上書きする。Chart自体は
-# タグを使わない（テンプレートは常にdigestで参照する）。
+# Helmで直接配備するときの3イメージ共通タグ（例: "latest"）。
+# images.<名前>.tag で個別指定できる。タグが空なら対応するdigestを使う。
+# GCEの配備スクリプトは共通タグを配備時のdigestへ解決する。
 imageTag: ""
 
 # make pin / pin.py が書き換える、digestで固定した3イメージ。
@@ -88,6 +88,12 @@ npmRegistry: ""
 pypiIndex: ""
 
 preview:
+  # <release>-preview 名前空間のSecret。urlキーにHTTP(S)プロキシのURLを置く。
+  packageProxy:
+    secretName: ""
+    # 外部プロキシへの通信許可が必要な場合、到達先IPごとに /32 または /128 を指定する。
+    egressCidrs: []
+    port: 3128
   cpuRequest: 100m
   cpuLimit: "2"
   memoryRequest: 2Gi

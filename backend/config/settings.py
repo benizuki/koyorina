@@ -81,6 +81,7 @@ class Settings(BaseSettings):
     preview_npm_registry: str = ""
     preview_npm_min_release_age: str = ""
     preview_pypi_index: str = ""
+    preview_package_proxy: SecretStr = SecretStr("")
     vertex_project: str = "your-gcp-project-id"
     vertex_location: str = ""
     vertex_model: str = ""
