@@ -28,7 +28,7 @@ spec:
         seccompProfile: {type: RuntimeDefault}
       containers:
         - name: migrate
-          image: "${REGISTRY}/${APP_NAME}@sha256:e5318c08d86b9853f2beaad920749623ba22ca834dcfb3af554d101992cd2fc3"
+          image: "${REGISTRY}/${APP_NAME}@sha256:f7c4b23c69c706e2b77cdbbd6ad2bb9205a3ea70bd1dd8ea4edb9d0a6206bee1"
           command: [python, -c]
           args:
             - |

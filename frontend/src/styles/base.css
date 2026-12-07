@@ -50,9 +50,8 @@ body {
 button, input:not(.v-field__input), textarea, select { font: inherit; }
 button { cursor: pointer; }
 
-/* キーボード操作の人が今どこにいるか分かるようにする。
-   outline を消すだけの reset を書かないこと */
-:focus-visible {
+/* キーボード操作のフォーカスを示す。Vuetify の選択欄は欄全体に枠を描く。 */
+:focus-visible:not(:where(.v-field input[role="combobox"])) {
   outline: 2px solid var(--border-brand);
   outline-offset: 2px;
 }

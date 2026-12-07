@@ -167,6 +167,7 @@ const claimText = (claim: { status: string; used_bytes: number; requested_bytes:
     <v-tab value="support">サポート</v-tab>
     <v-tab value="registry">レジストリ設定</v-tab>
     <v-tab value="ai-settings">生成AI設定</v-tab>
+    <v-tab value="drive">Googleドライブ連携</v-tab>
   </v-tabs>
 
   <template v-if="tab === 'users'">
@@ -347,13 +348,11 @@ const claimText = (claim: { status: string; used_bytes: number; requested_bytes:
 
   <SystemLoginArt v-if="tab === 'branding'" />
   <SystemRegistry v-if="tab === 'registry'" />
-  <template v-if="tab === 'ai-settings'">
-    <SystemLlmSettings />
-    <v-card class="pa-6 mt-4" border>
-      <h2>Googleドライブ連携</h2>
-      <SystemGoogleDrive />
-    </v-card>
-  </template>
+  <SystemLlmSettings v-if="tab === 'ai-settings'" />
+  <v-card v-if="tab === 'drive'" class="pa-6" border>
+    <h2>Googleドライブ連携</h2>
+    <SystemGoogleDrive />
+  </v-card>
 
   <template v-if="tab === 'support'">
     <div class="page-heading mb-4">

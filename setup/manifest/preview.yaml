@@ -89,7 +89,7 @@ spec:
         seccompProfile: {type: RuntimeDefault}
       containers:
         - name: controller
-          image: "${REGISTRY}/${APP_NAME}@sha256:e5318c08d86b9853f2beaad920749623ba22ca834dcfb3af554d101992cd2fc3"
+          image: "${REGISTRY}/${APP_NAME}@sha256:f7c4b23c69c706e2b77cdbbd6ad2bb9205a3ea70bd1dd8ea4edb9d0a6206bee1"
           command: [python, -m, uvicorn, backend.worker.preview_controller:create_controller, --factory,
                     --host, 0.0.0.0, --port, "8080", --no-access-log, --no-proxy-headers]
           securityContext:
@@ -106,7 +106,7 @@ spec:
             # そのため make pin の対象外で、押し込んでも古いまま動き続けていた。
             # ここに置けば pin が差し替え、git diff に出て、apply.sh が当てる。
             - {name: PREVIEW_CONTROLLER_RUNTIME_IMAGE,
-               value: "${REGISTRY}/${APP_NAME}-preview-runtime@sha256:4ffc716b29bbd9b220f4245f6163dfba9bd4a28c88f6690e52e40a396d3555d0"}
+               value: "${REGISTRY}/${APP_NAME}-preview-runtime@sha256:4f5dc6f0b5216c7e79b12c1ebd0e084b7ca2440a292a1a58cece8bcd0015484f"}
             # 環境ごとに変える値。別のクラスタ・ドメインではここを直す。
             # Python側は既定値だけを持つので、コードの変更は要らない。
             - {name: PREVIEW_CONTROLLER_IMAGE_REGISTRY, value: "${REGISTRY}"}
