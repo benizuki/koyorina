@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import type { PreviewStatus } from '@/types'
-const props = defineProps<{ status?: PreviewStatus }>()
+const props = defineProps<{ status?: PreviewStatus; preparing: boolean; checkingConnection: boolean; error: string }>()
 const reloads = ref(0)
 // 再起動の前後で同じ画面を映し続けると、止まっていた側が白いまま残る。
 // 実行中に変わった時点で読み直す。
@@ -13,7 +13,12 @@ const frameKey = computed(() => `${props.status?.updated_at ?? ''}-${reloads.val
 
 <template>
   <div class="frame">
-    <template v-if="status?.state === 'running' && status.url">
+    <p v-if="checkingConnection || preparing" class="tip" role="status">
+      <v-progress-circular indeterminate size="20" aria-hidden="true" />
+      {{ checkingConnection ? 'プレビュー環境への接続を確認しています。状態は自動で更新されます。'
+        : 'プレビュー環境を準備しています。起動が完了すると、ここにアプリが表示されます。' }}
+    </p>
+    <template v-else-if="status?.state === 'running' && status.url">
       <div class="bar">
         <span class="chip chip--pill chip--brand">実行中</span>
         <v-btn variant="text" size="small" prepend-icon="mdi-refresh"
@@ -31,9 +36,8 @@ const frameKey = computed(() => `${props.status?.updated_at ?? ''}-${reloads.val
       <pre v-if="status.evidence" class="evidence">{{ status.evidence }}</pre>
       <p class="tip tip--compact">実行管理タブから、もう一度起動したりログを見たりできます。</p>
     </div>
-    <p v-else-if="status?.state === 'starting'" class="tip tip--warn">
-      起動中です。実行管理タブで進み具合を確認できます。起動できたらこの画面に表示します。
-    </p>
+    <p v-else-if="error" class="tip">{{ error }} 実行管理タブで状態を確認できます。</p>
+    <p v-else-if="!status" class="tip" role="status">プレビューの状態を確認しています。</p>
     <p v-else class="tip">
       まだ動いていません。実行管理タブの「プレビューを開始」を押すと、ここで動かせます。
     </p>

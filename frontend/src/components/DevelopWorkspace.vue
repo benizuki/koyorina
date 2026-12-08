@@ -185,7 +185,9 @@ onMounted(async () => { await Promise.all([refresh(), refreshAccount(), beat()])
             :readonly="readOnly" :visible="side === 'publication'" :can-operate="canOperatePublication"
             @open-operations="emit('openPublicationOperations')"
             @done="result => announce(result.type, result.text, result.label)" />
-          <PreviewFrame v-show="side === 'preview'" :status="preview.status.value" />
+          <PreviewFrame v-show="side === 'preview'" :status="preview.status.value"
+            :preparing="preview.preparing.value" :checking-connection="preview.checkingConnection.value"
+            :error="preview.error.value" />
           <template v-if="side === 'files'">
             <v-btn-toggle v-model="fileView" mandatory color="primary" variant="outlined" divided
               density="comfortable" class="mb-3">

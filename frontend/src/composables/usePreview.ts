@@ -1,5 +1,5 @@
 import { computed, onUnmounted, ref } from 'vue'
-import { api } from './useApi'
+import { api, ApiError } from './useApi'
 import type { PreviewStatus } from '@/types'
 
 export function usePreview(projectId: string) {
@@ -8,34 +8,58 @@ export function usePreview(projectId: string) {
   // ならない。一緒にすると、失敗の理由が一瞬で消え、押しても何も起きないように見える。
   const actionError = ref(''), statusError = ref('')
   const error = computed(() => actionError.value || statusError.value)
+  const launching = ref(false), checkingConnection = ref(false)
+  const preparing = computed(() => launching.value || status.value?.state === 'starting')
+  const actionUnavailable = ref(false)
+  const showError = computed(() => !!actionError.value || (!!statusError.value && !checkingConnection.value))
+  let refreshId = 0
   let timer: ReturnType<typeof setTimeout> | undefined
   let logTimer: ReturnType<typeof setTimeout> | undefined
   let disposed = false
 
   async function refresh() {
     clearTimeout(timer)
+    const id = ++refreshId
     const before = status.value?.state
     try {
-      status.value = await api<PreviewStatus>(`/api/projects/${projectId}/preview`)
+      const next = await api<PreviewStatus>(`/api/projects/${projectId}/preview`)
+      if (disposed || id !== refreshId) return
+      status.value = next
+      checkingConnection.value = false
       // 未起動は正常なstopped状態。状態を確認できなかった警告は、直ったら消す。
       statusError.value = ''
       // 失敗に見えた起動が、実際には進んでいた。再起動の失敗（動いたまま）では消さない。
       const now = status.value.state
-      if (before && before !== now && (now === 'starting' || now === 'running')) actionError.value = ''
+      if (before !== now && (now === 'starting' || now === 'running')) {
+        actionError.value = ''
+        actionUnavailable.value = false
+      }
     }
-    catch (e) { statusError.value = e instanceof Error ? e.message : 'プレビューの状態を確認できません。'; return }
+    catch (e) {
+      if (disposed || id !== refreshId) return
+      checkingConnection.value = e instanceof ApiError && e.status === 503
+      statusError.value = e instanceof Error ? e.message : 'プレビューの状態を確認できません。'
+      if (!checkingConnection.value) return
+    }
     // 起動中は細かく、それ以外もゆっくり見に行く。落ちたことに気付けるようにする。
-    if (!disposed) timer = setTimeout(refresh, status.value?.state === 'starting' ? 4000 : 15000)
+    if (!disposed) timer = setTimeout(refresh, checkingConnection.value || preparing.value ? 4000 : 15000)
   }
-  async function act(path: string, method: string, message: string) {
+  async function act(path: string, method: string, message: string, launch = false) {
+    ++refreshId
+    clearTimeout(timer)
+    launching.value = launch
+    actionUnavailable.value = false
     loading.value = true; actionError.value = ''
     try { status.value = await api<PreviewStatus>(path, method) }
-    catch (e) { actionError.value = e instanceof Error ? e.message : message }
-    finally { loading.value = false }
+    catch (e) {
+      actionError.value = e instanceof Error ? e.message : message
+      actionUnavailable.value = launch && e instanceof ApiError && e.status === 503
+    }
+    finally { loading.value = false; launching.value = false }
     await refresh()
   }
-  const start = (jobId: string) => act(`/api/projects/${projectId}/jobs/${jobId}/preview`, 'POST', 'プレビューを開始できません。')
-  const restart = () => act(`/api/projects/${projectId}/preview/restart`, 'POST', 'プレビューを再起動できません。')
+  const start = (jobId: string) => act(`/api/projects/${projectId}/jobs/${jobId}/preview`, 'POST', 'プレビューを開始できません。', true)
+  const restart = () => act(`/api/projects/${projectId}/preview/restart`, 'POST', 'プレビューを再起動できません。', true)
   const stop = () => act(`/api/projects/${projectId}/preview`, 'DELETE', 'プレビューを停止できません。')
   const reset = () => act(`/api/projects/${projectId}/reset`, 'POST', 'プロジェクトをリセットできません。')
   async function loadLogs() {
@@ -52,5 +76,5 @@ export function usePreview(projectId: string) {
     if (active) loadLogs()
   }
   onUnmounted(() => { disposed = true; clearTimeout(timer); clearTimeout(logTimer) })
-  return { status, logs, loading, error, refresh, start, restart, stop, reset, loadLogs, watchLogs }
+  return { status, logs, loading, error, showError, preparing, checkingConnection, actionUnavailable, refresh, start, restart, stop, reset, loadLogs, watchLogs }
 }

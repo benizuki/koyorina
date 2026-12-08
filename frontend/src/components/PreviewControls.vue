@@ -17,7 +17,7 @@ const props = defineProps<{
   revalidation?: { jobId: string; passed: boolean; problems: string[] }
 }>()
 const emit = defineEmits<{ revalidate: [jobId: string] }>()
-const { status, logs, loading, error, refresh, start, restart, stop, reset, watchLogs } = props.preview
+const { status, logs, loading, error, showError, preparing, checkingConnection, actionUnavailable, refresh, start, restart, stop, reset, watchLogs } = props.preview
 const confirmDiscard = ref(false), picking = ref(false)
 const logView = ref<HTMLElement>()
 // ログは常に出す。押さないと見えない情報は、困っている人ほど辿り着けない。
@@ -90,16 +90,18 @@ onMounted(refresh)
       プレビュー実行環境が無効です。ローカル検証時のみ利用できます。
     </v-alert>
     <template v-else>
-      <v-alert v-if="error" type="error" class="my-4">{{ error }}</v-alert>
+      <v-alert v-if="showError" :type="actionUnavailable ? 'warning' : 'error'" class="my-4">{{ error }}</v-alert>
       <v-card class="runtime-panel">
         <div class="runtime-status-line">
           <span class="chip chip--pill" :class="running ? 'chip--brand' : status?.state === 'failed' ? 'chip--danger' : 'chip--warn'">
-            {{ labels[status?.state ?? 'stopped'] }}
+            {{ checkingConnection ? '接続を確認中' : preparing ? '準備中' : status ? labels[status.state] : '状態を確認中' }}
           </span>
           <span v-if="current">実行中のコード：{{ generationStamp(current) }}</span>
-          <span v-if="running" class="meta">プレビュータブで画面を確認できます。</span>
+          <span v-if="checkingConnection" class="meta" role="status">自動で再確認しています。接続できない状態が続く場合は管理者に連絡してください。</span>
+          <span v-else-if="preparing" class="meta" role="status">起動が完了するとプレビュータブに表示されます。そのままお待ちください。</span>
+          <span v-else-if="running" class="meta">プレビュータブで画面を確認できます。</span>
         </div>
-        <p v-if="status?.message" class="tip my-3"
+        <p v-if="status?.message && !checkingConnection && (!preparing || status.state === 'starting')" class="tip my-3"
           :class="status.state === 'failed' ? 'tip--danger' : 'tip--warn'">
           <v-icon :icon="status.state === 'failed' ? 'mdi-alert-circle-outline' : 'mdi-information-outline'" />
           <span>{{ status.message }}</span>
@@ -120,7 +122,7 @@ onMounted(refresh)
           </div>
         </div>
         <pre v-if="status?.evidence" class="evidence my-3">{{ status.evidence }}</pre>
-        <v-progress-linear v-if="status?.state === 'starting'" indeterminate color="primary" class="my-3" />
+        <v-progress-linear v-if="checkingConnection || preparing" indeterminate color="primary" class="my-3" />
         <div class="actions mt-3">
           <!-- 起動・再起動・停止・更新はアイコン。毎回使う4つを、文字で横へ
                並べると行が長くなり、破壊的な「作業ディスクを削除」まで同じ
@@ -130,7 +132,7 @@ onMounted(refresh)
             <v-tooltip :text="startLabel" location="top">
               <template #activator="{ props: tip }">
                 <v-btn v-bind="tip" icon="mdi-play" color="primary" variant="flat"
-                  :loading="loading" :aria-label="startLabel" @click="launch(newest.id)" />
+                  :loading="loading" :disabled="preparing || checkingConnection" :aria-label="startLabel" @click="launch(newest.id)" />
               </template>
             </v-tooltip>
             <v-tooltip text="再起動" location="top">
