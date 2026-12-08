@@ -493,7 +493,12 @@ onMounted(async () => {
             <div class="page-heading">
               <div><p class="eyebrow">YOUR WORKSPACE</p><h1>つくりたいを、かたちに。</h1><p class="subheading">質問に答えて仕様を確認。納得してから開発を始めましょう。</p></div>
               <div class="heading-actions">
-                <v-btn variant="outlined" prepend-icon="mdi-import" @click="showImport">ZIPをインポート</v-btn>
+                <v-tooltip text="ZIPをインポート">
+                  <template #activator="{ props: tip }">
+                    <v-btn v-bind="tip" variant="outlined" class="workspace-icon-button"
+                      aria-label="ZIPをインポート" @click="showImport"><v-icon icon="mdi-tray-arrow-up" /></v-btn>
+                  </template>
+                </v-tooltip>
                 <v-btn variant="outlined" prepend-icon="mdi-text-box-edit-outline" @click="startPrompt()">プロンプトから作る</v-btn>
                 <v-btn color="primary" prepend-icon="mdi-plus" @click="start()">新しいアプリを作る</v-btn>
               </div>
@@ -518,22 +523,44 @@ onMounted(async () => {
               </div>
             </v-card>
             <div v-else class="project-grid">
-              <v-card v-for="project in filtered" :key="project.id" class="pa-5">
-                <span class="chip chip--pill" :class="project.status === 'approved' ? 'chip--brand' : 'chip--warn'">{{ project.status === 'approved' ? '仕様承認済み' : '仕様確認中' }}</span>
-                <h2 class="mt-4">{{ project.name }}</h2><p class="my-3">{{ project.purpose }}</p>
-                <span v-if="project.is_owner === false" class="chip chip--sm ml-2">共有されたアプリ</span>
-                <span v-if="tenantName(project.tenant_id)" class="chip chip--sm ml-2">
-                  {{ tenantName(project.tenant_id) }}</span>
-                <p v-if="user.can_manage_users || project.is_owner === false" class="meta">
-                  作成者：{{ project.owner_name || project.owner_id }}</p>
-                <p v-else-if="project.collaborator_count" class="meta">
-                  共同開発者：{{ project.collaborator_count }}人</p>
-                <p class="meta mb-4">更新：{{ new Date(project.updated_at).toLocaleString('ja-JP') }}</p>
+              <v-card v-for="project in filtered" :key="project.id" class="project-card pa-5">
+                <div>
+                  <div class="project-card-heading">
+                    <span class="chip chip--pill" :class="project.status === 'approved' ? 'chip--brand' : 'chip--warn'">{{ project.status === 'approved' ? '仕様承認済み' : '仕様確認中' }}</span>
+                    <v-tooltip v-if="project.can_edit" text="ZIPをエクスポート">
+                      <template #activator="{ props: tip }">
+                        <v-btn v-bind="tip" variant="outlined" class="workspace-icon-button" :disabled="loading"
+                          aria-label="ZIPをエクスポート" @click="exportArchive(project)"><v-icon icon="mdi-tray-arrow-down" /></v-btn>
+                      </template>
+                    </v-tooltip>
+                  </div>
+                  <h2 class="mt-4">{{ project.name }}</h2><p class="my-3">{{ project.purpose }}</p>
+                  <span v-if="project.is_owner === false" class="chip chip--sm ml-2">共有されたアプリ</span>
+                  <span v-if="tenantName(project.tenant_id)" class="chip chip--sm ml-2">
+                    {{ tenantName(project.tenant_id) }}</span>
+                  <p v-if="user.can_manage_users || project.is_owner === false" class="meta">
+                    作成者：{{ project.owner_name || project.owner_id }}</p>
+                  <p v-else-if="project.collaborator_count" class="meta">
+                    共同開発者：{{ project.collaborator_count }}人</p>
+                  <p class="meta mb-4">更新：{{ new Date(project.updated_at).toLocaleString('ja-JP') }}</p>
+                </div>
                 <div class="card-actions">
-                  <v-btn variant="outlined" @click="open(project)">仕様を見る</v-btn>
-                  <v-btn v-if="project.can_edit" variant="outlined" :disabled="loading" @click="exportArchive(project)">ZIPをエクスポート</v-btn>
-                  <v-btn v-if="project.can_administer" variant="outlined" color="error"
-                    :disabled="loading" @click="askDelete(project)">削除</v-btn>
+                  <v-tooltip text="仕様を見る">
+                    <template #activator="{ props: tip }">
+                      <v-btn v-bind="tip" variant="outlined" class="workspace-icon-button"
+                        :aria-label="project.name + 'の仕様を見る'" @click="open(project)">
+                        <v-icon icon="mdi-file-document-outline" />
+                      </v-btn>
+                    </template>
+                  </v-tooltip>
+                  <v-tooltip v-if="project.can_administer" text="削除">
+                    <template #activator="{ props: tip }">
+                      <v-btn v-bind="tip" variant="outlined" color="error" class="workspace-icon-button"
+                        :aria-label="project.name + 'を削除'" :disabled="loading" @click="askDelete(project)">
+                        <v-icon icon="mdi-trash-can-outline" />
+                      </v-btn>
+                    </template>
+                  </v-tooltip>
                 </div>
               </v-card>
             </div>
@@ -689,7 +716,7 @@ onMounted(async () => {
                 </div>
                 <div v-else class="approval-approved">
                   <v-icon icon="mdi-check-circle-outline" color="primary" />
-                  <span>第{{ selected.approved_revision }}版を承認済みです。</span>
+                  <span>第{{ selected.spec_revision }}版を承認済みです。</span>
                 </div>
               </template>
               <template #sharing>
@@ -781,7 +808,10 @@ h1 { font-size: var(--fs-2xl); } h2 { font-size: var(--fs-lg); }
 .page-heading { display: flex; justify-content: space-between; align-items: center; gap: var(--sp-5); flex-wrap: wrap; }
 .heading-actions, .empty-actions { display: flex; gap: var(--sp-3); flex-wrap: wrap; }
 .empty-actions { justify-content: center; }
-.card-actions { display: flex; gap: var(--sp-3); align-items: center; flex-wrap: wrap; }
+.project-card { display: grid; grid-template-rows: 1fr auto; }
+.project-card-heading { display: flex; align-items: center; justify-content: space-between; min-height: var(--v-btn-height, 36px); }
+.workspace-icon-button { min-width: 0; padding-inline: 0; aspect-ratio: 1; }
+.card-actions { display: flex; gap: var(--sp-2); align-items: center; flex-wrap: wrap; }
 .alert-content { display: flex; justify-content: space-between; align-items: center; gap: var(--sp-3); flex-wrap: wrap; }
 /* 確定はここでしかできない。未確定であることが目に入るよう、注意の色で囲む。
    赤（danger）は削除・エラーの色なので使わない。確定が危ない操作に見えてしまう。 */

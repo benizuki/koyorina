@@ -273,7 +273,7 @@ async def dispatch(request, db, user, project, spec, instruction=None, choice=No
     attached = await attachment_names(settings, runner.id, project.tenant_id, project.id)
     chat_id = str(selected.chat_id or uuid4())
     job = GenerationJob(project_id=project.id, owner_id=runner.id, chat_id=chat_id,
-                        revision=project.revision,
+                        revision=project.spec_revision,
                         specification=snapshot, instruction=instruction, attachments=attached,
                         provider=provider, model=chosen.get("model"), effort=chosen.get("effort"))
     db.add(job)
@@ -517,7 +517,7 @@ async def local_artifact(project_id: UUID, request: Request, db: Session = Depen
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from None
 
-    job = GenerationJob(project_id=project.id, owner_id=user.id, revision=project.revision,
+    job = GenerationJob(project_id=project.id, owner_id=user.id, revision=project.spec_revision,
                         specification=spec.model_dump(), source_type="local_codex",
                         artifact=bundle.model_dump(), status="generated")
     db.add(job)

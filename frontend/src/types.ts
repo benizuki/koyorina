@@ -167,7 +167,7 @@ export interface Project extends ProjectInput {
   // 生成・プレビューの保存領域と利用権限を分離する事業単位。
   tenant_id?: string | null
   audience: 'self' | 'team'
-  id: string; status: 'draft' | 'approved'; revision: number; approved_revision: number | null; updated_at: string
+  id: string; status: 'draft' | 'approved'; spec_revision: number; revision: number; approved_revision: number | null; updated_at: string
   generation_prompt: string
   specification: { screens: string[]; stack: string; preview: string; production: string; storage: string; creation_profile?: CreationProfile | null }
 }

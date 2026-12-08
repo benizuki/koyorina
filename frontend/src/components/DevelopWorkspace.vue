@@ -206,7 +206,7 @@ onMounted(async () => { await Promise.all([refresh(), refreshAccount(), beat()])
             @revalidate="revalidate" />
           <template v-if="side === 'spec'">
             <div class="spec-header">
-              <div class="spec-title"><p class="eyebrow">SPECIFICATION / 第{{ project.revision }}版</p>
+              <div class="spec-title"><p class="eyebrow">SPECIFICATION / 第{{ project.spec_revision }}版</p>
                 <h2>{{ project.name }}</h2></div>
               <v-btn variant="outlined" :disabled="readOnly" @click="emit('editSpec')">仕様を修正</v-btn>
             </div>

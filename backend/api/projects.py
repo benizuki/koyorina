@@ -183,7 +183,7 @@ def output(project, *, user=None, db=None):
             "tables": project_tables(project), "requirements": project.requirements or [],
             "creation_profile": project.creation_profile,
             "generation_prompt": visible_prompt,
-            "revision": project.revision, "approved_revision": project.approved_revision,
+            "spec_revision": project.spec_revision, "revision": project.revision, "approved_revision": project.approved_revision,
             "updated_at": project.updated_at.isoformat(), "specification": specification(project)}
     if user is not None:
         result["is_owner"] = project.owner_id == user.id
@@ -298,6 +298,15 @@ def get_project(project_id: UUID, request: Request, db: Session = Depends(get_db
     return output(readable(db, project_id, user), user=user, db=db)
 
 
+def mark_spec_edited(project: Project):
+    # revision は古い画面からの保存を検出するため、下書きの保存ごとに進める。
+    if project.status == "approved":
+        project.spec_revision += 1
+    project.revision += 1
+    project.approved_revision = None
+    project.status = "draft"
+
+
 @router.put("/{project_id}")
 def update_project(project_id: UUID, payload: UpdateInput, request: Request, db: Session = Depends(get_db)):
     user = actor(request, db)
@@ -308,9 +317,7 @@ def update_project(project_id: UUID, payload: UpdateInput, request: Request, db:
         raise HTTPException(409, "実行中の仕様は編集できません。")
     for key, value in payload.model_dump(exclude={"revision", "llm", "google_drive"}).items():
         setattr(project, key, value)
-    project.revision += 1
-    project.approved_revision = None
-    project.status = "draft"
+    mark_spec_edited(project)
     db.add(Audit(actor_id=user.id, action="spec.updated", resource_id=project.id))
     db.commit()
     return output(project, user=user, db=db)
@@ -395,9 +402,7 @@ async def apply_interview(project_id: UUID, payload: RevisionInput, request: Req
         raise HTTPException(409, "仕様が更新されています。再読み込みしてください。")
     for key, value in refined.model_dump().items():
         setattr(project, key, value)
-    project.revision += 1
-    project.approved_revision = None
-    project.status = "draft"
+    mark_spec_edited(project)
     db.add(Audit(actor_id=user.id, action="spec.interview_applied", resource_id=project.id))
     db.commit()
     return output(project, user=user, db=db)

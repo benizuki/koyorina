@@ -45,7 +45,7 @@ onMounted(() => { refresh(); preview.refresh() })
     仕様の変更と生成は作成者と共同開発者が行います。
     <template v-if="project.can_administer">共同開発者の設定と、プレビューの停止はここでできます。</template></p>
   <v-card class="pa-5 mb-4">
-    <h2>仕様（第{{ project.revision }}版）</h2>
+    <h2>仕様（第{{ project.spec_revision }}版）</h2>
     <p class="my-3">{{ project.purpose }}</p>
     <p>{{ project.status === 'approved' ? '仕様承認済み' : '仕様確認中' }}</p>
     <template v-if="project.creation_profile">

@@ -195,6 +195,7 @@ class Project(Base):
     creation_profile: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     status: Mapped[str] = mapped_column(String(30), default="draft")
     revision: Mapped[int] = mapped_column(Integer, default=1)
+    spec_revision: Mapped[int] = mapped_column(Integer, default=1, server_default="1")
     approved_revision: Mapped[int | None] = mapped_column(Integer, nullable=True)
     # プレビューへ渡す利用者指定の環境変数。[{name, value, secret}]
     preview_env: Mapped[list | None] = mapped_column(JSON, nullable=True)
