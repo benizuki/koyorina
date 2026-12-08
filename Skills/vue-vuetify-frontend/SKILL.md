@@ -21,6 +21,14 @@ description: TypeScript + Vue 3 (Composition API / script setup) + Vuetify 4 + V
   `src/styles/tokens.css` にしか書かない。コンポーネントに生の `px` と `hex` を
   書き始めると、画面が増えるほど不揃いが積み上がり、直すときは全画面の修正になる
 
+### コンポーネント間の余白
+
+「保存」「キャンセル」など独立したボタンを並べるときは、親に `class="d-flex flex-wrap align-center ga-2"` を付ける。横にも縦にも 8px の間隔が付き、ラベルが長くて折り返しても次の行と接しない。フォームの入力欄は親に `d-flex flex-column ga-3`（12px）、カードやセクションのまとまり同士には `ga-4`（16px）を目安にする。CSS で組む場合も flex または grid の親に `gap: var(--sp-2)` などを指定する。
+
+ツールバー・ダイアログ・表の操作列にも同じ考え方を使う。Vuetify の部品に適切な間隔がある場合はそのまま使い、タブや `v-btn-toggle` など一体で選択する部品は外側の操作群との間隔を取る。
+
+プレビューできる場合は、通常幅とスマートフォン幅で主要操作を確認する。長い日本語ラベルと入力エラーを表示しても、ボタン同士が接せず、折り返した行に間隔があり、最後の操作まで画面内で押せることを確かめる。
+
 ## 仕様書から書き起こす
 
 `docs/app-spec.md`（`webapp-scaffold` のヒアリングで作る）があるなら、
@@ -52,8 +60,9 @@ description: TypeScript + Vue 3 (Composition API / script setup) + Vuetify 4 + V
 ```bash
 SKILL_DIR="${APP_FORGE_SKILLS:-$HOME/.claude/skills}/vue-vuetify-frontend"
 mkdir -p frontend && cp -R "$SKILL_DIR/assets/." frontend/
-cd frontend && npm install
 ```
+
+Koyorina の生成環境では依存を宣言すると基盤が導入する。手元で単独のアプリを立ち上げる場合は、コピー後に `frontend/` で `npm install` を実行する。
 
 同梱しているもの:
 
@@ -100,7 +109,7 @@ src/
 
 ```ts
 import { ref } from 'vue'
-import type { UserRecord } from '@/types'
+import type { UserRecord, UserRecordInput } from '@/types'
 
 export function useUsers() {
   const users   = ref<UserRecord[]>([])
@@ -196,7 +205,7 @@ export function useAuth() {
         items-per-page="20"
       >
         <template #item.actions="{ item }">
-          <v-btn icon="mdi-pencil-outline" variant="text" size="small" @click="openEdit(item)" />
+          <v-btn icon="mdi-pencil-outline" variant="text" size="small" :aria-label="item.name + 'を編集'" @click="openEdit(item)" />
         </template>
       </v-data-table>
     </v-card-text>
@@ -234,6 +243,8 @@ onMounted(fetchUsers)
 
 ```vue
 <script setup lang="ts">
+import { computed } from 'vue'
+
 const props = defineProps<{ modelValue: boolean }>()
 const emit  = defineEmits<{ 'update:modelValue': [value: boolean] }>()
 
@@ -403,7 +414,7 @@ watch(rail, (value) => { try { localStorage.setItem('nav-rail', value ? '1' : '0
 ### いちばん効くのは Vuetify の `defaults`
 
 画面ごとに `variant` や `density` を書かせると必ずばらける。
-`main.ts` で既定を決めておけば、呼び出し側は何も書かなくてよくなる。
+`styles/vuetify-defaults.ts` で既定を決めておけば、呼び出し側は何も書かなくてよくなる。
 
 ```ts
 defaults: {
@@ -425,9 +436,9 @@ defaults: {
 ### hex を書いてよいのは 2 ファイルだけ
 
 Vuetify は `on-primary` などを自前で計算するため、テーマ色は hex で渡す必要がある。
-そのため `main.ts` の `themeColors` と `tokens.css` に同じ値が 2 か所出る。
+そのため `styles/vuetify-defaults.ts` の `themeColors` と `tokens.css` に同じ値が 2 か所出る。
 **片方だけ変えると、`v-btn` の色と手書き CSS の色が少しずつ違う画面ができる。**
-対応関係は `main.ts` にコメントで併記してあるので、必ず同時に直す。
+対応関係は `styles/vuetify-defaults.ts` にコメントで併記してあるので、必ず同時に直す。
 
 設計の考え方、トークンの足し方、既存アプリへの後付け手順は
 `references/design-tokens.md` を読む。
@@ -454,7 +465,7 @@ Koyorinaへ渡す前に、`frontend/package.json` の `build` が `vite build` �
 | 読み込み時に一瞬ライトになる | `public/theme-init.js` が読めていない。CSP で弾かれていないか確認する |
 | 周りは暗いのに `v-card` だけ明るい | Vuetify のテーマが追随していない。`App.vue` の `watch` を確認する |
 | 同じ行のチップの高さが揃わない | `.chip` と `v-chip` が混在している。どちらかに寄せる |
-| フォームの行間が画面ごとに違う | 入力欄に `hideDetails` が無い。`main.ts` の `defaults` で付ける |
+| フォームの行間が画面ごとに違う | 入力欄に `hideDetails` が無い。`styles/vuetify-defaults.ts` の `defaults` で付ける |
 
 ## 参照ファイル
 

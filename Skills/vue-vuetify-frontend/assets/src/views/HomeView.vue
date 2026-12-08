@@ -6,13 +6,6 @@
       <span class="meta-text mr-2">{{ user.name }}</span>
       <!-- ロールは分類なので角丸のチップ。状態を示すときだけ chip--pill にする -->
       <span class="chip chip--brand mr-3">{{ role }}</span>
-      <v-btn
-        v-if="permissions.can_manage_users"
-        variant="text"
-        prepend-icon="mdi-account-cog-outline"
-        @click="userAdminOpen = true"
-      >ユーザー管理</v-btn>
-      <v-btn variant="text" prepend-icon="mdi-logout" href="/logout">ログアウト</v-btn>
     </template>
     <!-- ログインしていなくても押せる位置に置く。ログイン画面が眩しい、を防ぐ -->
     <ThemeToggle />
@@ -29,6 +22,16 @@
         <v-divider />
         <v-card-text class="pa-5 d-flex flex-column ga-4">
           <p class="page-lead">ここに本体の画面を作る。</p>
+
+          <div v-if="user" class="d-flex flex-wrap align-center ga-2">
+            <v-btn
+              v-if="permissions.can_manage_users"
+              variant="text"
+              prepend-icon="mdi-account-cog-outline"
+              @click="userAdminOpen = true"
+            >ユーザー管理</v-btn>
+            <v-btn variant="text" prepend-icon="mdi-logout" href="/logout">ログアウト</v-btn>
+          </div>
 
           <!-- 常設の説明は .tip を使う。閉じられる通知は v-alert。
                混ぜると、閉じるボタンの有無が画面ごとにぶれる -->

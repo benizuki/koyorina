@@ -193,7 +193,7 @@ const { mode, effectiveTheme, setMode, cycleMode } = useThemeMode()
 
 **Vuetify の `v-chip` と混ぜない。** どちらか一方に寄せる。
 両方使うと、同じ行に高さの違うチップが並ぶ。`v-chip` を使う場合は
-`main.ts` の `defaults.VChip` で `size` と `variant` を固定してあるので、
+`styles/vuetify-defaults.ts` の `defaults.VChip` で `size` と `variant` を固定してあるので、
 呼び出し側で `size` を書かないこと。
 
 ## 補足枠（tip）
@@ -220,7 +220,7 @@ const { mode, effectiveTheme, setMode, cycleMode } = useThemeMode()
 
 ## Vuetify 側で揃える
 
-**見た目を揃えるいちばん確実な方法は `main.ts` の `defaults` に書くこと。**
+**見た目を揃えるいちばん確実な方法は `styles/vuetify-defaults.ts` の `defaults` に書くこと。**
 画面ごとに `variant` や `density` を書かせると、必ずばらける。
 
 ```ts
@@ -244,7 +244,7 @@ defaults: {
 ### Vuetify のテーマ色と CSS トークンの二重管理
 
 Vuetify は `on-primary` などを自前で計算するため、テーマ色は hex で渡す必要がある。
-そのため `main.ts` の `themeColors` と `tokens.css` に同じ値が 2 か所出る。
+そのため `styles/vuetify-defaults.ts` の `themeColors` と `tokens.css` に同じ値が 2 か所出る。
 
 **hex を書いてよいのはこの 2 ファイルだけ。** 対応関係はコメントで併記してある。
 片方だけ変えると、`v-btn` の色と手書き CSS の色が少しずつ違う画面ができる。
@@ -269,7 +269,7 @@ Vuetify は `on-primary` などを自前で計算するため、テーマ色は 
 1. `tokens.css` を追加し、`main.ts` の先頭で読む（この時点では何も変わらない）
 2. **色から始める。** 既存の hex を grep で拾い、近い値ごとにまとめてトークンに割り当てる。
    完全一致でなくてよい。「この 5 つは全部 `--border-default` でよい」と束ねる
-3. `main.ts` の `defaults` を入れる。ここで一気に揃うので、効果が見えやすい
+3. `styles/vuetify-defaults.ts` の `defaults` を入れる。ここで一気に揃うので、効果が見えやすい
 4. **文字サイズは最後。** 影響範囲が広く、詰まって見える／間延びして見えるの
    判断が要る。画面単位で、実際に見ながら移す
 

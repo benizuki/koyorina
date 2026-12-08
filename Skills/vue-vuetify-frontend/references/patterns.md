@@ -17,8 +17,9 @@ Vuetify の `rules` を使う。検証関数は「OK なら `true`、NG なら�
 
 ```vue
 <template>
-  <v-form v-model="valid" @submit.prevent="submit">
+  <v-form class="d-flex flex-column ga-3 align-start" v-model="valid" @submit.prevent="submit">
     <v-text-field
+      class="align-self-stretch"
       v-model="email"
       label="メールアドレス"
       :rules="[required, emailFormat]"
@@ -59,8 +60,7 @@ const emailFormat = (v: string) =>
       <v-card-text class="pa-4 pt-2">
         {{ target?.name }} を削除します。この操作は取り消せません。
       </v-card-text>
-      <v-card-actions class="pa-4 pt-0">
-        <v-spacer />
+      <v-card-actions class="pa-4 pt-0 flex-wrap justify-end ga-2">
         <v-btn variant="text" @click="open = false">キャンセル</v-btn>
         <v-btn color="error" variant="flat" :loading="busy" @click="confirm">削除する</v-btn>
       </v-card-actions>

@@ -21,8 +21,10 @@ import { useThemeMode } from '@/composables/useThemeMode'
 // 片方だけ切り替わると、v-card は明るいのに周りは暗い、という画面になる。
 // data-theme 属性は useThemeMode が付け外しするので、ここでは Vuetify 側だけ追随させる。
 const theme = useTheme()
-const { effectiveTheme } = useThemeMode()
-watch(effectiveTheme, (next) => { theme.global.name.value = next }, { immediate: true })
+const { effectiveTheme, palette } = useThemeMode()
+watch([effectiveTheme, palette], ([mode, hue]) => {
+  theme.global.name.value = hue === 'green' ? mode : `${hue}-${mode}`
+}, { immediate: true })
 
 const { user, role, authMode } = useAuth()
 </script>
