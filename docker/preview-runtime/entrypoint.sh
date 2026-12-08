@@ -15,6 +15,16 @@ export npm_config_cache="$VAR/cache/npm"
 # 管理者が指定したプロキシは依存を取得する子プロセスにだけ渡す。
 package_proxy=${KOYORINA_PACKAGE_PROXY:-}
 unset KOYORINA_PACKAGE_PROXY
+
+# コンテナがプロキシ設定を継承した場合も、ループバック宛は直接接続する。
+if [ -n "$package_proxy${HTTP_PROXY:-}${HTTPS_PROXY:-}${ALL_PROXY:-}${http_proxy:-}${https_proxy:-}${all_proxy:-}${no_proxy:-}${NO_PROXY:-}" ]; then
+  bypass="localhost,127.0.0.1,::1${NO_PROXY:+,$NO_PROXY}"
+  if [ "${no_proxy:-}" != "${NO_PROXY:-}" ]; then
+    bypass="$bypass${no_proxy:+,$no_proxy}"
+  fi
+  export NO_PROXY="$bypass" no_proxy="$bypass"
+fi
+
 install_dependencies() (
   if [ -n "$package_proxy" ]; then
     export HTTP_PROXY="$package_proxy" HTTPS_PROXY="$package_proxy"

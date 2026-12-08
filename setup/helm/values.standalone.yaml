@@ -31,3 +31,4 @@ nodeSelector: {}
 #    secretName: preview-package-proxy
 #    egressCidrs: ["192.0.2.25/32"]  # 実際のプロキシIPに置き換える
 #    port: 3128
+#    noProxy: ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", ".internal.example.com"]

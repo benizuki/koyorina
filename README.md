@@ -96,7 +96,10 @@ preview:
     secretName: preview-package-proxy
     egressCidrs: ["192.0.2.25/32"]  # プロキシの実IPに置き換える
     port: 3128
+    noProxy: ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", ".internal.example.com"]
 ```
+
+`noProxy` は Preview の `NO_PROXY` と `no_proxy` に追加する宛先です。ループバックは自動で除外されます。CIDR の解釈は通信クライアントに依存するため、社内レジストリを名前で参照する場合は、そのホスト名またはドメイン接尾辞も指定してください。直接接続する宛先には NetworkPolicy でも通信が許可されている必要があります。
 
 `egressCidrs` と `port` はプレビューPodのNetworkPolicyに追加する通信先です。既に到達できる場合は `secretName` だけで設定できます。Helmを更新した後、プレビューを再起動すると、次に必要なPython・npmパッケージの取得から適用されます。導入済みの依存はキャッシュを再利用します。
 

@@ -105,6 +105,7 @@ class ControllerSettings(BaseSettings):
     npm_registry: str = Field(default="", max_length=300)
     npm_min_release_age: str = Field(default="", max_length=20)
     pypi_index: str = Field(default="", max_length=300)
+    package_no_proxy: str = ""
     package_proxy_secret: str = Field(default="", pattern=r"^[a-z0-9.-]*$", max_length=253)
     image_pull_secret: str = Field(default="", pattern=r"^[a-z0-9.-]*$", max_length=253)
     agent_toleration: bool = False
@@ -267,6 +268,8 @@ def manifests(project_id, tenant_id, settings: ControllerSettings = None, enviro
               "koyorina/tenant": canonical_tenant_id(tenant_id)}
     meta = {"name": name, "namespace": settings.namespace, "labels": labels}
     env = gemini_env(environment, secret_names, secret_env_name(project_id))
+    if settings.package_no_proxy:
+        env.append({"name": "no_proxy", "value": settings.package_no_proxy})
     if settings.package_proxy_secret:
         env.append({"name": "KOYORINA_PACKAGE_PROXY", "valueFrom": {"secretKeyRef": {
             "name": settings.package_proxy_secret, "key": "url"}}})

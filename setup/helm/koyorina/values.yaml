@@ -91,6 +91,8 @@ preview:
   # <release>-preview 名前空間のSecret。urlキーにHTTP(S)プロキシのURLを置く。
   packageProxy:
     secretName: ""
+    # プロキシを経由せず直接接続する宛先（ホスト名、ドメイン接尾辞、CIDR）。
+    noProxy: []
     # 外部プロキシへの通信許可が必要な場合、到達先IPごとに /32 または /128 を指定する。
     egressCidrs: []
     port: 3128

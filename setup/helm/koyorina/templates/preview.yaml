@@ -75,6 +75,9 @@ spec:
             {{- if $proxy.secretName }}
             - {name: PREVIEW_CONTROLLER_PACKAGE_PROXY_SECRET, value: {{ $proxy.secretName | quote }}}
             {{- end }}
+            {{- with $proxy.noProxy }}
+            - {name: PREVIEW_CONTROLLER_PACKAGE_NO_PROXY, value: {{ join "," . | quote }}}
+            {{- end }}
             # 生成アプリ1つぶんの枠。要求はノードの空きを押さえる量、上限は
             # 使ってよい量。依存の導入とビルドで一時的に伸びるので、要求は
             # 控えめ・上限は広めに取る。クラスタの大きさに合わせてここで変える。
