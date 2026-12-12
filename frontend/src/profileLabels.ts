@@ -7,3 +7,9 @@ export const periodLabels: Record<NonNullable<CreationProfile['default_period']>
 }
 
 export const dayHoursLabel = (hours: number) => hours === 24 ? '24時間（1日通し）' : `${hours}時間`
+
+export const fileSourceLabels: Record<NonNullable<CreationProfile['file_source']>, string> = {
+  manual: '利用者が毎回選択',
+  google_drive: 'Googleドライブから自動取得',
+  smb: 'SMB共有フォルダから自動取得',
+}

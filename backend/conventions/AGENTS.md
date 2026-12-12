@@ -176,6 +176,7 @@
 
 - Webサーバー: Python、FastAPI。`creation_profile.app_pattern` が
   `local_file_visualization` の場合、FastAPIはSPA配信と認証ヘッダー確認だけに使い、
+  GoogleドライブまたはSMBの自動取得を選んだ場合だけ、認証済みの読み取り中継も許可する。
   業務API・SQLAlchemy・Alembic・データベースを作らない。それ以外はSQLAlchemyを使う。
   フロントエンド: Vue 3 Composition API、TypeScript、Vuetify 4、Vite。
 - `backend/main.py`、ルートの `pyproject.toml`、`frontend/package.json`、
@@ -325,7 +326,7 @@ Koyorina の外で単体配備することになったら、そのときに改�
 - アプリが読めるのは、利用者が選んだもの（フォルダなら配下）だけ。読み取り専用。リンクで指定する場合
   （`DriveClient.request_selection`）は、返った確認画面のURLをポップアップで開き、「許可する」が押されて初めて
   成立する。確認画面を省く作りにしない。
-- ブラウザで処理するアプリ（`local_file_visualization`）でも、Drive連携の中継だけはバックエンドに置いてよい。
+- ブラウザで処理するアプリ（`local_file_visualization`）でも、Drive連携の中継はバックエンドに置いてよい。
 - 呼び出しには、受けた要求の `X-Forge-Drive-Grant` ヘッダーをそのまま添える。保存せず、ログへ出さず、
   別の要求へ持ち越さない。`X-Forge-Auth` の照合は従来どおり先に行う。
 - 環境変数 `KOYORINA_INTERNAL_URL` が無いとき（連携が使えないテナント）は、この機能だけを止め、

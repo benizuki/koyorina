@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import FileSourcePicker from './FileSourcePicker.vue'
 import { computed, ref } from 'vue'
 import type { CreationProfile, Project, ProjectInput } from '@/types'
 
@@ -9,11 +10,11 @@ const emit = defineEmits<{ submit: [input: ProjectInput]; cancel: [] }>()
 const tenantId = defineModel<string | undefined>('tenantId')
 
 const patternOptions = [
-  { value: 'local_file_visualization', icon: 'mdi-chart-box-outline', title: '手元のファイルを可視化',
-    text: 'CSV・Excelをブラウザで読み込みます。データは保存しません。' },
+  { value: 'local_file_visualization', icon: 'mdi-chart-box-outline', title: 'CSV・Excelを可視化',
+    text: 'ブラウザで集計します。データは保存しません。' },
   { value: 'data_management', icon: 'mdi-database-edit-outline', title: 'データを入力して管理',
     text: '帳票やマスターをデータベースへ保存します。' },
-  { value: 'file_import', icon: 'mdi-database-import-outline', title: '手元のデータを処理',
+  { value: 'file_import', icon: 'mdi-database-import-outline', title: 'ファイルを取り込んで処理',
     text: 'CSV・Excel・PDFなどを取り込んで保存し、集計やAIで読み取り・分析します。' },
 ] as const
 
@@ -25,6 +26,7 @@ const workCategories: Record<CreationProfile['app_pattern'], CreationProfile['wo
 
 const name = ref(props.project?.name ?? '')
 const pattern = ref<CreationProfile['app_pattern']>(props.project?.creation_profile?.app_pattern ?? 'data_management')
+const fileSource = ref<CreationProfile['file_source']>(props.project?.creation_profile?.file_source ?? 'manual')
 const prompt = ref(props.project?.generation_prompt ?? '')
 const cleanPrompt = computed(() => prompt.value.trim())
 const valid = computed(() => !!name.value.trim() && cleanPrompt.value.length >= 5)
@@ -33,11 +35,12 @@ function submit() {
   if (!valid.value) return
   const current = props.project
   const profile: CreationProfile = { app_pattern: pattern.value, mode: 'prompt',
+    file_source: pattern.value === 'data_management' ? undefined : fileSource.value,
     work_category: workCategories[pattern.value], app_type: appTypes[pattern.value], goals: [],
     other_goal: '', production_day_start: null, production_day_hours: null, default_period: null,
     sample_data: null, column_mappings: [] }
   emit('submit', { name: name.value.trim(), purpose: '', audience: current?.audience ?? 'team',
-    fields: [], tables: [], requirements: current?.requirements ?? [],
+    fields: current?.fields ?? [], tables: current?.tables ?? [], requirements: current?.requirements ?? [],
     generation_prompt: cleanPrompt.value, creation_profile: profile })
 }
 </script>
@@ -63,6 +66,7 @@ function submit() {
           <p>{{ option.text }}</p>
         </v-card>
       </div>
+      <FileSourcePicker v-if="pattern !== 'data_management'" v-model="fileSource" />
       <v-textarea v-model="prompt" label="AIへの依頼文" rows="10" maxlength="10000" counter
         placeholder="例：設備ごとの稼働・停止・故障の時間帯をガントチャートで表示したい。&#10;TSVファイル（設備、状態、開始日時、終了日時）を読み込む。&#10;故障は赤、段取りは黄色で色分けする。" />
       <p class="tip">使う人、扱うデータの項目、見たいグラフや画面を具体的に書くほど、意図に近いアプリになります。

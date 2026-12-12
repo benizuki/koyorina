@@ -80,6 +80,7 @@ export interface SampleColumn { name: string; kind: 'text' | 'number' | 'date' |
 export interface SampleDataProfile { filename: string; sheet: string | null; row_count: number; columns: SampleColumn[]; warnings: string[] }
 export interface ColumnMapping { column: string; role: ColumnRole }
 export interface CreationProfile {
+  file_source?: 'manual' | 'google_drive' | 'smb'
   app_pattern: 'local_file_visualization' | 'data_management' | 'file_import'
   // prompt: 依頼文だけで作ったアプリ。省略時は従来の手順（guided）。
   mode?: 'guided' | 'prompt'

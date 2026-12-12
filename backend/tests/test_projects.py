@@ -191,3 +191,44 @@ def test_without_ai_processing_nothing_about_gemini_is_added():
     spec = ProjectInput(**INPUT, creation_profile={"app_pattern": "file_import", "goals": ["reporting"]})
     assert "types.Part.from_bytes" not in generation_prompt(spec)
     assert "google-genai" not in manifest_prompt(spec)
+
+
+@pytest.mark.parametrize("pattern", ["local_file_visualization", "file_import"])
+@pytest.mark.parametrize("source", ["manual", "google_drive", "smb"])
+def test_file_source_drives_both_generation_stages(pattern, source):
+    from backend.domain.generation import generation_files, instruction_prompt, user_generation_prompt
+    from backend.domain.projects import GoogleDriveAvailability
+    spec = ProjectInput(**INPUT, creation_profile={"app_pattern": pattern, "file_source": source},
+                        google_drive=GoogleDriveAvailability())
+    assert ProjectInput.model_validate_json(spec.model_dump_json()).creation_profile.file_source == source
+    assert "ファイル取得" in user_generation_prompt(spec)
+    assert ("backend/core/koyorina_drive.py" in generation_files(spec)) == (source == "google_drive")
+    for prompt in (generation_prompt(spec), manifest_prompt(spec), instruction_prompt("一覧を変更", spec)):
+        if source == "manual":
+            assert "local file picker" in prompt
+        else:
+            assert "page open and explicit refresh" in prompt
+            assert "static SPA web server only" not in prompt and "browser-only file" not in prompt
+            assert ("SMB_FILE_PATH" in prompt and "smbprotocol" in prompt) == (source == "smb")
+            assert ("selections()" in prompt) == (source == "google_drive")
+            assert ("Never duplicate rows" in prompt) == (pattern == "file_import")
+    if source != "manual" and pattern == "local_file_visualization":
+        assert "中継" in specification(spec)["stack"] and "保存しない" in specification(spec)["storage"]
+
+
+def test_disabled_drive_manual_fallback_and_legacy_source():
+    from backend.domain.generation import GOOGLE_DRIVE_UNAVAILABLE_NOTE, user_generation_prompt
+    profile = {"app_pattern": "local_file_visualization"}
+    legacy = ProjectInput(**INPUT, creation_profile=profile)
+    assert "file_source" not in legacy.creation_profile.model_dump()
+    spec = ProjectInput(**INPUT, creation_profile=profile | {"file_source": "google_drive"})
+    assert GOOGLE_DRIVE_UNAVAILABLE_NOTE in generation_prompt(spec)
+    assert "static SPA web server only" in manifest_prompt(spec)
+    old = user_generation_prompt(spec)
+    spec.generation_prompt = old
+    spec.creation_profile.file_source = "smb"
+    assert "SMB" in user_generation_prompt(spec) and "Googleドライブ" not in user_generation_prompt(spec)
+    with pytest.raises(ValidationError):
+        ProjectInput(**INPUT, creation_profile=profile | {"file_source": "invalid"})
+    other = ProjectInput(**INPUT, creation_profile={"app_pattern": "data_management", "file_source": "smb"})
+    assert other.creation_profile.file_source is None

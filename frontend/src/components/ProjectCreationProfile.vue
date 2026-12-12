@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import FileSourcePicker from './FileSourcePicker.vue'
 import { computed, watch } from 'vue'
 import type { CreationProfile } from '@/types'
 
@@ -6,13 +7,13 @@ const profile = defineModel<CreationProfile>({ required: true })
 
 const patternOptions = [
   { value: 'local_file_visualization', icon: 'mdi-chart-box-outline',
-    title: '手元のCSV・Excelを読み込んで可視化したい',
+    title: 'CSV・Excelを可視化したい',
     text: 'ファイルは保存せず、ブラウザ上で集計・グラフ化します。' },
   { value: 'data_management', icon: 'mdi-database-edit-outline',
     title: 'データを入力して管理・共有したい',
     text: '帳票やマスターをデータベースへ保存します。' },
   { value: 'file_import', icon: 'mdi-database-import-outline',
-    title: '手元のデータを処理したい',
+    title: 'ファイルを取り込んで処理したい',
     text: 'CSV・Excel・PDFなどを取り込んで保存し、集計やAIでの読み取り・分析を行います。' },
 ] as const
 
@@ -65,6 +66,7 @@ function changePattern(value: CreationProfile['app_pattern']) {
   profile.value = {
     ...profile.value,
     app_pattern: value,
+    file_source: value === 'data_management' ? undefined : profile.value.file_source ?? 'manual',
     app_type: appType,
     work_category: workCategory,
     goals: [],
@@ -106,6 +108,7 @@ watch(() => [profile.value.work_category, profile.value.app_pattern], () => {
         <p>{{ option.text }}</p>
       </v-card>
     </div>
+    <FileSourcePicker v-if="profile.app_pattern !== 'data_management'" v-model="profile.file_source" />
     <div><h2>何を作りたいですか？</h2><p>近いものを選んでください。あとでAIと調整できます。</p></div>
     <div class="goal-grid">
       <v-checkbox v-for="goal in goals" :key="goal[0]" v-model="profile.goals" :value="goal[0]"

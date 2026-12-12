@@ -65,8 +65,8 @@ function updateMapping(column: string, role: ColumnRole) {
 
 <template>
   <section class="sample-import">
-    <div><h2>サンプルCSV・Excelを確認する{{ profile.app_pattern === 'file_import' ? '（ある場合）' : '' }}</h2>
-      <p>設備ごとに異なる列名と実際の値から候補を出します。元ファイルとデータは保存しません。</p></div>
+    <div><h2>サンプルCSV・Excelを確認する{{ profile.app_pattern === 'file_import' || (profile.file_source && profile.file_source !== 'manual') ? '（ある場合）' : '' }}</h2>
+      <p>ここで選ぶ見本は列の確認用です。生成後のアプリの取得先にはなりません。元ファイルとデータは保存しません。</p></div>
     <v-file-input label="サンプルファイル" accept=".csv,.tsv,.xlsx" prepend-icon="mdi-file-table-outline"
       :loading="busy" :disabled="busy" show-size @update:model-value="analyze" />
     <v-alert v-if="error" type="error" variant="tonal">{{ error }}</v-alert>

@@ -45,6 +45,7 @@ def purpose_context(value: PurposeDraftInput) -> str:
     document = {
         "app_name": value.name,
         "app_pattern": profile.app_pattern,
+        **({"file_source": profile.file_source} if profile.file_source else {}),
         "work_category": profile.work_category,
         "goals": [GOAL_LABELS.get(goal, goal) for goal in profile.goals],
         "other_goal": profile.other_goal or None,

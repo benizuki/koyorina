@@ -128,6 +128,7 @@ function copyProfile(profile?: CreationProfile | null): CreationProfile {
   const appPattern = profile.app_pattern ?? legacyPatterns[profile.app_type] ?? 'data_management'
   return {
     app_pattern: appPattern,
+    file_source: appPattern === 'data_management' ? undefined : profile.file_source ?? 'manual',
     work_category: profile.work_category ?? defaults.work_category,
     app_type: profile.app_type ?? defaults.app_type,
     goals: [...(profile.goals ?? [])],
@@ -237,7 +238,9 @@ const validFields = computed(() => tables.value.length > 0 && tables.value.some(
   new Set(tables.value.map(t => t.name.trim().toLowerCase())).size === tables.value.length)
 const validProfile = computed(() => creationProfile.value.goals.length > 0
   && (!creationProfile.value.goals.includes('other') || creationProfile.value.other_goal.trim().length >= 3))
-const purposeSaved = computed(() => !!selected.value && purpose.value.trim() === selected.value.purpose)
+const purposeSaved = computed(() => !!selected.value && purpose.value.trim() === selected.value.purpose
+  && (creationProfile.value.file_source ?? 'manual') === (selected.value.creation_profile?.file_source ?? 'manual')
+  && creationProfile.value.app_pattern === (selected.value.creation_profile?.app_pattern ?? 'data_management'))
 const kindOptions = [{ title: '短い文字', value: 'text' }, { title: '長い文章', value: 'longtext' }, { title: '数値', value: 'number' }, { title: '日付', value: 'date' }, { title: 'はい／いいえ', value: 'bool' }]
 function start(project?: Project) {
   // Vueのreactive ProxyはstructuredCloneできない。画面を閉じる前に編集用の値を作る。
@@ -625,15 +628,20 @@ onMounted(async () => {
                     </div>
                     <SpreadsheetFieldImport @apply="value => { tables[tableTab].fields = value }" />
                     <PdfFieldImport :tenant-id="editing?.tenant_id ?? tenantId" :enabled="!!config?.pdf_extraction_enabled" @apply="value => { tables[tableTab].fields = value }" />
-                    <div v-for="(field, index) in fields" :key="index" class="field-row">
-                      <v-text-field v-model="field.name" :label="`項目${index + 1}の名前`" maxlength="50" />
-                      <v-select v-model="field.kind" :items="kindOptions" label="入力する内容" />
-                      <v-checkbox v-model="field.required" label="必須" />
-                      <v-btn icon="mdi-minus-circle-outline" variant="text" :disabled="fields.length === 1" :aria-label="`項目${index + 1}を外す`" @click="fields.splice(index, 1)" />
-                    </div>
-                    <v-btn variant="outlined" prepend-icon="mdi-plus" :disabled="fields.length >= 20"
-                      @click="fields.push({ name: '', kind: 'text', required: true })">項目を追加</v-btn>
                   </div>
+                </template>
+                <template v-if="creationProfile.app_pattern !== 'local_file_visualization'
+                  || (creationProfile.file_source && creationProfile.file_source !== 'manual' && !creationProfile.sample_data)">
+                  <p v-if="creationProfile.app_pattern === 'local_file_visualization'">
+                    見本が手元にない場合は、取得するファイルの列名と種類を入力してください。</p>
+                  <div v-for="(field, index) in fields" :key="index" class="field-row">
+                    <v-text-field v-model="field.name" :label="`項目${index + 1}の名前`" maxlength="50" />
+                    <v-select v-model="field.kind" :items="kindOptions" label="入力する内容" />
+                    <v-checkbox v-model="field.required" label="必須" />
+                    <v-btn icon="mdi-minus-circle-outline" variant="text" :disabled="fields.length === 1" :aria-label="`項目${index + 1}を外す`" @click="fields.splice(index, 1)" />
+                  </div>
+                  <v-btn variant="outlined" prepend-icon="mdi-plus" :disabled="fields.length >= 20"
+                    @click="fields.push({ name: '', kind: 'text', required: true })">項目を追加</v-btn>
                 </template>
                 <p class="tip">{{ creationProfile.app_pattern === 'data_management'
                   ? '作成日時・更新日時は自動で記録します。'
@@ -660,7 +668,7 @@ onMounted(async () => {
                     @click="generatePurposeDraft">AIで下書きを作り直す</v-btn>
                   <v-btn v-if="!purposeSaved" color="primary" :loading="loading"
                     :disabled="purpose.trim().length < 5"
-                    @click="persistForInterview">{{ selected ? '目的を保存' : '保存してヒアリングへ' }}</v-btn>
+                    @click="persistForInterview">{{ selected ? '変更を保存' : '保存してヒアリングへ' }}</v-btn>
                 </div>
                 <template v-if="selected && purposeSaved">
                   <v-divider />

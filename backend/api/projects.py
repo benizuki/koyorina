@@ -18,7 +18,7 @@ from backend.core.gemini_client import available as gemini_available
 from backend.core.gemini_purpose import draft_purpose
 from backend.core.preview_backend import backend
 from backend.api.support import require_support
-from backend.domain.projects import ProjectInput, approve, project_tables, specification
+from backend.domain.projects import CreationProfile, ProjectInput, approve, project_tables, specification
 from backend.domain.purpose_draft import PurposeDraft, PurposeDraftInput
 from backend.domain.tenant_llm import Provider
 
@@ -428,6 +428,15 @@ async def apply_interview(project_id: UUID, payload: RevisionInput, request: Req
     project = working(db, project_id, user)
     if project.revision != current_revision:
         raise HTTPException(409, "仕様が更新されています。再読み込みしてください。")
+    # 取得元をAIの回答だけで変更したり、新しい外部接続を追加したりしない。
+    original = project.creation_profile or {}
+    if original.get("file_source"):
+        if not refined.creation_profile or refined.creation_profile.app_pattern != original["app_pattern"]:
+            refined.creation_profile = CreationProfile.model_validate(original)
+        else:
+            refined.creation_profile.file_source = original["file_source"]
+    elif refined.creation_profile:
+        refined.creation_profile.file_source = None
     archive_spec(db, project)
     for key, value in refined.model_dump(exclude={"spec_markdown"}).items():
         setattr(project, key, value)

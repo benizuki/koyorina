@@ -63,6 +63,8 @@ class CreationProfile(BaseModel):
     """最初の選択とサンプルデータの読み取り結果。元ファイルは保存しない。"""
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     app_pattern: Literal["local_file_visualization", "data_management", "file_import"]
+    file_source: Literal["manual", "google_drive", "smb"] | None = Field(
+        default=None, exclude_if=lambda value: value is None)
     # prompt: 帳票やサンプルを選ばず、利用者の依頼文だけを仕様にして作る。
     # 従来の手順で作った仕様のJSONを変えないよう、guidedは出力しない。
     mode: Literal["guided", "prompt"] = Field(default="guided", exclude_if=lambda value: value == "guided")
@@ -90,6 +92,8 @@ class CreationProfile(BaseModel):
                 "visualization": "local_file_visualization",
                 "both": "file_import",
             }.get(result.get("app_type"), "data_management")
+        if result["app_pattern"] == "data_management":
+            result.pop("file_source", None)
         result["app_type"] = {
             "local_file_visualization": "visualization",
             "data_management": "records",
@@ -258,6 +262,8 @@ def specification(project) -> dict:
     if not app_pattern:
         app_pattern = {"visualization": "local_file_visualization",
                        "both": "file_import"}.get(app_type, "data_management")
+    source = profile.get("file_source") if isinstance(profile, dict) else getattr(profile, "file_source", None)
+    remote_view = app_pattern == "local_file_visualization" and source in ("google_drive", "smb")
     screens = (["データ取込・列の確認", "ダッシュボード・グラフ"]
                if app_type == "visualization" else
                ["一覧・検索", "登録・編集", "データ取込・ダッシュボード"]
@@ -275,13 +281,17 @@ def specification(project) -> dict:
             "Koyorinaでログイン済みの利用者情報を、プロジェクト固有の署名付き"
             "X-Forge-*ヘッダーで受け取る。生成アプリ内にログイン画面を作らない"
         ),
-        "stack": ("Vue 3 + Vuetify。FastAPIは生成済みファイルを配信するWebサーバーとしてのみ使用し、"
+        "stack": ("Vue 3 + Vuetify。FastAPIは画面配信・認証・ファイルの読み取り中継に使用"
+                  if remote_view else
+                  "Vue 3 + Vuetify。FastAPIは生成済みファイルを配信するWebサーバーとしてのみ使用し、"
                   "業務API・SQLAlchemy・データベースは使用しない"
                   if app_pattern == "local_file_visualization" else
                   "Vue 3 + Vuetify + FastAPI + SQLAlchemy"),
         "preview": "認証付きの確認環境へ自動反映",
         "production": "確認後に所有者が承認して反映",
-        "storage": ("利用者が選んだファイルをブラウザ内だけで処理し、サーバーへ送信・保存しない"
+        "storage": ("ファイルは読み取り専用で取得し、ブラウザで集計。サーバーには保存しない"
+                    if remote_view else
+                    "利用者が選んだファイルをブラウザ内だけで処理し、サーバーへ送信・保存しない"
                     if app_pattern == "local_file_visualization" else
                     "ローカルはSQLite（設定不要）／公開環境はPostgreSQL（永続ディスク・外部バックアップ）"),
     }

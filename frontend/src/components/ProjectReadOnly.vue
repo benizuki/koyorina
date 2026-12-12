@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { dayHoursLabel, periodLabels } from '@/profileLabels'
+import { dayHoursLabel, periodLabels, fileSourceLabels } from '@/profileLabels'
 import { onMounted, ref } from 'vue'
 import { api } from '@/composables/useApi'
 import SpecMarkdown from './SpecMarkdown.vue'
@@ -12,9 +12,9 @@ const props = defineProps<{ project: Project }>()
 const categoryLabels: Record<string, string> = { manufacturing: '製造の仕事', indirect: '間接・事務の仕事', other: 'その他' }
 const appTypeLabels: Record<string, string> = { records: '入力・管理', visualization: '可視化・分析', both: '入力と可視化の両方' }
 const appPatternLabels: Record<string, string> = {
-  local_file_visualization: '手元のCSV・Excelを読み込んで可視化',
+  local_file_visualization: 'CSV・Excelを可視化',
   data_management: 'データを入力して管理・共有',
-  file_import: '手元のデータを処理',
+  file_import: 'ファイルを取り込んで処理',
 }
 const goalLabels: Record<string, string> = {
   production_progress: '累計生産数の進捗', yield: '歩留の推移', production_by_time: '時間帯別の生産性', production_performance: '実績推移',
@@ -53,6 +53,7 @@ onMounted(() => { refresh(); preview.refresh() })
     <template v-if="project.creation_profile">
       <h3 class="mt-4 mb-2">作るもの</h3>
       <p>{{ appPatternLabels[project.creation_profile.app_pattern] || appTypeLabels[project.creation_profile.app_type] }}／{{ categoryLabels[project.creation_profile.work_category] }}</p>
+      <p v-if="project.creation_profile.file_source">ファイル取得：{{ fileSourceLabels[project.creation_profile.file_source] }}</p>
       <p v-if="project.creation_profile.mode === 'prompt'">依頼文で指定</p>
       <p v-else>{{ project.creation_profile.goals.map(goal => goalLabels[goal] || goal).join('、') }}</p>
       <p v-if="project.creation_profile.production_day_start">1日の始まり：{{ project.creation_profile.production_day_start }}</p>

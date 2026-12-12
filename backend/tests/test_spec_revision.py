@@ -26,3 +26,20 @@ def test_draft_edits_and_interview_share_the_first_edition(context, monkeypatch)
         assert edited["spec_revision"] == 2
         revision = edited["revision"]
     assert client.post(path + "/approve", json={"revision": revision}).json()["spec_revision"] == 2
+
+
+def test_interview_cannot_switch_or_drop_selected_file_source(context, monkeypatch):
+    client, _, _ = context
+    login(client, "owner@example.com")
+    profile = {"app_pattern": "local_file_visualization", "file_source": "smb"}
+    project = client.post("/api/projects", json=INPUT | {"creation_profile": profile}).json()
+    path = "/api/projects/" + project["id"]
+
+    async def completed(*args, **kwargs):
+        return {"status": "completed", "result": INPUT | {"creation_profile": answer}}
+
+    monkeypatch.setattr("backend.api.projects.controller", completed)
+    for answer in (None, profile | {"file_source": "google_drive"}):
+        project = client.post(path + "/interview/apply", json={"revision": project["revision"]}).json()
+        assert project["creation_profile"]["file_source"] == "smb"
+        assert "SMB" in project["generation_prompt"]

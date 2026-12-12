@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { dayHoursLabel, periodLabels } from '@/profileLabels'
+import { dayHoursLabel, periodLabels, fileSourceLabels } from '@/profileLabels'
 import { computed, onMounted, ref, watch } from 'vue'
 import SpecDocuments from './SpecDocuments.vue'
 import ChatPanel from './ChatPanel.vue'
@@ -98,9 +98,9 @@ const kinds: Record<string, string> = { text: '短い文字', longtext: '長い�
   date: '日付', bool: 'はい／いいえ' }
 const appTypeLabels: Record<string, string> = { records: '入力・管理', visualization: '可視化・分析', both: '入力と可視化の両方' }
 const appPatternLabels: Record<string, string> = {
-  local_file_visualization: '手元のCSV・Excelを読み込んで可視化',
+  local_file_visualization: 'CSV・Excelを可視化',
   data_management: 'データを入力して管理・共有',
-  file_import: '手元のデータを処理',
+  file_import: 'ファイルを取り込んで処理',
 }
 const goalLabels: Record<string, string> = {
   production_progress: '累計生産数の進捗', yield: '歩留の推移', production_by_time: '時間帯別の生産性', production_performance: '実績推移',
@@ -254,6 +254,10 @@ onMounted(async () => { await Promise.all([refresh(), refreshAccount(), beat()])
                   <span>作り方</span>
                   <strong>{{ appPatternLabels[project.creation_profile.app_pattern]
                     || appTypeLabels[project.creation_profile.app_type] }}</strong>
+                </div>
+                <div v-if="project.creation_profile.file_source" class="profile-summary__item">
+                  <span>ファイル取得</span>
+                  <strong>{{ fileSourceLabels[project.creation_profile.file_source] }}</strong>
                 </div>
                 <div class="profile-summary__item">
                   <span>作るもの</span>
