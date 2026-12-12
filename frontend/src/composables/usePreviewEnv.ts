@@ -1,4 +1,4 @@
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import { api } from './useApi'
 
 /** プレビューへ渡す環境変数。
@@ -18,17 +18,28 @@ export function usePreviewEnv(projectId: string) {
   const error = ref(''), saved = ref(false)
   const path = `/api/projects/${projectId}/preview/env`
 
+  const stored = ref<EnvEntry[]>([])
+  const ready = ref(false)
+  const effective = computed(() => {
+    const values = new Map<string, EnvEntry>()
+    for (const entry of stored.value.filter(e => e.inherited)) values.set(entry.name, entry)
+    for (const entry of stored.value.filter(e => !e.inherited)) {
+      values.set(entry.name, { ...entry, secret: entry.secret || !!values.get(entry.name)?.secret })
+    }
+    return [...values.values()]
+  })
+
   async function refresh() {
-    loading.value = true; error.value = ''
-    try { split((await api<{ entries: EnvEntry[] }>(path)).entries) }
+    loading.value = true; ready.value = false; error.value = ''
+    try { stored.value = (await api<{ entries: EnvEntry[] }>(path)).entries; ready.value = true }
     catch (e) { error.value = e instanceof Error ? e.message : '環境変数を取得できません。' }
     finally { loading.value = false }
   }
 
-  /** 受け継いだ項目は見せるだけにして、このアプリの項目とは別に持つ。 */
-  function split(all: EnvEntry[]) {
-    inherited.value = all.filter(entry => entry.inherited)
-    entries.value = all.filter(entry => !entry.inherited)
+  function beginEdit() {
+    error.value = ''; saved.value = false
+    inherited.value = stored.value.filter(entry => entry.inherited)
+    entries.value = stored.value.filter(entry => !entry.inherited).map(entry => ({ ...entry }))
   }
 
   function add() {
@@ -37,23 +48,29 @@ export function usePreviewEnv(projectId: string) {
   function remove(index: number) {
     entries.value = entries.value.filter((_, i) => i !== index)
   }
-  /** 秘密に切り替えたら、画面に残っている値は入力し直してもらう。 */
+  const needsPublicValue = computed(() => entries.value.some(entry =>
+    !entry.secret && !entry.value && stored.value.some(old =>
+      !old.inherited && old.name === entry.name && old.secret && old.configured)))
   function setSecret(index: number, secret: boolean) {
-    const next = [...entries.value]
-    next[index] = { ...next[index], secret, value: '', configured: secret ? next[index].configured : true }
-    entries.value = next
+    const entry = entries.value[index]
+    entry.secret = secret
+    // A redacted value must be re-entered before saving it as public.
+    if (entry.value === null) entry.value = ''
+    entry.configured = secret && stored.value.some(old =>
+      !old.inherited && old.name === entry.name && old.secret && old.configured)
   }
 
   async function save() {
     saving.value = true; error.value = ''; saved.value = false
+    const secretDefaults = new Set(inherited.value.filter(entry => entry.secret).map(entry => entry.name))
     const payload = entries.value.map(entry => (
       // 設定済みの秘密を空のまま送ると「消す」意味になってしまう。値を省いて前の値を残す。
       entry.secret && entry.configured && !entry.value
         ? { name: entry.name, secret: true }
-        : { name: entry.name, value: entry.value ?? '', secret: entry.secret }))
+        : { name: entry.name, value: entry.value ?? '', secret: entry.secret || secretDefaults.has(entry.name) }))
     try {
       const body = await api<{ entries: EnvEntry[] }>(path, 'PUT', { entries: payload })
-      split(body.entries)
+      stored.value = body.entries
       saved.value = true
       return true
     } catch (e) {
@@ -62,5 +79,5 @@ export function usePreviewEnv(projectId: string) {
     } finally { saving.value = false }
   }
 
-  return { entries, inherited, loading, saving, error, saved, refresh, add, remove, setSecret, save }
+  return { entries, inherited, effective, ready, needsPublicValue, beginEdit, loading, saving, error, saved, refresh, add, remove, setSecret, save }
 }

@@ -1,11 +1,11 @@
 import { computed, ref, type Ref } from 'vue'
 import { api } from './useApi'
-import type { GeminiModelCandidate, SystemGemini, SystemLlm, SystemWorkloadIdentity, TenantLlmMode, TenantLlmSettings,
+import type { AIProvider, GeminiModelCandidate, SystemGemini, SystemLlm, SystemWorkloadIdentity, TenantLlmMode, TenantLlmSettings,
   TenantLlmState } from '@/types'
 import type { SystemGeminiForm } from './useSystemSettings'
 import type { SystemLlmForm, SystemLlmKind } from './useSystemLlm'
 
-type Kind = keyof TenantLlmSettings
+type Kind = Exclude<keyof TenantLlmSettings, 'default_provider'>
 
 /** テナントの生成AI。システム管理者と、そのテナントのテナント管理者だけ。
  *  APIキーはサーバーから返らない。入れ替えるときだけ api_key を送る。
@@ -35,6 +35,15 @@ export function useTenantLlm(tenantId: string) {
     } finally { saving.value = false }
   }
 
+  async function saveDefault(provider: AIProvider | null) {
+    saving.value = true; error.value = ''
+    try {
+      await api(path + '/default', 'PUT', { provider })
+      if (state.value) state.value.default_provider = provider
+    } catch (e) { error.value = e instanceof Error ? e.message : '既定AIを保存できません。' }
+    finally { saving.value = false }
+  }
+
   async function loadIdentity() {
     identityError.value = ''
     try {
@@ -49,7 +58,7 @@ export function useTenantLlm(tenantId: string) {
     return (await api<{ models: GeminiModelCandidate[] }>(`${path}/gemini/models`, 'POST')).models
   }
 
-  return { state, identity, loading, saving, error, identityError, refresh, save, loadIdentity, listModels }
+  return { state, identity, loading, saving, error, identityError, refresh, save, saveDefault, loadIdentity, listModels }
 }
 
 export type TenantLlm = ReturnType<typeof useTenantLlm>
@@ -72,7 +81,7 @@ export function tenantGemini(tenant: TenantLlm) {
 }
 
 /** Antigravity／OpenAI互換の部品（SystemLlmProvider.vue）から使えるようにする。 */
-export function tenantProvider(tenant: TenantLlm, kind: SystemLlmKind) {
+export function tenantProvider(tenant: TenantLlm, kind: SystemLlmKind | 'codex') {
   const key: Kind = kind === 'openai-compatible' ? 'openai_compatible' : kind
   return {
     current: computed(() => shown(tenant.state.value?.[key])) as Ref<SystemLlm | undefined>,

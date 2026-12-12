@@ -14,7 +14,9 @@ import sys
 ARCHITECTURES = {"amd64": "SCMP_ARCH_X86_64", "arm64": "SCMP_ARCH_AARCH64"}
 
 
-def build_profile(arch="amd64"):
+def build_profile(arch="amd64", version=1):
+    if version != 1 and (arch != "amd64" or version != 2):
+        raise ValueError("Unsupported profile version")
     arches = ("amd64", "arm64") if arch == "compose" else (arch,)
     source = json.loads(Path(__file__).with_name("moby-default.json").read_text())
     rules = []
@@ -38,9 +40,13 @@ def build_profile(arch="amd64"):
     # capability, host mount, host PID/network namespace, or SA token is granted.
     rules.append({"names": ["clone", "unshare", "setns", "mount", "umount2", "pivot_root", "chroot"],
                   "action": "SCMP_ACT_ALLOW"})
+    # Keep the original k3s amd64 v1 reproducible. Compose/arm64 already include this call.
+    if arch != "amd64" or version == 2:
+        rules[-1]["names"].append("mount_setattr")
     return {"defaultAction": "SCMP_ACT_ERRNO", "defaultErrnoRet": 1,
             "architectures": [ARCHITECTURES[name] for name in arches], "syscalls": rules}
 
 
 if __name__ == "__main__":
-    print(json.dumps(build_profile(sys.argv[1] if len(sys.argv) > 1 else "amd64"), indent=2))
+    print(json.dumps(build_profile(sys.argv[1] if len(sys.argv) > 1 else "amd64",
+                                   int(sys.argv[2]) if len(sys.argv) > 2 else 1), indent=2))

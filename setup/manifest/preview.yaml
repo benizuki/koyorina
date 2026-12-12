@@ -14,11 +14,29 @@ metadata:
 automountServiceAccountToken: false
 ---
 apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata: {name: "${APP_NAME}-preview-db-service-reader"}
+rules:
+  - apiGroups: [""]
+    resources: [services]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata: {name: "${APP_NAME}-preview-db-service-reader"}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: "${APP_NAME}-preview-db-service-reader"}
+subjects:
+  - {kind: ServiceAccount, name: "${APP_NAME}-preview-controller", namespace: "${APP_NAME}-preview"}
+---
+apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
   name: "${APP_NAME}-preview-controller"
   namespace: "${APP_NAME}-preview"
 rules:
+  - apiGroups: ["networking.k8s.io"]
+    resources: [networkpolicies]
+    verbs: [get, create, patch, delete]
   # テナントごとの固定名PVCと、一時的な書き込みPodだけを扱う。
   - apiGroups: [""]
     resources: [services]
@@ -89,7 +107,7 @@ spec:
         seccompProfile: {type: RuntimeDefault}
       containers:
         - name: controller
-          image: "${REGISTRY}/${APP_NAME}@sha256:f7c4b23c69c706e2b77cdbbd6ad2bb9205a3ea70bd1dd8ea4edb9d0a6206bee1"
+          image: "${REGISTRY}/${APP_NAME}@sha256:7b0bdefb40bee16011607de8d8c43147d0ca5bb41e3cc9bc365ea0a730da152d"
           command: [python, -m, uvicorn, backend.worker.preview_controller:create_controller, --factory,
                     --host, 0.0.0.0, --port, "8080", --no-access-log, --no-proxy-headers]
           securityContext:
@@ -106,7 +124,7 @@ spec:
             # そのため make pin の対象外で、押し込んでも古いまま動き続けていた。
             # ここに置けば pin が差し替え、git diff に出て、apply.sh が当てる。
             - {name: PREVIEW_CONTROLLER_RUNTIME_IMAGE,
-               value: "${REGISTRY}/${APP_NAME}-preview-runtime@sha256:4f5dc6f0b5216c7e79b12c1ebd0e084b7ca2440a292a1a58cece8bcd0015484f"}
+               value: "${REGISTRY}/${APP_NAME}-preview-runtime@sha256:1b1aeaa01b0149dbfa7a187c02a54860ec0c58b98fa075cc099d7c00566768d4"}
             # 環境ごとに変える値。別のクラスタ・ドメインではここを直す。
             # Python側は既定値だけを持つので、コードの変更は要らない。
             - {name: PREVIEW_CONTROLLER_IMAGE_REGISTRY, value: "${REGISTRY}"}

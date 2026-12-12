@@ -11,7 +11,12 @@ import os
 from pathlib import Path
 from backend.domain.interview import (GeminiInterviewDecision, gemini_response_schema,
                                       normalize_decision, validation_problems)
+from backend.domain.generation import GEMINI_THINKING_LEVELS
 from backend.domain.projects import ProjectInput
+from backend.domain.source_specification import (SOURCE_ANALYSIS_TIMEOUT, SOURCE_SPECIFICATION_INSTRUCTION,
+                                                  SourceAnalysisFormatError, SourceAnalysisInput, SourceSpecification,
+                                                  merge_source_specifications, parse_source_specification,
+                                                  source_analysis_batches)
 from pydantic import ValidationError
 from backend.domain.workspace_tools import check_sources, list_sources, read_source, write_source
 
@@ -21,6 +26,8 @@ RETRY_DELAYS = (20, 45, 90, 180)
 # Developer APIは混雑時503を返すことがある。
 # 通信断とは分け、長時間待たせない範囲で待ち直す。
 SERVER_RETRY_DELAYS = (5, 15, 30)
+SOURCE_ANALYSIS_BLOCKED = {"SAFETY", "BLOCKLIST", "PROHIBITED_CONTENT", "RECITATION", "SPII",
+                           "IMAGE_SAFETY", "MODEL_ARMOR", "JAILBREAK"}
 
 INTERVIEW_INSTRUCTION = """あなたは社内業務アプリの要件ヒアリング担当です。
 AIを使ったアプリ開発を学ぶ人が、早く最初のアプリを作って試せるようにするのが役目です。
@@ -125,6 +132,85 @@ def configured_client():
 
 def interview_client():
     return configured_client()
+
+
+async def source_specification(model: str, payload: SourceAnalysisInput) -> SourceSpecification:
+    from google.genai import types
+
+    supported = GEMINI_THINKING_LEVELS.get(model.rsplit("/", 1)[-1], ())
+    config = types.GenerateContentConfig(
+        system_instruction=SOURCE_SPECIFICATION_INSTRUCTION,
+        response_schema=gemini_response_schema(SourceSpecification),
+        response_mime_type="application/json",
+        automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
+        temperature=0.1,
+        max_output_tokens=6144,
+        thinking_config=types.ThinkingConfig(thinking_level=supported[0].upper()) if supported else None,
+    )
+    retry_config = config.model_copy(update={
+        "max_output_tokens": 8192,
+        "system_instruction": SOURCE_SPECIFICATION_INSTRUCTION + (
+            "\n必ず requirements と review_notes を含むJSONオブジェクトを返してください。"
+            "要件は最大6件、各120文字以内で、根拠ファイルは sources 配列に1件だけ入れてください。"
+            "要件や要確認事項が無い場合は空配列を返してください。"
+        ),
+    })
+    batches = source_analysis_batches(payload)
+    limit = asyncio.Semaphore(3)
+    logger.info("source_analysis_gemini_started model=%s batches=%d context_chars=%d",
+                model, len(batches), len(payload.context))
+
+    async with asyncio.timeout(SOURCE_ANALYSIS_TIMEOUT), configured_client().aio as api:
+        async def generate(context, options):
+            try:
+                return await api.models.generate_content(model=model, contents=context, config=options)
+            except Exception as exc:
+                if not server_error(exc):
+                    raise
+                await asyncio.sleep(SERVER_RETRY_DELAYS[0])
+                return await api.models.generate_content(model=model, contents=context, config=options)
+
+        async def analyze(index, context):
+            paths = {item["path"] for item in json.loads(context)["sources"]}
+            async with limit:
+                for attempt, options in enumerate((config, retry_config), start=1):
+                    finish = "unknown"
+                    try:
+                        response = await generate(context, options)
+                        finish = source_analysis_finish_reason(response)
+                        if finish in SOURCE_ANALYSIS_BLOCKED:
+                            raise SourceAnalysisFormatError("blocked_response")
+                        parsed = getattr(response, "parsed", None)
+                        result = parse_source_specification(parsed, response.text if parsed is None else "", paths)
+                    except (SourceAnalysisFormatError, ValidationError) as exc:
+                        issue = str(exc) if isinstance(exc, SourceAnalysisFormatError) else "sdk_validation"
+                        logger.warning("source_analysis_gemini_response_invalid batch=%d/%d attempt=%d issue=%s finish=%s",
+                                       index, len(batches), attempt, issue, finish)
+                        if attempt == 2 or issue == "blocked_response":
+                            raise
+                    else:
+                        logger.info("source_analysis_gemini_batch_completed batch=%d/%d requirements=%d",
+                                    index, len(batches), len(result.requirements))
+                        return result
+
+        tasks = [asyncio.create_task(analyze(index, batch)) for index, batch in enumerate(batches, start=1)]
+        try:
+            results = await asyncio.gather(*tasks)
+        finally:
+            for task in tasks:
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+    return merge_source_specifications(results)
+
+
+def source_analysis_finish_reason(response) -> str:
+    candidates = getattr(response, "candidates", None) or []
+    reason = (getattr(candidates[0], "finish_reason", None) if candidates
+              else getattr(getattr(response, "prompt_feedback", None), "block_reason", None))
+    reason = getattr(reason, "value", reason)
+    known = SOURCE_ANALYSIS_BLOCKED | {"STOP", "MAX_TOKENS", "CONTINUATION", "OTHER", "MALFORMED_FUNCTION_CALL"}
+    return reason if isinstance(reason, str) and reason in known else "unknown"
 
 
 async def structured_interview(model: str, specification: ProjectInput, answers=None,

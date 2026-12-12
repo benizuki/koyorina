@@ -112,7 +112,7 @@ class ClaudeInput(BaseModel):
 
 
 class CodexInput(BaseModel):
-    """Codexの共通APIキー（OpenAI）。システム全体で1つ。テナントごとには変えない。"""
+    """Codexの共通APIキー（OpenAI）。システムまたはテナントの共通キー。"""
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     enabled: bool
     api_key: str | None = Field(default=None, max_length=600)

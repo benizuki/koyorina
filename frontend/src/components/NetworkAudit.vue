@@ -102,7 +102,7 @@ onMounted(update)
 .audit-table :deep(th), .audit-table :deep(td) { font-size: var(--fs-xs); }
 .audit-table :deep(th) { white-space: nowrap; }
 .endpoint { min-width: 220px; overflow-wrap: anywhere; }
-.ip { display: block; margin-top: 2px; color: var(--ink-4); font-family: var(--font-mono); font-size: var(--fs-2xs); }
+.ip { display: block; margin-top: 2px; color: var(--ink-4); font-family: var(--font-mono); font-size: var(--fs-xs); }
 .port { color: var(--ink-4); font-family: var(--font-mono); }
 .nowrap { white-space: nowrap; }
 .numeric { text-align: right; }

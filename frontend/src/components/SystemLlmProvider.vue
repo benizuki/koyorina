@@ -155,9 +155,9 @@ async function save() {
 
 <style scoped>
 .lead { color: var(--ink-3); }
-.form { display: grid; grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr)); gap: var(--sp-3);
-  margin-top: var(--sp-3); align-items: start; }
+.form { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr));
+  gap: var(--form-row-gap) var(--form-column-gap); margin-top: var(--sp-6); align-items: start; }
 .form .wide { grid-column: 1 / -1; }
 .meta { color: var(--ink-4); font-size: var(--fs-xs); }
-.actions { display: flex; justify-content: flex-end; gap: var(--sp-2); margin-top: var(--sp-4); }
+.actions { flex-wrap: wrap; display: flex; justify-content: flex-end; gap: var(--sp-2); margin-top: var(--sp-4); }
 </style>

@@ -26,34 +26,31 @@ async function copy(text: string) { await navigator.clipboard?.writeText(text) }
 </script>
 
 <template>
-  <div>
-    <p class="lead">利用者の指定したGoogleドライブのファイル・フォルダを、生成アプリが読み取れるようにします（読み取り専用）。
-      ここで設定するのは、テナントが専用のクライアントを持たないときに使う、共通のクライアントです。
-      使えるのは、テナントの管理者が有効にしたテナントのアプリだけです。</p>
-    <p class="tip tip--warn my-3">
-      <v-icon icon="mdi-alert-outline" />
-      <span>スコープの <code>drive.readonly</code> は Google の「制限付き」です。<strong>共通の外部クライアントを複数の組織で
-        本番公開するには、Google の審査とセキュリティ評価が要ります。</strong>審査なしで使うには、各組織が自分のGCPプロジェクトの
-        「内部」の同意画面のクライアントを作り、テナントの設定に登録してください。</span></p>
-    <v-alert v-if="drive.error.value" type="error" density="compact" class="my-3">{{ drive.error.value }}</v-alert>
-    <v-progress-linear v-if="drive.loading.value" indeterminate color="primary" class="my-3" />
+  <div class="drive-settings">
+    <p class="lead">テナント専用のクライアントがない場合に使う、共通の接続設定です。</p>
+    <v-alert v-if="drive.error.value" type="error" density="compact">{{ drive.error.value }}</v-alert>
+    <v-progress-linear v-if="drive.loading.value" indeterminate color="primary" />
     <template v-else-if="drive.current.value">
-      <p v-if="blocked" class="tip tip--warn my-3">
+      <p v-if="blocked" class="tip tip--warn">
         <v-icon icon="mdi-alert-outline" />
         <span>シークレットを暗号化する鍵（TENANT_SECRET_KEY）が設定されていないため、保存できません。
           運用担当者に設定を依頼してください。</span></p>
 
-      <h3 class="mt-4">Google側の準備</h3>
-      <ol class="steps">
-        <li>GCPプロジェクトで Google Drive API と Google Picker API を有効にする。</li>
-        <li>OAuth 同意画面を作り、スコープに <code>drive.readonly</code> を追加する。組織内だけで使うなら「内部」。
-          外部の利用者がいるなら「外部」で、公開ステータスを「本番」にして審査を受ける
-          （「テスト中」のままだと、利用者が100人までで、同意が7日で切れる）。</li>
-        <li>OAuth クライアント（ウェブアプリケーション）を作り、承認済みのリダイレクトURIに下の値を登録する。</li>
-        <li>ファイル選択ダイアログ用に Google Picker API を有効にし、APIキーを作る。キーは Google Picker API だけに制限する。
-          ウェブサイトで制限するときは、この{{ APP_NAME }}のオリジンに加えて <code>https://docs.google.com/*</code> も許可する
-          （許可しないとダイアログが「API developer key is invalid」で開かない）。</li>
-      </ol>
+      <details class="guide">
+        <summary>Google 側の準備とアクセス範囲</summary>
+        <div class="guide-body">
+          <ol class="steps">
+            <li>Google Cloud プロジェクトで Google Drive API と Google Picker API を有効にします。</li>
+            <li>OAuth 同意画面の対象を「内部」に設定し、スコープに <code>drive.readonly</code> を追加します。</li>
+            <li>OAuth クライアントの種類に「ウェブ アプリケーション」を選び、下のリダイレクト URI を登録します。</li>
+            <li>ファイル選択用の API キーを作成し、使用できる API を Google Picker API に制限します。
+              ウェブサイトの制限には、この{{ APP_NAME }}のオリジンと <code>https://docs.google.com/*</code> を登録します。</li>
+          </ol>
+          <p>要求するスコープは <code>{{ drive.current.value.scope }}</code>（読み取り専用）です。
+            テナント管理者が連携を有効にすると、生成アプリは利用者が確認画面で許可したファイル・フォルダとその配下を読み取れます。</p>
+          <p>組織でサードパーティアプリを制限している場合は、Google 管理コンソールでこのクライアント ID を許可してください。</p>
+        </div>
+      </details>
       <div class="redirect">
         <span class="label">リダイレクトURI</span>
         <code>{{ drive.current.value.redirect_uri }}</code>
@@ -63,20 +60,16 @@ async function copy(text: string) { await navigator.clipboard?.writeText(text) }
 
       <div class="form">
         <v-text-field v-model="form.client_id" label="OAuth クライアントID"
-          placeholder="123456789012-xxxx.apps.googleusercontent.com" persistent-placeholder class="wide" />
+          placeholder="123456789012-xxxx.apps.googleusercontent.com" persistent-placeholder />
         <v-text-field v-model="secret" type="password" autocomplete="off" label="クライアントシークレット"
           :placeholder="drive.current.value.client_secret_configured ? '設定済み（入れ替えるときだけ入力）' : ''"
-          :disabled="blocked" persistent-placeholder class="wide" />
-        <v-text-field v-model="form.picker_api_key" label="ファイル選択ダイアログ用のAPIキー（Google Picker）"
-          hint="入れる場合は、画面に渡る値です。Googleのコンソールで、APIとリファラを制限してください" persistent-hint />
+          :disabled="blocked" persistent-placeholder />
+        <v-text-field v-model="form.picker_api_key" label="Google Picker API キー"
+          hint="ブラウザーで使うキーです。API とリファラを制限してください。" persistent-hint />
         <v-text-field v-model="form.project_number" label="プロジェクト番号" hint="ファイル選択ダイアログに使います" persistent-hint />
       </div>
-      <v-switch v-model="form.enabled" color="primary" hide-details class="mt-3"
+      <v-switch v-model="form.enabled" color="primary" hide-details
         label="Googleドライブ連携を使えるようにする" />
-      <p class="meta mt-2">求めるスコープは <code>{{ drive.current.value.scope }}</code>（読み取りだけ）です。
-        アプリが読めるのは、利用者が{{ APP_NAME }}の確認画面で許可したファイル・フォルダ（と配下）だけです。</p>
-      <p class="meta">組織がサードパーティアプリを制限している場合、その組織の管理者が、
-        Google管理コンソールでこのクライアントIDを許可する必要があります。</p>
       <div class="actions">
         <v-btn color="primary" :loading="drive.saving.value" :disabled="blocked || secretMissing"
           @click="save">保存する</v-btn>
@@ -86,15 +79,26 @@ async function copy(text: string) { await navigator.clipboard?.writeText(text) }
 </template>
 
 <style scoped>
-.lead { color: var(--ink-3); }
-.steps { color: var(--ink-3); font-size: var(--fs-sm); padding-left: var(--sp-5); margin: var(--sp-2) 0; }
-.redirect { display: flex; align-items: center; gap: var(--sp-2); margin: var(--sp-3) 0; padding: var(--sp-2) var(--sp-3);
-  background: var(--surface-subtle); border: 1px solid var(--border-default); border-radius: var(--radius-md); }
+.drive-settings { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--sp-6);
+  max-width: 64rem; margin-top: var(--sp-3); }
+.lead, .guide-body { color: var(--ink-3); }
+.guide { border: 1px solid var(--border-default); border-radius: var(--radius-md); }
+.guide summary { cursor: pointer; padding: var(--sp-3) var(--sp-4); font-weight: var(--fw-medium); }
+.guide-body { display: grid; gap: var(--sp-3); padding: 0 var(--sp-4) var(--sp-4);
+  font-size: var(--fs-sm); overflow-wrap: anywhere; }
+.steps { display: grid; gap: var(--sp-2); padding-left: var(--sp-5); }
+.redirect { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center;
+  gap: var(--sp-3); padding: var(--sp-3) var(--sp-4); background: var(--surface-subtle);
+  border: 1px solid var(--border-default); border-radius: var(--radius-md); }
 .redirect .label { color: var(--ink-3); font-size: var(--fs-xs); }
-.redirect code { overflow-wrap: anywhere; flex: 1; }
-.form { display: grid; grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr)); gap: var(--sp-3);
-  margin-top: var(--sp-3); align-items: start; }
-.form .wide { grid-column: 1 / -1; }
-.meta { color: var(--ink-4); font-size: var(--fs-xs); }
-.actions { display: flex; justify-content: flex-end; gap: var(--sp-2); margin-top: var(--sp-4); }
+.redirect code { overflow-wrap: anywhere; }
+.form { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr));
+  gap: var(--sp-6); align-items: start; }
+.actions { display: flex; justify-content: flex-end; }
+@media (max-width: 600px) {
+  .redirect { grid-template-columns: minmax(0, 1fr) auto; row-gap: var(--sp-1); }
+  .redirect .label { grid-column: 1; }
+  .redirect code { grid-column: 1; }
+  .redirect .v-btn { grid-column: 2; grid-row: 1 / 3; }
+}
 </style>

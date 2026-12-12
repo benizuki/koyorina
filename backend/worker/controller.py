@@ -23,8 +23,13 @@ from backend.domain.app_images import matches_repository, pull_policy
 from backend.config.settings import SECRETS_DIR
 from backend.core.request_log import RequestLogMiddleware, configure_logging
 from backend.domain.generation import model_settings
+from backend.domain import attachments
 from backend.domain.project_archive import WorkspaceSources
 from backend.domain.projects import ProjectInput
+from backend.domain.pdf_fields import GeminiMediaInput
+from backend.domain.purpose_draft import PurposeDraftInput
+from backend.domain.generation import Provider
+from backend.domain.source_specification import SOURCE_ANALYSIS_ERRORS, SOURCE_ANALYSIS_TIMEOUT, SourceAnalysisInput
 from backend.domain.tenant_copy import copy_script
 from backend.domain.tenant_storage import (auth_worker, canonical_tenant_id,
                                            generation_claim, generation_worker,
@@ -32,7 +37,7 @@ from backend.domain.tenant_storage import (auth_worker, canonical_tenant_id,
                                            quantity_bytes, storage_measurement_pod,
                                            tenant_hash)
 from backend.core.codex_bridge import valid_api_key
-from backend.worker.agent import GenerationInput
+from backend.worker.agent import GenerationFromSourceInput, GenerationInput
 from backend.domain.system_gemini import AGENT_CONFIG, AGENT_DIR, AGENT_TOKEN
 
 ROUTES = ("codex", "gemini", "antigravity", "openai_compatible", "claude")
@@ -185,6 +190,8 @@ class ControllerSettings(BaseSettings):
     antigravity_api_key_secret: str = Field(default="", pattern=r"^[a-z0-9.-]*$", max_length=253)
     # 画面（システム設定）で入れたCodexの共通APIキーの置き場。空なら共通キーは使わない。
     # 本人がChatGPTで接続していない人は、このキーでCodexを使う。
+    codex_disabled: bool = False
+    codex_key_revision: str = ""
     codex_api_key_secret: str = Field(default="", pattern=r"^[a-z0-9.-]*$", max_length=253)
     image_pull_secret: str = Field(default="", pattern=r"^[a-z0-9.-]*$", max_length=253)
     agent_toleration: bool = False
@@ -330,13 +337,14 @@ def llm_fingerprint(settings: ControllerSettings, wif: dict | None = None) -> st
 
     秘密の値そのものは入らない（Secret の名前と参照だけ）。
     """
-    material = {"env": gemini_environment(settings, wif) + codex_environment(settings),
+    material = {"codex_revision": settings.codex_key_revision, "env": gemini_environment(settings, wif) + codex_environment(settings),
                 "generator": settings.generator,
                 "gemini_model": settings.gemini_model, "wif": (wif or {}).get("audience", "")}
     return hashlib.sha256(json.dumps(material, sort_keys=True).encode()).hexdigest()[:16]
 
 
 LLM_ANNOTATION = "koyorina/llm-settings"
+AGENT_SECCOMP_PROFILE = "koyorina/codex-bwrap-amd64-v2.json"
 
 
 def package_environment(settings: ControllerSettings):
@@ -357,6 +365,8 @@ def conventions_environment(settings: ControllerSettings):
 def worker_route(settings: ControllerSettings, requested=None):
     requested = requested or settings.generator
     if requested == "codex":
+        if settings.codex_disabled:
+            raise HTTPException(403, "このテナントではCodexを利用できません。")
         return "codex"
     if requested == "antigravity":
         if not antigravity_configured(settings):
@@ -372,7 +382,7 @@ def worker_route(settings: ControllerSettings, requested=None):
         return "openai_compatible"
     if not gemini_configured(settings):
         raise HTTPException(503, "Geminiの実行環境が未設定です。")
-    return settings.generator if settings.generator != "codex" else "gemini"
+    return "gemini"
 
 
 # resources() の鍵は、そのままKubernetesのリソース種別として使う。
@@ -504,7 +514,8 @@ class TenantLlmInput(BaseModel):
     antigravity: SystemAntigravityInput | None = None
     openai_compatible: SystemOpenAICompatibleInput | None = None
     claude: SystemClaudeInput | None = None
-    disabled: list[Literal["gemini", "antigravity", "openai_compatible", "claude"]] = Field(default_factory=list)
+    codex: SystemCodexInput | None = None
+    disabled: list[Literal["gemini", "antigravity", "openai_compatible", "claude", "codex"]] = Field(default_factory=list)
 
 
 # 画面で保存した生成AIの設定を置く ConfigMap／Secret の名前の後ろ半分と、Secret の鍵名。
@@ -514,8 +525,7 @@ SYSTEM_LLM = {"antigravity": ("system-antigravity", "GEMINI_API_KEY"),
               "codex": ("system-codex", "OPENAI_API_KEY")}
 
 
-# テナントごとに差し替えられる種類。Codexの共通APIキーはシステム全体で1つだけ。
-TENANT_LLM = ("antigravity", "openai-compatible", "claude")
+TENANT_LLM = tuple(SYSTEM_LLM)
 
 
 def system_llm_name(settings: ControllerSettings, kind: str) -> str:
@@ -583,6 +593,8 @@ def llm_overlay(values: dict, names: dict) -> tuple[dict, dict | None, bool]:
                           claude_location=claude.get("location") or "global",
                           claude_api_key_secret=names["claude"] if claude.get("has_key") == "true" else "")
     codex = values.get("codex") or {}
+    if codex:
+        update.update(codex_disabled=codex.get("disabled") == "true", codex_key_revision=codex.get("revision", ""))
     if codex.get("enabled") in {"true", "false"} and "codex" in names:
         update["codex_api_key_secret"] = (names["codex"] if codex["enabled"] == "true"
                                           and codex.get("has_key") == "true" else "")
@@ -662,7 +674,7 @@ def resources(user_id: UUID, settings: ControllerSettings, route=None,
                                 # RWXでは毎回の再帰chownを避ける（node_modules等で数分かかる）。
                                 "fsGroupChangePolicy": "OnRootMismatch",
                                 "seccompProfile": {"type": "Localhost",
-                                    "localhostProfile": "koyorina/codex-bwrap-amd64-v1.json"},
+                                    "localhostProfile": AGENT_SECCOMP_PROFILE},
                                 **({"appArmorProfile": {"type": "Localhost",
                                     "localhostProfile": settings.apparmor_profile}}
                                    if settings.apparmor_profile else {})},
@@ -695,6 +707,8 @@ def resources(user_id: UUID, settings: ControllerSettings, route=None,
                 # 履歴もアプリ単位。利用者のPVCや使い捨ての領域に置くと、担当が変わったり
                 # Podが入れ替わった時点で消える（実際、配備のたびに消えていた）。
                 "volumeMounts": [{"name": "data", "mountPath": "/data"}, {"name": "tmp", "mountPath": "/tmp"},
+                                 *([{"name": "codex-auth", "mountPath": "/run/codex-auth"}]
+                                   if settings.codex_api_key_secret else []),
                                  {"name": "workspaces", "mountPath": "/data/projects", "subPath": "projects"},
                                  {"name": "workspaces", "mountPath": "/data/jobs", "subPath": "jobs"},
                                  {"name": "workspaces", "mountPath": "/data/history", "subPath": "history"},
@@ -707,6 +721,7 @@ def resources(user_id: UUID, settings: ControllerSettings, route=None,
                 "livenessProbe": {"httpGet": {"path": "/healthz", "port": 8080}, "initialDelaySeconds": 20}}],
             "volumes": [{"name": "data", "persistentVolumeClaim": {"claimName": claim_name}},
                         {"name": "workspaces", "persistentVolumeClaim": {"claimName": workspaces}},
+                        *([{"name": "codex-auth", "emptyDir": {}}] if settings.codex_api_key_secret else []),
                         {"name": "tmp", "emptyDir": {"sizeLimit": "128Mi"}},
                         *([{"name": "vertex", "projected": {"defaultMode": 0o444, "sources": [
                               # audience をKoyorinaのWIFプロバイダーに限ったトークン。GCPのSTSでしか使えない。
@@ -1021,7 +1036,9 @@ class Provisioner:
                 config = await self.kube("GET", "configmaps", tenant_llm_name(self.settings, key))
                 data = (config or {}).get("data") or {}
             except (OSError, HTTPException):
-                data = cached[1] if cached else {}
+                if cached is None:
+                    raise HTTPException(503, "テナントのAI設定を取得できません。") from None
+                data = cached[1]
             cached = (now, data)
             cache[key] = cached
         data = cached[1]
@@ -1055,10 +1072,12 @@ class Provisioner:
             if gemini.backend == "developer":
                 keys["gemini"] = ("GEMINI_API_KEY", gemini.api_key.get_secret_value())
         for kind, field in (("antigravity", "antigravity"), ("openai-compatible", "openai_compatible"),
-                            ("claude", "claude")):
+                            ("claude", "claude"), ("codex", "codex")):
             part = getattr(payload, field)
             if field in payload.disabled:
                 data[f"{kind}.enabled"] = "false"
+                if field == "codex":
+                    data["codex.disabled"] = "true"
             elif part is not None and part.enabled is not None:
                 for name, value in part.model_dump(exclude={"api_key"}).items():
                     data[f"{kind}.{name}"] = str(value).lower() if isinstance(value, bool) else str(value)
@@ -1066,6 +1085,8 @@ class Provisioner:
                 data[f"{kind}.has_key"] = "true" if key else "false"
                 if key:
                     keys[kind] = (SYSTEM_LLM[kind][1], key)
+                    if kind == "codex":
+                        data["codex.revision"] = secrets.token_hex(8)
         if data:
             await self.kube("POST", "configmaps", body={
                 "apiVersion": "v1", "kind": "ConfigMap",
@@ -1240,15 +1261,16 @@ class Provisioner:
         """Podを用意し、Readyになってから依頼を一度だけ渡す。"""
         await self.prepare(user_id, route, tenant)
         name = worker_name(user_id, route, tenant)
+        path = "/jobs/from-source" if "source_bundle" in payload else "/jobs"
         for _ in range(90):
             pod = await self.kube("GET", "pods", name)
             if pod is not None and ready(pod):
-                return await self.relay(user_id, "POST", "/jobs", payload, route=route, tenant=tenant)
+                return await self.relay(user_id, "POST", path, payload, route=route, tenant=tenant)
             await asyncio.sleep(2)
         raise HTTPException(503, "専用の実行環境を準備できませんでした。しばらく待って再度お試しください。")
 
     async def wait_and_relay(self, user_id, tenant, method, path, body, route):
-        """Prepare an interview worker and keep the first click alive during its short startup."""
+        """Wait for a new worker to be ready before relaying the request."""
         await self.prepare(user_id, route, tenant)
         name = worker_name(user_id, route, tenant)
         for _ in range(25):
@@ -1317,7 +1339,12 @@ class Provisioner:
             if current is None and not tenant:
                 # 指紋を付ける前に作った認証用Pod。共通APIキーが無い状態として比べる。
                 current = codex_fingerprint(self.settings.model_copy(update={"codex_api_key_secret": ""}))
-            stale = current != fingerprints[tenant]
+            seccomp = pod.get("spec", {}).get("securityContext", {}).get("seccompProfile", {})
+            outdated_profile = bool(seccomp) and seccomp.get("localhostProfile") != AGENT_SECCOMP_PROFILE
+            containers = pod.get("spec", {}).get("containers", [])
+            outdated_image = any(container.get("name") == "agent" and
+                                 container.get("image") != self.settings.agent_image for container in containers)
+            stale = current != fingerprints[tenant] or outdated_profile or outdated_image
             if state.get("busy") or not (stale or (limit > 0 and state.get("idle_seconds", 0) >= limit)):
                 continue
             await self.remove_worker_endpoint(name)
@@ -1375,10 +1402,65 @@ class Provisioner:
             raise HTTPException(503, "専用の実行環境を準備しています。数十秒待って再度お試しください。")
         secret = await self.kube("GET", "secrets", name)
         token = base64.b64decode(secret["data"]["token"]).decode()
-        async with httpx.AsyncClient(timeout=40, trust_env=False) as client:
-            response = await client.request(method, f"http://{pod_ip}:8080{path}",
-                headers={"Authorization": "Bearer " + token}, json=body)
+        source_analysis = method == "POST" and re.fullmatch(r"/projects/[0-9a-f-]{36}/analyze-sources", path)
+        if source_analysis:
+            logger.info("source_analysis_relay_started pod=%s path=%s", name, path)
+        timeout = 40
+        if source_analysis:
+            timeout = SOURCE_ANALYSIS_TIMEOUT + 5
+        elif path.startswith(("/purpose-draft?", "/gemini-media/")):
+            timeout = 70
+        try:
+            async with httpx.AsyncClient(timeout=timeout, trust_env=False) as client:
+                response = await client.request(method, f"http://{pod_ip}:8080{path}",
+                    headers={"Authorization": "Bearer " + token}, json=body)
+        except httpx.TimeoutException as exc:
+            if source_analysis:
+                logger.warning("source_analysis_relay_timeout pod=%s path=%s exception=%s",
+                               name, path, type(exc).__name__)
+                raise HTTPException(503, SOURCE_ANALYSIS_ERRORS["relay_timeout"]) from None
+            raise
         if not response.is_success:
+            if source_analysis:
+                if response.status_code == 404:
+                    raise HTTPException(503, "AppGenエージェントがZIPのAI分析に対応していません。稼働中のエージェントの版を確認してください。")
+                try:
+                    detail = response.json().get("detail")
+                except (ValueError, AttributeError):
+                    detail = None
+                reason = detail.get("reason") if isinstance(detail, dict) else None
+                if not isinstance(reason, str) or reason not in SOURCE_ANALYSIS_ERRORS:
+                    reason = "failed"
+                logger.warning("source_analysis_relay_failed pod=%s reason=%s http_status=%d",
+                               name, reason, response.status_code)
+                message = SOURCE_ANALYSIS_ERRORS[reason]
+                if reason == "format" and (body or {}).get("review"):
+                    message = "AIの回答が仕様書の形式に合いませんでした。解析に使うAIを確認して、もう一度解析してください。"
+                if reason == "timeout":
+                    labels = {"codex": "Codex", "gemini": "Gemini", "claude": "Claude",
+                              "openai_compatible": "OpenAI互換API", "antigravity": "Antigravity"}
+                    provider = (body or {}).get("provider", "gemini")
+                    message = f"AppGenエージェントは{labels.get(provider, 'AI')}の分析結果を時間内に受け取れませんでした。"
+                raise HTTPException(503, message)
+            if method == "POST" and re.fullmatch(r"/projects/[0-9a-f-]{36}/attachments", path):
+                status = response.status_code
+                try:
+                    value = response.json()
+                    detail = value.get("detail")
+                except (ValueError, AttributeError):
+                    detail = None
+                if status == 409:
+                    recognized = (attachments.UPLOAD_BUSY, attachments.UPLOAD_LIMIT_REACHED,
+                                  attachments.UPLOAD_TOTAL_SIZE_EXCEEDED)
+                    raise HTTPException(409, detail if detail in recognized
+                                        else "生成状態と添付の件数・合計サイズを確認してください。")
+                if status == 422:
+                    raise HTTPException(422, attachments.UPLOAD_REJECTED)
+                logger.warning("attachment_agent_failed pod=%s status=%d", name, status)
+                message = (attachments.UPLOAD_STORAGE_UNAVAILABLE
+                           if status == 503 and detail == attachments.UPLOAD_STORAGE_UNAVAILABLE
+                           else attachments.UPLOAD_UNAVAILABLE)
+                raise HTTPException(503, message)
             if response.status_code == 409 and re.fullmatch(r"/jobs/[0-9a-f-]{36}/bundle", path):
                 try:
                     value = response.json()
@@ -1705,8 +1787,7 @@ def create_controller(settings=None):
             return await provisioner.relay(user_id, "POST", f"/{action}",
                                            prepare=action == "login", auth_only=True)
 
-    @app.post("/tenants/{tenant_id}/users/{user_id}/jobs/start")
-    async def generate(tenant_id: UUID, user_id: UUID, payload: GenerationInput):
+    async def enqueue_generation(tenant_id: UUID, user_id: UUID, payload: GenerationInput):
         async with mutation_lock:
             route = worker_route((await provisioner.effective(tenant_id))[0], payload.generator)
             key = (tenant_id, user_id, payload.job_id)
@@ -1726,6 +1807,14 @@ def create_controller(settings=None):
                 task.add_done_callback(finish)
             return {"status": "starting", "generator": route}
 
+    @app.post("/tenants/{tenant_id}/users/{user_id}/jobs/start")
+    async def generate(tenant_id: UUID, user_id: UUID, payload: GenerationInput):
+        return await enqueue_generation(tenant_id, user_id, payload)
+
+    @app.post("/tenants/{tenant_id}/users/{user_id}/jobs/start-from-source")
+    async def generate_from_source(tenant_id: UUID, user_id: UUID, payload: GenerationFromSourceInput):
+        return await enqueue_generation(tenant_id, user_id, payload)
+
     @app.get("/tenants/{tenant_id}/users/{user_id}/projects/{project_id}/attachments")
     async def attachment_list(tenant_id: UUID, user_id: UUID, project_id: UUID):
         # Opening a specification mounts the chat panel, which asks for this list. Do not
@@ -1738,9 +1827,21 @@ def create_controller(settings=None):
         return await provisioner.relay(user_id, "GET", f"/projects/{project_id}/attachments",
                                        tenant=tenant_id)
 
+    @app.post("/tenants/{tenant_id}/users/{user_id}/gemini-media/{kind}")
+    async def gemini_media(tenant_id: UUID, user_id: UUID, kind: Literal["pdf", "voice"], payload: GeminiMediaInput):
+        route = worker_route((await provisioner.effective(tenant_id))[0], "gemini")
+        return await provisioner.wait_and_relay(user_id, str(tenant_id), "POST", f"/gemini-media/{kind}",
+                                               payload.model_dump(), route)
+
+    @app.post("/tenants/{tenant_id}/users/{user_id}/purpose-draft")
+    async def purpose_draft(tenant_id: UUID, user_id: UUID, payload: PurposeDraftInput, provider: Provider):
+        route = worker_route((await provisioner.effective(tenant_id))[0], provider)
+        return await provisioner.wait_and_relay(user_id, str(tenant_id), "POST", f"/purpose-draft?provider={route}",
+                                               payload.model_dump(mode="json"), route)
+
     @app.get("/tenants/{tenant_id}/users/{user_id}/projects/{project_id}/interview")
     async def interview_status(tenant_id: UUID, user_id: UUID, project_id: UUID,
-                               provider: Literal["codex", "gemini"] = "codex"):
+                               provider: Provider = "codex"):
         route = worker_route((await provisioner.effective(tenant_id))[0], provider)
         pod = await provisioner.kube("GET", "pods", worker_name(user_id, "shared", tenant_id))
         if pod is None:
@@ -1755,7 +1856,7 @@ def create_controller(settings=None):
 
     @app.post("/tenants/{tenant_id}/users/{user_id}/projects/{project_id}/interview")
     async def interview_start(tenant_id: UUID, user_id: UUID, project_id: UUID, payload: ProjectInput,
-                              provider: Literal["codex", "gemini"] = "codex"):
+                              provider: Provider = "codex"):
         async with mutation_lock:
             route = worker_route((await provisioner.effective(tenant_id))[0], provider)
             return await provisioner.wait_and_relay(
@@ -1766,7 +1867,7 @@ def create_controller(settings=None):
     @app.post("/tenants/{tenant_id}/users/{user_id}/projects/{project_id}/interview/{action}")
     async def interview_action(tenant_id: UUID, user_id: UUID, project_id: UUID,
                                action: Literal["answer", "cancel"], payload: dict | None = None,
-                               provider: Literal["codex", "gemini"] = "codex"):
+                               provider: Provider = "codex"):
         async with mutation_lock:
             route = worker_route((await provisioner.effective(tenant_id))[0], provider)
             return await provisioner.relay(
@@ -1792,8 +1893,16 @@ def create_controller(settings=None):
 
     @app.post("/tenants/{tenant_id}/users/{user_id}/projects/{project_id}/import-sources")
     async def import_sources(tenant_id: UUID, user_id: UUID, project_id: UUID, payload: WorkspaceSources):
-        return await provisioner.relay(user_id, "POST", f"/projects/{project_id}/import-sources",
-                                       payload.model_dump(), prepare=True, tenant=tenant_id)
+        return await provisioner.wait_and_relay(
+            user_id, str(tenant_id), "POST", f"/projects/{project_id}/import-sources",
+            payload.model_dump(), settings.generator)
+
+    @app.post("/tenants/{tenant_id}/users/{user_id}/projects/{project_id}/analyze-sources")
+    async def analyze_sources(tenant_id: UUID, user_id: UUID, project_id: UUID, payload: SourceAnalysisInput):
+        route = worker_route((await provisioner.effective(tenant_id))[0], payload.provider)
+        return await provisioner.wait_and_relay(
+            user_id, str(tenant_id), "POST", f"/projects/{project_id}/analyze-sources",
+            payload.model_dump(), route)
 
     @app.get("/tenants/{tenant_id}/users/{user_id}/projects/{project_id}/archive")
     async def archive(tenant_id: UUID, user_id: UUID, project_id: UUID):
@@ -1830,6 +1939,24 @@ def create_controller(settings=None):
     async def remove_project(tenant_id: UUID, user_id: UUID, project_id: UUID, payload: dict | None = None):
         return await provisioner.relay(user_id, "POST", f"/projects/{project_id}/remove",
                                        payload or {}, tenant=tenant_id)
+
+    @app.post("/tenants/{tenant_id}/users/{user_id}/login")
+    async def tenant_login(tenant_id: UUID, user_id: UUID):
+        async with mutation_lock:
+            return await provisioner.relay(user_id, "POST", "/login", tenant=tenant_id, prepare=True)
+
+    @app.post("/tenants/{tenant_id}/users/{user_id}/logout")
+    async def tenant_logout(tenant_id: UUID, user_id: UUID):
+        async with mutation_lock:
+            return await provisioner.relay(user_id, "POST", "/logout", tenant=tenant_id, prepare=True)
+
+    @app.get("/tenants/{tenant_id}/users/{user_id}/models")
+    async def tenant_models(tenant_id: UUID, user_id: UUID):
+        return await provisioner.relay(user_id, "GET", "/models", tenant=tenant_id, prepare=True)
+
+    @app.get("/tenants/{tenant_id}/users/{user_id}/account")
+    async def tenant_account(tenant_id: UUID, user_id: UUID):
+        return await provisioner.relay(user_id, "GET", "/account", tenant=tenant_id, prepare=True)
 
     @app.get("/users/{user_id}/models")
     async def models(user_id: UUID):

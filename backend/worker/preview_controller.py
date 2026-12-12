@@ -7,7 +7,6 @@ KoyorinaへKubernetesの認証情報を渡さないための境界であり、�
 import asyncio
 from contextlib import suppress
 import json
-import re
 from datetime import datetime, timezone
 from pathlib import Path
 import secrets
@@ -16,13 +15,15 @@ from typing import Annotated, Literal
 from urllib.parse import quote
 from uuid import UUID
 import httpx
+from backend.domain import runtime_database
+from backend.domain.app_egress import EgressSettings, project_policy
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 from backend.domain.app_images import matches_repository, pull_policy
 from backend.core.request_log import RequestLogMiddleware, configure_logging
-from backend.domain.generation import CodeBundle
+from backend.domain.generation import CodeBundle, artifact_is_binary
 from backend.domain.tenant_copy import copy_script
 from backend.domain.preview import (PreviewPaths, dependency_digest, materialize,
                                     package_source, read_state,
@@ -34,7 +35,9 @@ from backend.domain.preview_env import (CONTROL as CONTROL_CHARS, MAX_ENTRIES as
 from backend.domain.tenant_storage import (canonical_tenant_id, preview_claim, quantity_bytes,
                                            storage_measurement_pod, tenant_hash)
 from backend.domain import gemini_probe
-from backend.domain.tenant_ai import CONFIG_FILE, CREDENTIAL_DIR, TOKEN_FILE
+from backend.domain.tenant_ai import CONFIG_FILE, NAMES as GEMINI_NAMES
+from backend.domain.gemini_identity import (GCP_MOUNT, WorkloadIdentity, tenant_service_account,
+                                             credential_volume as projected_credentials)
 
 # プレビューの作業場所のうち、起動時（docker/preview-runtime/entrypoint.sh）に作り直せるもの。
 PREVIEW_REBUILT = ("var/venv", "var/cache", "var/python.sha", "var/node.sha")
@@ -141,35 +144,6 @@ class CommandInput(BaseModel):
     command: str = Field(min_length=1, max_length=EXEC_COMMAND_CHARS, pattern=r"^[^\r\n]+$")
 
 
-WIF_AUDIENCE = re.compile(r"https://iam\.googleapis\.com/projects/\d{6,20}/locations/global/"
-                          r"workloadIdentityPools/[a-z0-9-]{4,32}/providers/[a-z0-9-]{4,32}")
-
-
-class WorkloadIdentity(BaseModel):
-    """テナントのVertex AI。Kubernetesのトークンを、GCPのWorkload Identity連携で交換させる。"""
-    audience: str = Field(max_length=300)
-    config: str = Field(max_length=4096)
-
-    @model_validator(mode="after")
-    def trusted_shape(self):
-        # 設定ファイルは秘密ではないが、読ませるトークンの場所と交換先はここで固定する。
-        # 別の場所のファイルや別の交換先を指させない。
-        if not WIF_AUDIENCE.fullmatch(self.audience):
-            raise ValueError("Workload Identity の audience が不正です。")
-        try:
-            config = json.loads(self.config)
-        except ValueError:
-            raise ValueError("Workload Identity の設定が不正です。") from None
-        source = config.get("credential_source") if isinstance(config, dict) else None
-        if (config.get("type") != "external_account"
-                or config.get("token_url") != "https://sts.googleapis.com/v1/token"
-                or not isinstance(source, dict)
-                or source.get("file") != f"{CREDENTIAL_DIR}/{TOKEN_FILE}"
-                or "//" + self.audience.removeprefix("https://") != config.get("audience")):
-            raise ValueError("Workload Identity の設定が不正です。")
-        return self
-
-
 def gemini_env(environment: dict, secret_names, secret_name: str) -> list[dict]:
     """平文の環境変数と、Secretを参照する環境変数。秘密は値を定義に書かない。"""
     return ([{"name": key, "value": value} for key, value in sorted(environment.items())]
@@ -177,21 +151,9 @@ def gemini_env(environment: dict, secret_names, secret_name: str) -> list[dict]:
                for key in sorted(secret_names)])
 
 
-def credential_volume(wif: "WorkloadIdentity", config_name: str) -> dict:
-    """Kubernetes API のトークンは載せない（automount=false）。載せるのは audience を
-    テナントのWIFプロバイダーに限ったトークンだけで、GCPのSTSでしか使えない。
-    期限はKubernetesが自動で延ばす。"""
-    return {"name": "gcp", "projected": {"defaultMode": 0o444, "sources": [
-        {"serviceAccountToken": {"audience": wif.audience, "expirationSeconds": 3600, "path": TOKEN_FILE}},
-        {"configMap": {"name": config_name, "items": [{"key": CONFIG_FILE, "path": CONFIG_FILE}]}}]}}
-
-
-GCP_MOUNT = {"name": "gcp", "mountPath": CREDENTIAL_DIR, "readOnly": True}
-
-
-def tenant_service_account(tenant_id) -> str:
-    """テナントのプレビューが名乗る身元。GCP側はこの名前（subject）を信頼する。"""
-    return f"preview-tenant-{tenant_hash(tenant_id, 16)}"
+def credential_volume(wif, config_name):
+    return projected_credentials(wif, {"configMap": {"name": config_name,
+                                                      "items": [{"key": CONFIG_FILE, "path": CONFIG_FILE}]}})
 
 
 def credential_config_name(project_id) -> str:
@@ -220,11 +182,14 @@ class LaunchInput(BaseModel):
     def safe_environment(self):
         # 本体が足した値は、予約名の検査と件数から外す（形だけ確かめる）。利用者の分は従来どおり。
         given = without_platform(self.extra_env)
-        if len(given) + len(self.secret_env) > MAX_EXTRA_ENV:
+        secrets = dict(self.secret_env)
+        if "DATABASE_URL" in secrets:
+            runtime_database.destination(secrets.pop("DATABASE_URL"))
+        if len((given.keys() | secrets.keys()) - set(GEMINI_NAMES)) > MAX_EXTRA_ENV:
             raise ValueError("環境変数の件数が上限を超えています。")
         if set(self.extra_env) & set(self.secret_env):
             raise ValueError("環境変数の名前が重複しています。")
-        for name, value in {**given, **self.secret_env}.items():
+        for name, value in {**given, **secrets}.items():
             if not ENV_NAME.fullmatch(name) or name in RESERVED_ENV:
                 raise ValueError("環境変数の名前が不正です。")
             if len(value.encode()) > MAX_ENV_VALUE or CONTROL_CHARS.search(value):
@@ -340,10 +305,10 @@ class Provisioner:
         self.settings = settings
         self.lock = asyncio.Lock()
 
-    async def kube(self, method, resource, name="", body=None, group="api/v1", query="", text=False):
+    async def kube(self, method, resource, name="", body=None, group="api/v1", query="", text=False, namespace=None):
         token = Path("/var/run/secrets/kubernetes.io/serviceaccount/token").read_text().strip()
         context = ssl.create_default_context(cafile="/var/run/secrets/kubernetes.io/serviceaccount/ca.crt")
-        url = f"https://kubernetes.default.svc/{group}/namespaces/{self.settings.namespace}/{resource}"
+        url = f"https://kubernetes.default.svc/{group}/namespaces/{namespace or self.settings.namespace}/{resource}"
         if name:
             url += "/" + name
         headers = {"Authorization": "Bearer " + token}
@@ -540,9 +505,28 @@ class Provisioner:
                 await asyncio.sleep(1)
             else:
                 raise HTTPException(503, "プレビュー保存領域を準備できませんでした。")
-            body = json.dumps({"project": str(UUID(str(project_id))), "files": files or [],
+            binary_paths = [item["path"] for item in files or [] if artifact_is_binary(item["path"])]
+            body = json.dumps({"project": str(UUID(str(project_id))), "files": files or [], "binary": binary_paths,
                                "state": state, "remove": remove}, ensure_ascii=False).encode()
-            script = """import json,sys,shutil\nfrom pathlib import Path, PurePosixPath\nn=int(sys.argv[1]); p=json.loads(sys.stdin.buffer.read(n)); root=Path('/data')/p['project']\nif p['remove']:\n shutil.rmtree(root,ignore_errors=True); raise SystemExit(0)\nworkspace=root/'workspace'; var=root/'var'; workspace.mkdir(parents=True,exist_ok=True); var.mkdir(parents=True,exist_ok=True)\nkeep=set()\nfor item in p['files']:\n rel=PurePosixPath(item['path'])\n if rel.is_absolute() or '..' in rel.parts: raise ValueError('unsafe path')\n target=workspace.joinpath(*rel.parts); target.parent.mkdir(parents=True,exist_ok=True); target.write_text(item['content'],encoding='utf-8'); keep.add(str(rel))\nfor path in sorted(workspace.rglob('*'),reverse=True):\n rel=str(path.relative_to(workspace))\n if path.is_file() and rel not in keep and not rel.startswith(('.venv/','frontend/node_modules/')): path.unlink()\n(var/'state.json').write_text(json.dumps(p['state']),encoding='utf-8')\n"""
+            script = """import base64,json,sys,shutil
+from pathlib import Path, PurePosixPath
+n=int(sys.argv[1]); p=json.loads(sys.stdin.buffer.read(n)); root=Path('/data')/p['project']
+if p['remove']:
+ shutil.rmtree(root,ignore_errors=True); raise SystemExit(0)
+workspace=root/'workspace'; var=root/'var'; workspace.mkdir(parents=True,exist_ok=True); var.mkdir(parents=True,exist_ok=True)
+keep=set()
+binary=set(p['binary'])
+for item in p['files']:
+ rel=PurePosixPath(item['path'])
+ if rel.is_absolute() or '..' in rel.parts: raise ValueError('unsafe path')
+ target=workspace.joinpath(*rel.parts); target.parent.mkdir(parents=True,exist_ok=True)
+ data=base64.b64decode(item['content'],validate=True) if str(rel) in binary else item['content'].encode('utf-8')
+ target.write_bytes(data); keep.add(str(rel))
+for path in sorted(workspace.rglob('*'),reverse=True):
+ rel=path.relative_to(workspace).as_posix()
+ if path.is_file() and rel not in keep and not rel.startswith(('.venv/','frontend/node_modules/')): path.unlink()
+(var/'state.json').write_text(json.dumps(p['state']),encoding='utf-8')
+"""
             token = Path("/var/run/secrets/kubernetes.io/serviceaccount/token").read_text().strip()
             context = ssl.create_default_context(cafile="/var/run/secrets/kubernetes.io/serviceaccount/ca.crt")
             commands = ["python", "-c", script, str(len(body))]
@@ -621,6 +605,11 @@ class Provisioner:
                                                   self.settings.npm_registry,
                                                   self.settings.npm_min_release_age,
                                                   self.settings.pypi_index))
+            database_url = payload.secret_env.get("DATABASE_URL")
+            if database_url:
+                environment.pop("DATABASE_URL")
+            await runtime_database.configure_network(self.kube, project_id, {"app.kubernetes.io/name": name,
+                "app.kubernetes.io/part-of": self.settings.preview_label}, database_url)
             shapes = manifests(project_id, tenant_id, self.settings, environment, state["updated_at"],
                                state.get("job_id"), secret_names=list(payload.secret_env), wif=payload.wif)
             await self.tenant_credentials(tenant_id, project_id, payload)
@@ -757,6 +746,7 @@ class Provisioner:
         # 止めたプレビューの秘密と設定を残さない。テナントのServiceAccountは共有なので残す。
         await self.kube("DELETE", "secrets", secret_env_name(project_id))
         await self.kube("DELETE", "configmaps", credential_config_name(project_id))
+        await runtime_database.configure_network(self.kube, project_id, {})
         return await self.status(tenant_id, project_id)
 
     async def discard(self, tenant_id, project_id=None):
@@ -959,6 +949,14 @@ def create_controller(settings=None):
     @app.get("/tenants/{tenant_id}/oidc")
     async def oidc(tenant_id: UUID):
         return await provisioner.workload_identity(tenant_id)
+
+    @app.get("/tenants/{tenant_id}/projects/{project_id}/egress")
+    async def get_egress(tenant_id: UUID, project_id: UUID):
+        return await project_policy(provisioner.kube, project_id, {"app.kubernetes.io/name": resource_name(project_id), "app.kubernetes.io/part-of": settings.preview_label})
+
+    @app.put("/tenants/{tenant_id}/projects/{project_id}/egress")
+    async def set_egress(tenant_id: UUID, project_id: UUID, payload: EgressSettings):
+        return await project_policy(provisioner.kube, project_id, {"app.kubernetes.io/name": resource_name(project_id), "app.kubernetes.io/part-of": settings.preview_label}, payload)
 
     @app.put("/tenants/{tenant_id}/projects/{project_id}")
     async def start(tenant_id: UUID, project_id: UUID, payload: LaunchInput):

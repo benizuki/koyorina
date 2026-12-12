@@ -99,13 +99,13 @@ const loginArt = computed(() => source(effectiveTheme.value === 'light' ? 'light
 .login__lead { margin: 0; font-size: var(--fs-lg); font-weight: var(--fw-medium); }
 /* Googleが描くボタンをそのまま置く領域。高さは既定の部品と揃える。 */
 .login__action { min-height: var(--control-md); margin-top: var(--sp-2); }
-.login__warn { margin: 0; font-size: var(--fs-sm); color: var(--text-warn); }
+.login__warn { margin: 0; padding: var(--sp-3); border-radius: var(--radius-sm); background: var(--surface-warn); font-size: var(--fs-sm); color: var(--text-warn); }
 
 /* ライト画像の空と湖へつながる、わずかに青みのある生成りの面。
    文字は通常の濃いインクへ戻し、白い銘はフィルタで深い常磐色にする。 */
 .login--light { border-color: var(--border-default); }
 .login--light .login__body {
-  background: linear-gradient(135deg, #edf5f1 0%, #d7e9e4 100%);
+  background: linear-gradient(135deg, var(--login-light-start) 0%, var(--login-light-end) 100%);
   color: var(--ink-1);
 }
 .login--light .login__brand { color: var(--ink-1); }

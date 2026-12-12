@@ -218,3 +218,30 @@ button { cursor: pointer; }
 
 .v-data-table thead th { font-size: var(--fs-sm); font-weight: var(--fw-bold); }
 .v-data-table tbody td { font-size: var(--fs-sm); }
+
+/* 生成画面のフォームと操作群。折り返した行にも同じ間隔を取る。 */
+.app-form, .app-sections {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: var(--sp-4);
+}
+.app-form > *, .app-sections > *, .app-actions > * { min-width: 0; }
+.app-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2);
+}
+.app-actions .v-btn:not(.v-btn--icon) {
+  max-width: 100%;
+  height: auto;
+  min-height: var(--sp-10);
+  padding-block: var(--sp-2);
+  font-size: var(--fs-md);
+}
+.app-actions .v-btn__content { white-space: normal; overflow-wrap: anywhere; }
+.app-form .v-field__input { font-size: var(--fs-md); }
+@media (pointer: coarse) {
+  .app-form .v-field__input { font-size: var(--fs-lg); }
+}

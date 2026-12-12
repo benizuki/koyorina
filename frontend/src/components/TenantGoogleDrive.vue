@@ -39,7 +39,7 @@ async function copy(text: string) { await navigator.clipboard?.writeText(text) }
       <v-switch v-model="form.enabled" color="primary" hide-details class="my-2"
         label="このテナントのアプリでGoogleドライブ連携を使えるようにする" />
 
-      <h3 class="mt-4">使うOAuthクライアント</h3>
+      <h3 class="section-title mt-4">使うOAuthクライアント</h3>
       <v-radio-group v-model="form.own_client" hide-details class="my-2" aria-label="OAuthクライアント">
         <v-radio :value="false" :disabled="!drive.current.value.system_enabled"
           :label="drive.current.value.system_enabled ? 'システム共通のクライアントを使う'
@@ -81,7 +81,7 @@ async function copy(text: string) { await navigator.clipboard?.writeText(text) }
       </template>
 
       <template v-if="drive.current.value.effective_client_id">
-        <h3 class="mt-4">組織でサードパーティアプリを制限している場合</h3>
+        <h3 class="section-title mt-4">組織でサードパーティアプリを制限している場合</h3>
         <p class="meta my-2">Google Workspace の管理者が、管理コンソールの「セキュリティ → APIの制御 → アプリのアクセス制御」で、
           次のクライアントIDを許可してください。許可されていないと、利用者が同意できません。</p>
         <div class="client">
@@ -108,8 +108,8 @@ async function copy(text: string) { await navigator.clipboard?.writeText(text) }
   background: var(--surface-subtle); border: 1px solid var(--border-default); border-radius: var(--radius-md); }
 .client .label { color: var(--ink-3); font-size: var(--fs-xs); }
 .client code { overflow-wrap: anywhere; flex: 1; }
-.form { display: grid; grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr)); gap: var(--sp-3);
-  margin-top: var(--sp-3); align-items: start; }
+.form { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr));
+  gap: var(--form-row-gap) var(--form-column-gap); margin-top: var(--sp-6); align-items: start; }
 .form .wide { grid-column: 1 / -1; }
-.actions { display: flex; justify-content: flex-end; gap: var(--sp-2); margin-top: var(--sp-4); }
+.actions { flex-wrap: wrap; display: flex; justify-content: flex-end; gap: var(--sp-2); margin-top: var(--sp-4); }
 </style>

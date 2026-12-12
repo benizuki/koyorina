@@ -14,7 +14,7 @@ import os
 from pathlib import Path
 import secrets
 from types import SimpleNamespace
-from typing import Literal
+from typing import Literal, get_args
 from uuid import UUID
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
@@ -23,14 +23,14 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 from backend.config.settings import SECRETS_DIR
 from backend.core.request_log import RequestLogMiddleware, configure_logging
 from backend.core import code_history
-from backend.domain import commit_message, next_steps
-from backend.core.codex_bridge import (CodexBridge, CodexTransportClosed, CodexTurnFailed,
+from backend.domain import commit_message, next_steps, generation_checks, generation_review
+from backend.core.codex_bridge import (codex_home_path, CodexBridge, CodexTransportClosed, CodexTurnFailed,
                                        redacted, usage_limited, usages_resume_at)
-from backend.domain.generation import (CodeBundle, artifact_path_is_allowed, code_bundle_from_workspace,
+from backend.domain.generation import (CodeBundle, artifact_bytes, artifact_path_is_allowed, code_bundle_from_workspace,
                                        conventions, generation_prompt, instruction_prompt,
                                        generation_skills_root,
                                        gemini_settings, manifest_prompt, model_options, model_settings,
-                                       resumption_note, scaffold_files, verification_repair_prompt,
+                                       resumption_note, generation_files, verification_repair_prompt,
                                        validation_failure_code, validation_problems, GENERATION_ERRORS)
 from backend.domain.interview import (INTERVIEW_ERRORS, MAX_ROUNDS, failure_status,
                                        interview_failure_code, interview_json, redacted_reason,
@@ -38,14 +38,22 @@ from backend.domain.interview import (INTERVIEW_ERRORS, MAX_ROUNDS, failure_stat
 from backend.domain.generation import validation_problems as bundle_validation_problems
 from backend.domain.project_archive import WorkspaceSources
 from backend.domain.projects import ProjectInput
+from backend.domain.source_specification import (SourceAnalysisFormatError, SourceAnalysisInput, SourceSpecification, SOURCE_SPECIFICATION_INSTRUCTION,
+    SOURCE_ANALYSIS_TIMEOUT, source_analysis_batches, parse_source_specification, merge_source_specifications)
+from backend.domain.pdf_fields import GeminiMediaInput
+from backend.domain.purpose_draft import PurposeDraft, PurposeDraftInput, purpose_context, PURPOSE_DRAFT_INSTRUCTION
+from backend.domain.generation import Provider
+from backend.domain.interview import GeminiInterviewDecision
+from backend.worker.specification_ai import structured_reply
+from backend.worker.gemini_agent import INTERVIEW_INSTRUCTION
 from backend.domain.generation_progress import (Progress, command_exit, command_label,
                                                 plan_summary, report_body, safe_commentary, safe_report)
 from backend.domain import attachments
-from backend.domain.preview import dependency_digest, package_source
+from backend.domain.preview import dependency_digest, materialize, package_source
 from backend.domain.workspace_tools import check_sources, collect_sources, list_sources, read_source
 from backend.worker.antigravity_sdk_agent import gemini_turn
 from backend.worker.claude_agent import claude_turn
-from backend.worker.gemini_agent import ProviderUnavailable, QuotaExceeded, structured_interview
+from backend.worker.gemini_agent import ProviderUnavailable, QuotaExceeded, source_specification, structured_interview
 from backend.worker.openai_compatible_agent import run as openai_compatible_turn
 from backend.domain.toolchain import native_binding_report, split_native_binding
 from backend.worker import toolchain_runner
@@ -212,6 +220,9 @@ class GenerationInput(BaseModel):
     requested_by: str | None = Field(default=None, max_length=120)
 
 
+class GenerationFromSourceInput(GenerationInput):
+    source_bundle: CodeBundle
+
 
 def check_report(problems: list[str], limit: int = 20) -> str:
     """受け取り検査の結果を1件1行で出す。先頭数件をつなげるだけでは、何が足りないのか追えない。"""
@@ -277,6 +288,7 @@ class Agent:
         self.login_error = None
         self.generation_lock = None
         self.interview_request = None
+        self.active_source_analyses = 0
         self.interview_bridge = None
         # 直前に確認できた本人情報。生成中はこれを返し、接続へ触らない。
         self.account_cache = None
@@ -419,8 +431,8 @@ class Agent:
 
     def stored_api_key(self) -> str:
         """共通APIキーの置き場に保存されたキー。いまの共通キーと同じかを比べるためだけに読む。"""
-        path = (self.settings.root.resolve() / str(UUID(str(self.settings.user_id)))
-                / "codex-shared" / "auth.json")
+        home = self.settings.root.resolve() / str(UUID(str(self.settings.user_id)))
+        path = codex_home_path(home, "codex-shared") / "auth.json"
         try:
             value = json.loads(path.read_text()).get("OPENAI_API_KEY")
         except (OSError, ValueError, AttributeError):
@@ -451,7 +463,7 @@ class Agent:
             busy = self.in_use()
             # 生成・ヒアリング中は接続へ問い合わせない。作業用の接続と権限設定が違うため、
             # 確認のために繋ぎ直すと、実行中のターンを巻き込んで止めてしまう。
-            account = (self.account_cache if busy and self.settings.generator == "codex"
+            account = (self.account_cache if busy and self.active_provider == "codex"
                        else await self.account())
             # 既定の生成元も返す。Geminiが既定なら、ChatGPTの接続は要らない。
             return {"generator": self.settings.generator,
@@ -528,7 +540,7 @@ class Agent:
         生成中・ヒアリング中・ログイン手続き中。判定が2か所に分かれていたため、
         /runtime だけヒアリングを数え落としていた。
         """
-        return bool(self.active_job or self.interview_request or self.login)
+        return bool(self.active_job or self.interview_request or self.login or self.active_source_analyses)
 
     def job_path(self, job_id):
         # ジョブもアプリ単位の共有領域に置く。担当が変わっても履歴を辿れるようにする。
@@ -537,13 +549,16 @@ class Agent:
     def add_attachment(self, project_id, payload):
         """添付を作業場所へ置く。名前と種類はここでも確かめる。"""
         workspace = self.workspace_path(project_id)
-        data = base64.b64decode(payload.content, validate=True)
-        kind, suffix, _ = attachments.classify(payload.name, data)
+        try:
+            data = base64.b64decode(payload.content, validate=True)
+            kind, suffix, _ = attachments.classify(payload.name, data)
+        except ValueError:
+            raise HTTPException(422, attachments.UPLOAD_REJECTED) from None
         current = attachments.listing(workspace)
         if len(current) >= attachments.MAX_ATTACHMENTS:
-            raise HTTPException(409, "添付は10件までです。不要なものを外してください。")
+            raise HTTPException(409, attachments.UPLOAD_LIMIT_REACHED)
         if sum(item["bytes"] for item in current) + len(data) > attachments.MAX_TOTAL_BYTES:
-            raise HTTPException(409, "添付の合計が上限を超えます。不要なものを外してください。")
+            raise HTTPException(409, attachments.UPLOAD_TOTAL_SIZE_EXCEEDED)
         folder = attachments.folder(workspace)
         folder.mkdir(mode=0o700, parents=True, exist_ok=True)
         name = attachments.safe_name(payload.name, suffix)
@@ -592,7 +607,7 @@ class Agent:
     def interview_path(self, project_id, provider=None):
         provider = provider or (self.interview_request or {}).get("provider") \
             or self.settings.generator
-        if provider not in {"codex", "gemini"}:
+        if provider not in get_args(Provider):
             raise HTTPException(422, "生成元が不正です。")
         return self.project_path(project_id) / f"interview-{provider}.json"
 
@@ -627,7 +642,7 @@ class Agent:
 
     async def start_interview(self, project_id, specification, provider=None):
         provider = provider or self.settings.generator
-        if provider not in {"codex", "gemini"}:
+        if provider not in get_args(Provider):
             raise HTTPException(422, "生成元が不正です。")
         async with self.lock:
             if self.login or self.active_job or self.interview_request:
@@ -642,6 +657,16 @@ class Agent:
             self.task = asyncio.create_task(runner(project_id, specification))
             return self.interview_status(project_id, provider)
 
+    async def interview_round(self, specification, history, final):
+        provider = self.interview_request["provider"]
+        if provider == "gemini":
+            return await structured_interview(self.settings.gemini_model, specification, history or None, final=final)
+        schema = ProjectInput if final else GeminiInterviewDecision
+        contents = json.dumps({"specification": specification.model_dump(mode="json"), "history": history,
+                               "finish_now": final}, ensure_ascii=False)
+        async with asyncio.timeout(300):
+            return await structured_reply(self, provider, schema, INTERVIEW_INSTRUCTION, contents)
+
     async def run_gemini_interview(self, project_id, specification):
         try:
             self.write_interview(project_id, "thinking")
@@ -649,8 +674,7 @@ class Agent:
             # 上限を置くのは、聞くことが尽きても質問が続く状態を作らないため。
             history, result = [], None
             for round_number in range(1, MAX_ROUNDS + 1):
-                decision = await structured_interview(
-                    self.settings.gemini_model, specification, history or None, final=False)
+                decision = await self.interview_round(specification, history, final=False)
                 if decision.action == "complete" and decision.result is not None:
                     result = decision.result
                     break
@@ -667,8 +691,7 @@ class Agent:
                 history.append({"questions": questions, "answers": answers})
             if result is None:
                 # 上限まで来たら、そこまでの回答で仕上げる。
-                result = await structured_interview(self.settings.gemini_model, specification,
-                                                    history or None, final=True)
+                result = await self.interview_round(specification, history, final=True)
             self.write_interview(project_id, "completed", question=None, questions=[],
                                  result=result.model_dump(mode="json"), error=None)
         except asyncio.CancelledError:
@@ -679,7 +702,7 @@ class Agent:
             # 型名だけでは何が起きたのか分からない（ClientError は枠切れも要求の
             # 誤りも同じ型）。状態コードと、生成物を含まない短い理由まで残す。
             logger.warning("interview_failed %s", json.dumps(
-                {"provider": "gemini", "code": code, "exception": type(exc).__name__,
+                {"provider": self.interview_request["provider"], "code": code, "exception": type(exc).__name__,
                  "status": failure_status(exc), "reason": redacted_reason(exc),
                  # 形が合わなかった場所と種類だけ。値（利用者の仕様）は含めない。
                  "problems": validation_problems(exc)},
@@ -829,7 +852,7 @@ class Agent:
         if (not active or active.get("project_id") != str(project_id)
                 or active.get("provider") != provider):
             raise HTTPException(409, "回答待ちの質問がありません。")
-        if provider == "gemini":
+        if provider != "codex":
             future = active.get("answer_future")
             if future is None or future.done():
                 raise HTTPException(409, "回答待ちの質問がありません。")
@@ -857,7 +880,7 @@ class Agent:
         return self.write_interview(project_id, "cancelled", question=None, questions=[])
 
     def write_status(self, job_id, status, error=None, failure_code=None, usage=None,
-                     next_steps=(), generator=None, summary=""):
+                     next_steps=(), generator=None, summary="", checks=None):
         folder = self.job_path(job_id)
         folder.mkdir(parents=True, exist_ok=True, mode=0o700)
         temporary = folder / "status.tmp"
@@ -865,6 +888,7 @@ class Agent:
                                          "failure_code": failure_code,
                                          "generator": generator or self.active_provider or self.settings.generator,
                                          "usage": usage or {},
+                                         "checks": generation_checks.normalized(checks),
                                          # 初回に見送ったもの。次に頼めることとして画面へ出す。
                                          "next_steps": list(next_steps),
                                          # 最後の報告（件名・見送りの行は抜いたもの）。チャットの返事として出す。
@@ -907,6 +931,7 @@ class Agent:
                         self.write_status(payload.job_id, "failed", "Codex認証を確認できませんでした。再接続してください。")
                         raise
                 self.write_status(payload.job_id, "generating")
+                attachments.consume(self.workspace_path(payload.project_id), payload.job_id)
                 self.task = asyncio.create_task(self.generate(payload))
                 return self.job_status(payload.job_id)
             except (Exception, asyncio.CancelledError) as exc:
@@ -919,6 +944,8 @@ class Agent:
                 raise
 
     async def models(self):
+        if self.shared_key() and not self.in_use():
+            await self.account()
         bridge = await self.connect()
         return {"models": model_options(await bridge.call("model/list", {}))}
 
@@ -1028,13 +1055,36 @@ class Agent:
             fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             stream.close()
-            raise HTTPException(409, "別の生成が進行中です。完了してからやり直してください。") from None
+            raise HTTPException(409, attachments.UPLOAD_BUSY) from None
         return stream
 
     def release_storage_lock(self):
         if self.generation_lock:
             self.generation_lock.close()
             self.generation_lock = None
+
+    def prepare_source_workspace(self, payload: GenerationFromSourceInput, workspace: Path):
+        """Stage the imported version before replacing the workspace under its generation lock."""
+        if workspace.is_symlink():
+            raise ValueError("作業場所が不正です。")
+        backup = self.job_path(payload.job_id) / "workspace-before-import"
+        with TemporaryDirectory(dir=workspace.parent, prefix=".import-") as staging:
+            staged = Path(staging) / "workspace"
+            staged.mkdir(mode=0o700)
+            materialize(staged, payload.source_bundle)
+            # 受付時に依頼へ移した添付も引き継ぐ。既存ツリーはジョブ領域に退避する。
+            previous_attachments = attachments.folder(workspace)
+            if previous_attachments.is_dir():
+                shutil.copytree(previous_attachments, staged / attachments.ATTACHMENT_DIR, symlinks=True)
+            if workspace.exists():
+                workspace.rename(backup)
+            try:
+                staged.rename(workspace)
+            except OSError:
+                if backup.exists():
+                    backup.rename(workspace)
+                raise
+        (workspace.parent / "thread.json").unlink(missing_ok=True)
 
     async def generate(self, payload):
         stage = "thread_start"
@@ -1046,6 +1096,14 @@ class Agent:
             progress.record("status", "AppGenの実行環境を準備しています。")
             folder = self.job_path(payload.job_id)
             workspace = self.workspace_path(payload.project_id)
+            if isinstance(payload, GenerationFromSourceInput):
+                stage = "source_prepare"
+                self.prepare_source_workspace(payload, workspace)
+                with suppress(Exception):
+                    await code_history.record(self.settings.root, payload.project_id, workspace,
+                                              "chore: 取り込んだコードを変更依頼の起点にする")
+                progress.record("status", "ZIPから取り込んだコードを作業場所に展開しました。")
+                stage = "thread_start"
             workspace.mkdir(mode=0o700, parents=True, exist_ok=True)
             # 生成規約はcwdのAGENTS.mdとして渡す。成果物の収集時に除外される。
             # スキルの一覧を載せるのはCodexだけ。Geminiはコマンドを実行できず、
@@ -1054,21 +1112,30 @@ class Agent:
             route = self.route_for(payload)
             (workspace / "AGENTS.md").write_text(
                 conventions(with_skills=route == "codex"), encoding="utf-8")
-            scaffold = scaffold_files()
             existing = list_sources(workspace)["files"]
-            if not existing:
-                # 初回だけ。2回目以降に上書きすると、モデルの変更を巻き戻してしまう。
-                for relative, content in scaffold.items():
-                    target = workspace / relative
-                    target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-                    target.write_text(content, encoding="utf-8")
-                progress.record("status", "社内で共通の部品（配色・テーマ・セキュリティヘッダー）を配置しました。")
+            scaffold = generation_files(payload.specification, payload.instruction or "")
+            additions = (generation_files(payload.specification, payload.instruction or "", existing=True)
+                         if existing else scaffold)
+            installed = 0
+            for relative, content in additions.items():
+                target = workspace / relative
+                if target.exists() or target.is_symlink():
+                    continue
+                if not target.resolve().is_relative_to(workspace.resolve()):
+                    raise ValueError("共通部品の配置先が不正です。")
+                target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+                with target.open("x", encoding="utf-8") as stream:
+                    stream.write(content)
+                installed += 1
+            if installed:
+                progress.record("status", f"共通部品を{installed}件配置しました。")
             # 共通部品だけの作業場所は「前回の続き」ではない。モデルが書いたものだけを見る。
             carried = [path for path in existing if path not in scaffold]
             self.stage = "inference"
-            notes = attachments.prompt_section(workspace)
+            notes = attachments.prompt_section(workspace, payload.job_id)
             if notes:
-                progress.record("status", f"添付された資料{len(attachments.listing(workspace))}件を依頼に添えます。")
+                count = len(attachments.listing(workspace, payload.job_id))
+                progress.record("status", f"添付された資料{count}件を依頼に添えます。")
             if carried and not payload.instruction:
                 # 中断した依頼のやり直し。作り直させると、書けていた部分まで失う。
                 notes += resumption_note(carried)
@@ -1084,11 +1151,6 @@ class Agent:
                 usage = await self.claude_phased(payload, workspace, progress, notes=notes)
             else:
                 usage = await self.codex_phased(payload, workspace, progress, notes=notes) or {}
-            # 使い終わった資料はこの依頼の場所へ移す。置いたままだと次の依頼にも添えてしまう。
-            used = attachments.consume(workspace, payload.job_id)
-            if used:
-                progress.record("status", f"この依頼に添えた資料{len(used)}件を切り離しました。"
-                                          "次の依頼には持ち越しません。")
             stage = "validation"
             progress.record("status", "生成ファイルの形式・構文を確認しています。")
             bundle = code_bundle_from_workspace(workspace)
@@ -1099,16 +1161,19 @@ class Agent:
             # 見送ったものを黙っていると、「足りない」ではなく「そういう仕様」と
             # 受け取られる。コードを読めない人が次に何を頼めるかを、言葉で渡す。
             deferred = next_steps.from_model(last_report(progress))
+            progress.checks["sources"] = "passed"
+            review = generation_review.inspect_sources(payload.specification, {f.path: f.content for f in bundle.files})
             self.write_status(payload.job_id, "generated", usage=usage, next_steps=deferred,
+                              checks={**progress.checks, "review": review},
                               summary=report_body(last_report(progress)))
             self.audit_generation("generation.job.end", payload, outcome="generated")
             if note := next_steps.summary(deferred):
                 progress.record("status", note)
-            progress.record("status", "コード生成が完了しました。まだ動かしていません。"
+            progress.record("status", "コード生成が完了しました。"
                                       "実行管理タブの「プレビューを開始」で動かして確かめてください。")
             return
         except (Exception, asyncio.CancelledError) as exc:
-            stage = stage if stage == "validation" else getattr(self, "stage", stage)
+            stage = stage if stage in {"source_prepare", "validation"} else getattr(self, "stage", stage)
             turn_detail = exc.args[0] if isinstance(exc, CodexTurnFailed) and exc.args else ""
             failure_code = ("cancelled" if isinstance(exc, asyncio.CancelledError)
                             else "quota" if isinstance(exc, QuotaExceeded)
@@ -1139,7 +1204,9 @@ class Agent:
                 progress.record("error", GENERATION_ERRORS[failure_code])
             message = GENERATION_ERRORS.get(failure_code, "生成を中断しました。")
             # 失敗でも、使ったぶんは利用状況に出す。捨てると、枠を使ったのに記録が無くなる。
-            self.write_status(payload.job_id, "failed", message, failure_code=failure_code,
+            if stage == "validation":
+                progress.checks["sources"] = "failed"
+            self.write_status(payload.job_id, "failed", message, failure_code=failure_code, checks=progress.checks,
                               usage=dict(spent))
             self.audit_generation("generation.job.end", payload, outcome="failed",
                                   failure_code=failure_code)
@@ -1271,7 +1338,7 @@ class Agent:
         async def turn(text=None):
             return await gemini_turn(workspace, model, payload.specification, payload.instruction,
                                      progress, thinking_level=level, notes=notes, text=text,
-                                     installer=install_dependencies) or {}
+                                     installer=install_dependencies, job_id=payload.job_id) or {}
 
         usages = [await turn()]
         await self.prepare_dependencies(payload, workspace, progress)
@@ -1353,7 +1420,7 @@ class Agent:
                 workspace, payload.specification, payload.instruction, progress,
                 model=model, base_url=self.settings.openai_compatible_base_url,
                 api_key=api_key, installer=install_dependencies, notes=notes,
-                prompt_override=text)
+                prompt_override=text, job_id=payload.job_id)
 
         usages = [await turn()]
         await self.prepare_dependencies(payload, workspace, progress)
@@ -1372,19 +1439,31 @@ class Agent:
         宣言が変わっていなければ導入は飛ばすので、ふだんは何も起きない。
         """
         self.stage = "verification"
+        profile = payload.specification.creation_profile
+        database = not profile or profile.app_pattern != "local_file_visualization"
+        progress.checks = generation_checks.initial(database)
+
         # 閉じ込めが使えないPodでは、何を走らせても落ちる。その出力を戻すと、
         # モデルはアプリの不具合だと思って直そうとし、直らないまま回数を使い切る。
         # 直せない相手に直せと言わない。利用者と管理者へ、そう言う。
         if blocked := await toolchain_runner.sandbox_problem(
                 workspace, self.dependency_cache(payload.project_id)):
+            progress.checks["dependencies"] = "unavailable"
             logger.warning("verification_sandbox_unavailable")
             progress.record("command", blocked, key="verify", state="failed")
             return {}
         usages = []
         previous = None
         attempt, cleaned = 0, False
+        def record_step(message, failed=False, check=None):
+            if check:
+                progress.checks[check] = "failed" if failed else "passed"
+            progress.record("command", message, state="failed" if failed else "done" if check else "running")
+
         while attempt <= self.settings.repair_attempts:
+            progress.checks = generation_checks.initial(database)
             problems = await self.prepare_dependencies(payload, workspace, progress)
+            progress.checks["dependencies"] = "failed" if problems else "passed"
             if problems:
                 # 部品が入っていない状態で検査しても、道具が無いだけで落ちる。
                 progress.record("status", "部品がそろっていないため、検査は行いません。")
@@ -1392,13 +1471,17 @@ class Agent:
                 progress.record("status", "書けたコードを実際に動かして確かめています。")
                 problems = await toolchain_runner.verify(
                     workspace, cache=self.dependency_cache(payload.project_id),
-                    report=lambda message, failed=False: progress.record(
-                        "command", message, state="failed" if failed else "running"))
+                    report=record_step)
+                if problems and "failed" not in progress.checks.values():
+                    progress.checks["dependencies"] = "failed"
+                if not problems and (workspace / ".venv/bin/python").is_file():
+                    problems = await toolchain_runner.runtime_checks(workspace, progress.checks, progress)
             # 最後の受け取り検査も、ここで先に見せる。ビルドとテストだけを返していると、
             # 動くのに受け取れないもの（ファイル名・画面の入口・上限など）に気付く機会が無く、
             # 最後の検査で初めて落ちて、直せないまま失敗になる（Antigravityで実際に起きた）。
             with suppress(Exception):
                 if accepted := check_sources(workspace)["problems"]:
+                    progress.checks["sources"] = "failed"
                     progress.record("command", check_report(accepted), key="check", state="failed")
                     problems = [check_report(accepted, limit=40)] + list(problems or [])
             # 検査の道具そのものが、この環境で動かない失敗。アプリの不具合ではないので、
@@ -1412,11 +1495,17 @@ class Agent:
                     coordinator.reset()
                     progress.record("status", "検査の道具がこの実行環境向けに入っていないため、部品を入れ直します。")
                     continue  # 修正の回数は使わない
+                for key in ("dependencies", "types", "build", "tests"):
+                    if progress.checks[key] == "failed":
+                        progress.checks[key] = "unavailable"
                 progress.record("command", native_binding_report(), key="verify", state="failed")
                 if not problems:
                     return self.merged_usage(*usages)
             if not problems:
-                progress.record("command", "検査はすべて通りました。", key="verify", state="done")
+                partial = any(state in {"unavailable", "skipped", "simulated"} for key, state in progress.checks.items()
+                              if key != "sources")
+                progress.record("command", "実施した検査は合格です。未実施の項目があります。" if partial
+                                else "検査はすべて通りました。", key="verify", state="done")
                 return self.merged_usage(*usages)
             if attempt >= self.settings.repair_attempts:
                 break
@@ -1468,7 +1557,7 @@ class Agent:
         chosen = model_settings(payload.model or self.settings.codex_model,
                                 payload.effort or self.settings.codex_effort)
         thread_id, turn_id = await self.start_turn(bridge, payload.project_id, workspace, text, chosen,
-                                                   pictures=attachments.images(workspace), progress=progress)
+                                                   pictures=attachments.images(workspace, payload.job_id), progress=progress)
         self.active_turn = (thread_id, turn_id)
         self.turn_bridge = bridge
         self.stage = "inference"
@@ -1688,7 +1777,7 @@ class Agent:
                     progress.record("command", check_report(problems), key="check", state="failed")
                 progress.record("error", GENERATION_ERRORS[failure_code])
                 self.write_status(job_id, "failed", GENERATION_ERRORS[failure_code],
-                                  failure_code=failure_code, **kept)
+                                  failure_code=failure_code, checks={"sources": "failed"}, **kept)
                 # 画面にも一覧で返す。進捗を開かなくても、何が足りないか分かるように。
                 return {**self.job_status(job_id), "problems": problems[:40]}
             (folder / "bundle.json").write_text(bundle.model_dump_json())
@@ -1697,7 +1786,7 @@ class Agent:
                                   specification=payload.specification)
             with suppress(Exception):
                 await self.record_history(job, workspace, progress)
-            self.write_status(job_id, "generated", **kept)
+            self.write_status(job_id, "generated", checks={"sources": "passed"}, **kept)
             progress.record("command", "受け取り検査を通りました。", key="check", state="done")
             progress.record("status", "再検査で受け取り条件を満たしたため、生成を完了にしました。"
                                       "実行管理タブの「プレビューを開始」で動かして確かめてください。")
@@ -1805,6 +1894,10 @@ def create_agent(settings=None):
     async def generate(payload: GenerationInput):
         return await agent.start_generation(payload)
 
+    @app.post("/jobs/from-source", status_code=202)
+    async def generate_from_source(payload: GenerationFromSourceInput):
+        return await agent.start_generation(payload)
+
     @app.get("/jobs/{job_id}")
     async def job(job_id: UUID):
         return agent.job_status(job_id)
@@ -1835,30 +1928,64 @@ def create_agent(settings=None):
     async def attachment_list(project_id: UUID):
         return {"attachments": attachments.listing(agent.workspace_path(project_id))}
 
+    @app.post("/gemini-media/{kind}")
+    async def gemini_media(kind: Literal["pdf", "voice"], payload: GeminiMediaInput):
+        from backend.core.gemini_pdf import extract_pdfs_with
+        from backend.core.gemini_voice import transcribe_with
+        from backend.worker.gemini_agent import configured_client
+        files = payload.decoded()
+        agent.active_source_analyses += 1
+        try:
+            async with asyncio.timeout(65):
+                if kind == "pdf":
+                    return await extract_pdfs_with(files, configured_client, settings.gemini_model)
+                if len(files) != 1:
+                    raise HTTPException(422, "音声を1件指定してください。")
+                return {"text": await transcribe_with(files[0], configured_client, settings.gemini_model)}
+        finally:
+            agent.active_source_analyses -= 1
+
+    @app.post("/purpose-draft")
+    async def purpose_draft(payload: PurposeDraftInput, provider: Provider):
+        agent.active_source_analyses += 1
+        try:
+            async with asyncio.timeout(65):
+                return await structured_reply(agent, provider, PurposeDraft, PURPOSE_DRAFT_INSTRUCTION, purpose_context(payload))
+        except Exception as exc:
+            logger.warning("purpose_draft_failed provider=%s exception=%s", provider, type(exc).__name__)
+            raise HTTPException(503, "目的の下書きを作成できませんでした。テナントのAI設定を確認してください。") from None
+        finally:
+            agent.active_source_analyses -= 1
+
     @app.get("/projects/{project_id}/interview")
     async def interview_status(project_id: UUID,
-                               provider: Literal["codex", "gemini"] = "codex"):
+                               provider: Provider = "codex"):
         return agent.interview_status(project_id, provider)
 
     @app.post("/projects/{project_id}/interview", status_code=202)
     async def interview_start(project_id: UUID, payload: ProjectInput,
-                              provider: Literal["codex", "gemini"] = "codex"):
+                              provider: Provider = "codex"):
         return await agent.start_interview(project_id, payload, provider)
 
     @app.post("/projects/{project_id}/interview/answer")
     async def interview_answer(project_id: UUID, payload: InterviewAnswer,
-                               provider: Literal["codex", "gemini"] = "codex"):
+                               provider: Provider = "codex"):
         return await agent.answer_interview(project_id, payload, provider)
 
     @app.post("/projects/{project_id}/interview/cancel")
     async def interview_cancel(project_id: UUID,
-                               provider: Literal["codex", "gemini"] = "codex"):
+                               provider: Provider = "codex"):
         return await agent.cancel_interview(project_id, provider)
 
     @app.post("/projects/{project_id}/attachments")
     async def attachment_add(project_id: UUID, payload: AttachmentInput):
-        with agent.acquire_storage_lock(project_id):
-            return agent.add_attachment(project_id, payload)
+        try:
+            with agent.acquire_storage_lock(project_id):
+                return agent.add_attachment(project_id, payload)
+        except (OSError, ValueError) as exc:
+            logger.warning("attachment_storage_failed project=%s error=%s errno=%s",
+                           project_id, type(exc).__name__, getattr(exc, "errno", None))
+            raise HTTPException(503, attachments.UPLOAD_STORAGE_UNAVAILABLE) from None
 
     @app.post("/projects/{project_id}/attachments/remove")
     async def attachment_remove(project_id: UUID, payload: AttachmentRemoval):
@@ -1910,9 +2037,60 @@ def create_agent(settings=None):
                 for name, content in payload.files.items():
                     target = staged / name
                     target.parent.mkdir(parents=True, exist_ok=True)
-                    target.write_bytes(content.encode())
+                    target.write_bytes(artifact_bytes(name, content))
                 staged.rename(workspace)
         return {"status": "imported"}
+
+    @app.post("/projects/{project_id}/analyze-sources")
+    async def analyze_sources(project_id: UUID, payload: SourceAnalysisInput):
+        started = time.monotonic()
+        logger.info("source_analysis_started project_id=%s provider=%s", project_id, payload.provider)
+        agent.active_source_analyses += 1
+        try:
+            if payload.review:
+                from backend.domain.spec_review import INSTRUCTION, ReviewResult
+                review_model = payload.model or getattr(settings, f"{payload.provider}_model")
+                async with asyncio.timeout(SOURCE_ANALYSIS_TIMEOUT):
+                    try:
+                        result = await structured_reply(agent, payload.provider, ReviewResult, INSTRUCTION, payload.context,
+                                                        model=review_model)
+                    except SourceAnalysisFormatError as exc:
+                        if str(exc) == "blocked_response":
+                            raise
+                        logger.warning("review_format_retry project_id=%s provider=%s issue=%s",
+                                       project_id, payload.provider, str(exc))
+                        retry = INSTRUCTION + "\n前回は形式エラーでした。要点を絞り、JSON内の改行をエスケープし、必ず最後まで閉じてください。"
+                        result = await structured_reply(agent, payload.provider, ReviewResult, retry, payload.context,
+                                                        model=review_model)
+            elif payload.provider == "gemini":
+                result = await source_specification(settings.gemini_model, payload)
+            else:
+                results = []
+                async with asyncio.timeout(SOURCE_ANALYSIS_TIMEOUT):
+                    for batch in source_analysis_batches(payload):
+                        answer = await structured_reply(agent, payload.provider, SourceSpecification,
+                                                        SOURCE_SPECIFICATION_INSTRUCTION, batch)
+                        paths = {source["path"] for source in json.loads(batch)["sources"]}
+                        results.append(parse_source_specification(answer, "", paths))
+                result = merge_source_specifications(results)
+        except Exception as exc:
+            status = failure_status(exc)
+            reason = {400: "request", 401: "auth", 403: "auth", 404: "model", 429: "quota",
+                      500: "provider_busy", 502: "provider_busy", 503: "provider_busy",
+                      504: "timeout"}.get(status) or interview_failure_code(exc)
+            if status is None and (type(exc).__name__ in {"DefaultCredentialsError", "RefreshError", "KeyError"}
+                                   or (os.getenv("GEMINI_API_BACKEND") == "developer" and not os.getenv("GEMINI_API_KEY"))):
+                reason = "auth"
+            logger.warning("source_analysis_failed project_id=%s provider=%s reason=%s http_status=%s exception=%s",
+                           project_id, payload.provider, reason, status, type(exc).__name__)
+            raise HTTPException(503, {"reason": reason}) from None
+        finally:
+            agent.active_source_analyses -= 1
+        logger.info("source_analysis_completed project_id=%s elapsed_ms=%d",
+                    project_id, (time.monotonic() - started) * 1000)
+        if payload.review:
+            return {**result.model_dump(), "model": review_model}
+        return result.model_dump()
 
     @app.get("/projects/{project_id}/archive")
     async def archive(project_id: UUID):

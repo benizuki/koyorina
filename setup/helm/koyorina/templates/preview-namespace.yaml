@@ -14,11 +14,29 @@ metadata:
 automountServiceAccountToken: false
 ---
 apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata: {name: "{{ .Release.Name }}-preview-db-service-reader"}
+rules:
+  - apiGroups: [""]
+    resources: [services]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata: {name: "{{ .Release.Name }}-preview-db-service-reader"}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: "{{ .Release.Name }}-preview-db-service-reader"}
+subjects:
+  - {kind: ServiceAccount, name: "{{ .Release.Name }}-preview-controller", namespace: "{{ .Release.Name }}-preview"}
+---
+apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
   name: {{ .Release.Name }}-preview-controller
   namespace: {{ .Release.Name }}-preview
 rules:
+  - apiGroups: ["networking.k8s.io"]
+    resources: [networkpolicies]
+    verbs: [get, create, patch, delete]
   # テナントごとの固定名PVCと、一時的な書き込みPodだけを扱う。
   - apiGroups: [""]
     resources: [services]

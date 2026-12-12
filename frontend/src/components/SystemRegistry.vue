@@ -99,15 +99,15 @@ const commands = computed(() => {
 
 <template>
   <v-card title="生成アプリのイメージ保存先">
-    <v-card-text>
-      <p class="mb-4">オンプレ・GCEのどちらからでもArtifact Registryを利用できます。変更は次のビルドから適用し、公開中の版と過去の成果物は保持します。</p>
-      <v-alert v-if="state && !state.enabled" type="info" class="mb-4">公開基盤をAnsibleで有効にしてから、接続確認とビルドを実行してください。</v-alert>
-      <v-alert v-if="error" type="error" class="mb-4">{{ error }}</v-alert>
-      <v-alert v-if="message" type="success" class="mb-4">{{ message }}</v-alert>
+    <v-card-text class="settings-flow">
+      <p>オンプレ・GCEのどちらからでもArtifact Registryを利用できます。変更は次のビルドから適用し、公開中の版と過去の成果物は保持します。</p>
+      <v-alert v-if="state && !state.enabled" type="info">公開基盤をAnsibleで有効にしてから、接続確認とビルドを実行してください。</v-alert>
+      <v-alert v-if="error" type="error">{{ error }}</v-alert>
+      <v-alert v-if="message" type="success">{{ message }}</v-alert>
       <v-select v-model="form.kind" label="保存先" :items="[{ title: '内部Registry', value: 'private', props: { disabled: state?.environment.kind !== 'private' } }, { title: 'Artifact Registry（WIF）', value: 'artifact', props: { disabled: composeRegistry } }]" />
       <template v-if="!artifact">
         <p v-if="composeRegistry" class="meta">Compose版はローカルRegistryを使います。接続先・ユーザー名・パスワードは空欄のままで利用できます。</p>
-        <div class="form">
+        <div class="settings-fields">
           <v-text-field v-model="form.host" class="wide" label="内部Registryの接続先" :placeholder="state?.environment.host" hint="ホスト名:ポート。空欄ならAnsibleの接続設定を使用します。" persistent-hint />
           <v-text-field v-model="form.username" label="ユーザー名" autocomplete="off" />
           <v-text-field v-model="form.password" type="password" label="パスワード" autocomplete="new-password" :hint="form.password_configured ? '登録済み。空欄なら保存済みのパスワードを保持します。' : '接続先を指定する場合は入力してください。'" persistent-hint />
@@ -116,11 +116,11 @@ const commands = computed(() => {
         <p v-if="!composeRegistry" class="meta">Registry側のユーザー・パスワード設定、ノードの名前解決、接続先への通信許可、保存領域はAnsibleで構成してください。HTTP接続の指定は、接続テスト・公開時に全ノードのPull設定へ自動反映します。接続先の変更はAnsibleの配備設定と揃えてください。ここでRegistryのユーザーは作成されません。</p>
       </template>
       <template v-else>
-        <div class="form">
+        <div class="settings-fields">
           <v-text-field v-model="form.host" class="wide" label="Artifact Registryのリポジトリ" placeholder="asia-northeast1-docker.pkg.dev/project-id/koyorina-apps" />
         </div>
-        <h3 class="section">Workload Identity 連携（鍵ファイルを使わずに認証します）</h3>
-        <div class="form">
+        <h3 class="section-title">Workload Identity 連携（鍵ファイルを使わずに認証します）</h3>
+        <div class="settings-fields settings-fields--three">
           <v-text-field v-model="form.wif_project_number" label="プールのプロジェクト番号" />
           <v-text-field v-model="form.wif_pool_id" label="プールID" />
           <v-text-field v-model="form.wif_provider_id" label="プロバイダーID" />
@@ -129,7 +129,7 @@ const commands = computed(() => {
         </div>
         <p class="meta">空欄なら各Kubernetes ServiceAccountのSubjectにArtifact Registryの権限を直接付与します。なりすまし方式を使う場合だけGoogle Cloudサービスアカウントを指定してください。両方に指定する場合は別々のアカウントを使います。</p>
         <v-checkbox v-model="form.scanning_enabled" label="GCPで脆弱性検査を有効化済み" />
-        <v-btn variant="text" class="mt-3" :append-icon="showGuide ? 'mdi-chevron-up' : 'mdi-chevron-down'" @click="guide">GCP側の設定手順</v-btn>
+        <v-btn variant="text" :append-icon="showGuide ? 'mdi-chevron-up' : 'mdi-chevron-down'" @click="guide">GCP側の設定手順</v-btn>
         <div v-if="showGuide" class="guide">
           <v-progress-linear v-if="identityLoading" indeterminate />
           <v-alert v-else-if="identityError" type="error" density="compact">{{ identityError }}</v-alert>
@@ -155,10 +155,7 @@ const commands = computed(() => {
 </template>
 
 <style scoped>
- .form { display: grid; grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr)); gap: var(--sp-3); margin-top: var(--sp-3); align-items: start; }
-.form .wide { grid-column: 1 / -1; }
-.section { margin-top: var(--sp-5); font-size: var(--fs-sm); font-weight: var(--fw-medium); color: var(--ink-2); }
-.guide { margin-top: var(--sp-3); padding: var(--sp-4); background: var(--surface-subtle); border: 1px solid var(--border-default); border-radius: var(--radius-md); }
+.guide { padding: var(--sp-4); background: var(--surface-subtle); border: 1px solid var(--border-default); border-radius: var(--radius-md); }
 .guide dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: var(--sp-1) var(--sp-3); font-size: var(--fs-sm); margin-top: var(--sp-3); }
 .guide dt { color: var(--ink-3); }
 .guide code { overflow-wrap: anywhere; }

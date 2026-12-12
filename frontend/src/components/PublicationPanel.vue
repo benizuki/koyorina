@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import AppSlugField from './AppSlugField.vue'
 import { useLogLines } from '@/composables/useLogLines'
 import { useClipboard } from '@/composables/useClipboard'
 import { usePublication } from '@/composables/usePublication'
@@ -10,18 +11,31 @@ const emit = defineEmits<{
   done: [result: { type: 'success' | 'error'; text: string; label: string }]
   openOperations: []
 }>()
-const { state, busy, error, logs, refresh, build, release, cancel,
+const { state, busy, error, logs, refresh, saveName, build, release, cancel,
   readLogs, readDockerfile, selectDetails, detailBuildId, dockerfile,
   logsBusy, dockerfileBusy, logsError, dockerfileError } = usePublication(props.projectId)
 const { copy } = useClipboard()
 const detailTab = ref('logs'), logView = ref<HTMLElement>(), followLogs = ref(true)
+const historyTab = ref('builds')
+const eventLabels: Record<string, string> = {
+  release: 'デプロイ版を登録', publish: '版を適用', start: '起動', stop: '停止', delete: '公開アプリを削除',
+}
+const historyDate = (value: string) => new Date(value).toLocaleString('ja-JP')
 const confirmBuild = ref(false), confirmDeploy = ref(false)
 const lines = useLogLines(logs)
-const imageRepository = computed(() => state.value?.registry_host
-  ? `${state.value.registry_host.replace(/\/$/, '')}/${props.projectId}` : '')
+const slug = ref(''), editingName = ref(false)
+watch(() => state.value?.app_slug, value => { slug.value = value ?? '' })
+async function saveSlug() {
+  await saveName(slug.value)
+  if (!error.value) editingName.value = false
+}
+const registry = computed(() => state.value?.registry_host?.replace(/\/$/, '') ?? '')
+const imageRepository = computed(() => registry.value && state.value?.image_name
+  ? `${registry.value}/${state.value.image_name}` : registry.value)
+// 履歴はプロジェクトごとに取得済み。識別名の変更前や UUID 時代のビルドも同じ保存先なら選択できる。
 const currentRegistryBuilds = computed(() => state.value?.builds.filter(item =>
   item.registry_kind === state.value?.registry_kind &&
-  item.image.startsWith(`${imageRepository.value}:`)) ?? [])
+  item.image.slice(0, item.image.lastIndexOf('/')) === registry.value) ?? [])
 const detailBuild = computed(() => currentRegistryBuilds.value.find(item => item.id === detailBuildId.value))
 const detailActive = computed(() => !!detailBuild.value && ['queued', 'building', 'pushing'].includes(detailBuild.value.status))
 watch(() => currentRegistryBuilds.value[0]?.id, id => { void selectDetails(id) })
@@ -126,8 +140,20 @@ watch(detailTab, tab => { if (tab === 'logs') void readLogs() })
 onUnmounted(() => { disposed = true; if (timer) clearInterval(timer) })
 </script>
 <template>
-  <div>
+  <div class="publication-panel">
     <v-alert v-if="error" type="error" variant="tonal" class="mb-3">{{ error }}</v-alert>
+    <template v-if="state">
+      <form v-if="!state.app_slug || editingName" class="name-form mb-4" @submit.prevent="saveSlug">
+        <AppSlugField v-model="slug" class="release-select" :disabled="readonly || busy" />
+        <v-btn type="submit" variant="outlined" :disabled="readonly || busy || !slug">識別名を保存</v-btn>
+        <v-btn v-if="state.app_slug" variant="text" :disabled="busy" @click="slug = state.app_slug; editingName = false">キャンセル</v-btn>
+        <p class="meta">次回のビルドと新規作成するDBに使用します。既存のイメージとDBの名前は変わりません。</p>
+      </form>
+      <div v-else class="status-row mb-3">
+        <span>アプリ識別名　<strong>{{ state.app_slug }}</strong></span>
+        <v-btn size="small" variant="text" :disabled="readonly || busy" @click="editingName = true">変更</v-btn>
+      </div>
+    </template>
     <v-alert v-if="state && !state.enabled" type="info" variant="tonal">公開機能は無効です。管理者に実行基盤の設定を依頼してください。</v-alert>
     <template v-else-if="state">
       <div class="status-row mb-4">
@@ -143,7 +169,7 @@ onUnmounted(() => { disposed = true; if (timer) clearInterval(timer) })
         <span v-if="selectedVersion">選択中：{{ generationStamp(selectedVersion) }}</span>
         <v-btn v-if="versions.length > 1" variant="outlined" :disabled="readonly || busy"
           @click="pickingVersion = !pickingVersion">{{ pickingVersion ? '版の選択を閉じる' : '別の版を選ぶ' }}</v-btn>
-        <v-btn :disabled="readonly || busy || active || !generationId || !state?.registry_host" color="primary"
+        <v-btn :disabled="readonly || busy || active || editingName || !state.image_name || !generationId || !state.registry_host" color="primary"
           @click="confirmBuild = true">ビルド・Push</v-btn>
       </div>
       <div v-if="pickingVersion" class="versions mb-3">
@@ -154,6 +180,7 @@ onUnmounted(() => { disposed = true; if (timer) clearInterval(timer) })
       <p v-if="!versions.length" class="tip mb-3">ビルドできる生成版がありません。生成を完了してください。</p>
       <div class="mt-4">
         <h3 class="mb-3">デプロイ</h3>
+        <p class="meta mb-3">ビルド・Push後に「デプロイ」で運用対象の版を登録し、「公開アプリ運用」で起動します。</p>
         <div class="deploy-selection">
           <v-select v-if="releaseChoices.length" v-model="releaseBuildId" :items="releaseChoices"
             class="release-select" label="ビルド済みの版" hide-details :disabled="readonly || busy" />
@@ -168,17 +195,6 @@ onUnmounted(() => { disposed = true; if (timer) clearInterval(timer) })
       </div>
       <p class="meta text-break my-3">保存先：{{ state.registry_kind === 'artifact' ? 'Artifact Registry' : state.registry_kind === 'private' ? '内部Registry' : '未設定' }}{{ imageRepository ? ` · ${imageRepository}` : '' }}</p>
       <p v-if="state.scanning_enabled" class="meta mb-3">保存先で脆弱性検査が有効です。</p>
-      <h3 class="mb-3">ビルド履歴</h3>
-      <p v-if="!currentRegistryBuilds.length" class="meta mb-3">現在の保存先で作成したビルドはありません。</p>
-      <v-list>
-        <v-list-item v-for="item in currentRegistryBuilds" :key="item.id" :title="`生成版 ${item.revision} · ${states[item.status]}`" :subtitle="`${new Date(item.created_at).toLocaleString()} · ${item.duration_seconds}秒`">
-          <p v-if="item.error">{{ item.error }}</p>
-          <p v-if="item.digest" class="text-break">{{ item.image.split(':').slice(0, -1).join(':') }}@{{ item.digest }}</p>
-          <v-btn v-if="item.digest" size="small" variant="text" @click="copy('docker pull ' + item.image.slice(0, item.image.lastIndexOf(':')) + '@' + item.digest)">Pullコマンドをコピー</v-btn>
-          <v-btn v-if="['queued', 'building', 'pushing'].includes(item.status)" size="small" variant="text" :disabled="readonly || busy" @click="cancelBuild(item.id)">中止</v-btn>
-          <span v-if="item.status === 'succeeded'" class="meta">デプロイ候補</span>
-        </v-list-item>
-      </v-list>
       <v-card variant="outlined" class="pa-4 my-3">
         <h3 class="mb-2">{{ detailBuild ? `直近のビルド：生成版 ${detailBuild.revision} · ${new Date(detailBuild.created_at).toLocaleString('ja-JP')}` : '次のビルド' }}</h3>
         <v-tabs v-model="detailTab" class="mb-3">
@@ -207,12 +223,47 @@ onUnmounted(() => { disposed = true; if (timer) clearInterval(timer) })
           <p class="meta mt-2">VueのフロントエンドとFastAPIのバックエンドをビルドします。このDockerfileは読み取り専用です。</p>
         </div>
       </v-card>
-      <h3 class="mb-3">デプロイ履歴</h3>
-      <v-list class="deploy-history"><v-list-item v-for="(event, index) in state.history" :key="index" :title="event.action === 'stop' ? '停止' : event.action === 'release' ? 'デプロイ版を登録' : '版の適用'" :subtitle="`${new Date(event.at).toLocaleString()} · ${event.build_id ?? ''}`" /></v-list>
+      <v-card variant="outlined" class="history pa-4 mt-4">
+        <v-tabs v-model="historyTab" aria-label="公開履歴" show-arrows>
+          <v-tab value="builds">ビルド履歴</v-tab>
+          <v-tab value="deployments">デプロイ履歴</v-tab>
+        </v-tabs>
+        <template v-if="historyTab === 'builds'">
+          <p v-if="!currentRegistryBuilds.length" class="meta mt-4">現在の保存先で作成したビルドはありません。</p>
+          <ul v-else aria-label="ビルド履歴">
+            <li v-for="item in currentRegistryBuilds" :key="item.id">
+              <div class="history-heading">
+                <strong>生成版 {{ item.revision }} · {{ states[item.status] ?? item.status }}</strong>
+                <span class="meta">{{ historyDate(item.created_at) }} · {{ item.duration_seconds }}秒</span>
+              </div>
+              <p v-if="item.error" class="text-error">{{ item.error }}</p>
+              <p v-if="item.digest">{{ item.image.slice(0, item.image.lastIndexOf(':')) }}@{{ item.digest }}</p>
+              <div v-if="item.digest || activeStates.has(item.status)" class="detail-actions">
+                <v-btn v-if="item.digest" size="small" variant="text" prepend-icon="mdi-content-copy"
+                  @click="copy('docker pull ' + item.image.slice(0, item.image.lastIndexOf(':')) + '@' + item.digest)">Pullコマンドをコピー</v-btn>
+                <v-btn v-if="activeStates.has(item.status)" size="small" variant="text" :disabled="readonly || busy" @click="cancelBuild(item.id)">中止</v-btn>
+                <span v-if="item.status === 'succeeded'" class="meta">デプロイ候補</span>
+              </div>
+            </li>
+          </ul>
+        </template>
+        <template v-else>
+          <p v-if="!state.history.length" class="meta mt-4">デプロイ履歴はありません。</p>
+          <ul v-else aria-label="デプロイ履歴">
+            <li v-for="(event, index) in state.history" :key="index">
+              <div class="history-heading">
+                <strong>{{ eventLabels[event.action] ?? event.action }}</strong>
+                <span class="meta">{{ historyDate(event.at) }}</span>
+              </div>
+              <p v-if="event.build_id">ビルドID　{{ event.build_id }}</p>
+            </li>
+          </ul>
+        </template>
+      </v-card>
     </template>
     <v-dialog v-model="confirmBuild" max-width="520">
       <v-card title="ビルド・Pushしますか？">
-        <v-card-text>選択した{{ selectedVersion ? generationStamp(selectedVersion) : '生成版' }}をビルドし、RegistryへPushします。ビルド完了だけではデプロイ版は変わりません。</v-card-text>
+        <v-card-text>選択した{{ selectedVersion ? generationStamp(selectedVersion) : '生成版' }}をビルドし、RegistryへPushします。公開アプリ運用に登録するには、完了後に「デプロイ」を押してください。</v-card-text>
         <v-card-actions><v-spacer /><v-btn variant="text" @click="confirmBuild = false">戻る</v-btn>
           <v-btn color="primary" :disabled="readonly || busy || !generationId" @click="confirmStartBuild">ビルド・Push</v-btn></v-card-actions>
       </v-card>
@@ -229,6 +280,8 @@ onUnmounted(() => { disposed = true; if (timer) clearInterval(timer) })
 </template>
 
 <style scoped>
+.name-form { display: flex; flex-wrap: wrap; align-items: flex-start; gap: var(--sp-3); }
+.name-form p { flex-basis: 100%; }
 .status-row, .deploy-selection { display: flex; align-items: center; gap: var(--sp-3); flex-wrap: wrap; }
 .release-select { flex: 1 1 20rem; max-width: 34rem; }
 .version-selection, .versions { display: flex; align-items: center; gap: var(--sp-3); flex-wrap: wrap; }
@@ -243,6 +296,14 @@ onUnmounted(() => { disposed = true; if (timer) clearInterval(timer) })
 .line--warn { color: var(--text-warn); }
 .line--ready { color: var(--text-brand); }
 .line--info { color: var(--ink-3); }
-.deploy-history :deep(.v-list-item-title) { font-size: var(--fs-sm); }
-.deploy-history :deep(.v-list-item-subtitle) { font-size: var(--fs-xs); }
+.publication-panel h3 { font-size: var(--fs-lg); }
+.publication-panel :deep(.v-tab), .publication-panel :deep(.v-btn--size-small),
+.detail-actions :deep(.v-label), .history { font-size: var(--fs-sm); }
+.publication-panel .meta { font-size: var(--fs-xs); color: var(--ink-3); }
+.history ul { list-style: none; padding: 0; }
+.history li { display: grid; gap: var(--sp-2); padding: var(--sp-4) 0; overflow-wrap: anywhere; line-height: var(--lh-normal); }
+.history li + li { border-top: 1px solid var(--border-subtle); }
+.history li:last-child, .history .detail-actions { padding-bottom: 0; margin-bottom: 0; }
+.history-heading { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: var(--sp-2); }
+.history-heading strong { font-size: var(--fs-md); }
 </style>

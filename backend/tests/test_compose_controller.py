@@ -64,13 +64,17 @@ def test_agent_url_must_be_a_plain_compose_service():
             compose_settings(agent_url=url)
 
 
-def test_a_job_is_relayed_to_the_resident_agent_with_its_token(agent):
+@pytest.mark.parametrize(("source", "path"), [(False, "/jobs"), (True, "/jobs/from-source")])
+def test_a_job_is_relayed_to_the_resident_agent_with_its_token(agent, source, path):
     provisioner = ComposeProvisioner(compose_settings())
     user = uuid4()
-    result = asyncio.run(provisioner.wait_and_start(user, TENANT, {"job_id": str(uuid4())}, "codex"))
+    payload = {"job_id": str(uuid4())}
+    if source:
+        payload["source_bundle"] = {"files": [{"path": "backend/main.py", "content": "imported"}]}
+    result = asyncio.run(provisioner.wait_and_start(user, TENANT, payload, "codex"))
     assert result == {"status": "queued"}
     request = agent[-1]
-    assert (request.method, str(request.url)) == ("POST", "http://agent:8080/jobs")
+    assert (request.method, request.url.path) == ("POST", path)
     assert request.headers["authorization"] == "Bearer " + AGENT_TOKEN
 
 

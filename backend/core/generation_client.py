@@ -13,23 +13,29 @@ def notice(response) -> str:
     try:
         payload = response.json()
         message = payload.get("error") or payload.get("detail")
-    except ValueError:
+    except (ValueError, AttributeError):
         return WAITING
     return message if isinstance(message, str) and 0 < len(message) <= 600 else WAITING
 
 
-async def controller(settings, user_id, method, path, body=None, *, tenant_id=None):
+async def controller(settings, user_id, method, path, body=None, *, tenant_id=None, timeout=55):
     if not settings.codex_controller_url:
         raise HTTPException(503, "AppGenの実行環境が未設定です。管理者に設定を依頼してください。")
     identity = str(UUID(user_id))
     prefix = f"/tenants/{UUID(str(tenant_id))}/users/{identity}" if tenant_id else f"/users/{identity}"
     try:
-        async with httpx.AsyncClient(timeout=55, trust_env=False) as client:
+        async with httpx.AsyncClient(timeout=timeout, trust_env=False) as client:
             response = await client.request(method, f"{settings.codex_controller_url}{prefix}{path}",
                 headers={"Authorization": "Bearer " + settings.codex_controller_token.get_secret_value()}, json=body)
         if response.status_code == 409:
             raise HTTPException(409, notice(response))
+        if response.status_code == 422 and method == "POST" and path.endswith("/attachments"):
+            raise HTTPException(422, notice(response))
         if response.status_code == 404:
+            if method == "POST" and path == "/jobs/start-from-source":
+                raise HTTPException(409, "稼働中のAppGenコントローラーは、取り込んだコードからの変更依頼に対応していません。")
+            if method == "POST" and path.endswith("/analyze-sources"):
+                raise HTTPException(503, "AppGenコントローラーがZIPのAI分析に対応していません。稼働中の版を確認してください。")
             raise HTTPException(404, "生成履歴が見つかりません。")
         if response.status_code == 503:
             raise HTTPException(503, notice(response))

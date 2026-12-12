@@ -17,7 +17,7 @@ from backend.domain.generation import (artifact_path_is_allowed, code_bundle_fro
                                        scaffold_files, validation_failure_code)
 from backend.domain.interview import INTERVIEW_ERRORS
 from backend.domain.projects import ProjectInput, specification
-from backend.worker.agent import Agent, AgentSettings, GenerationInput, create_agent, token_counts
+from backend.worker.agent import Agent, AgentSettings, GenerationFromSourceInput, GenerationInput, create_agent, token_counts
 from backend.worker.controller import LLM_ANNOTATION, ControllerSettings, resources
 from backend.domain.preview import dependency_digest
 from backend.tests.test_projects import INPUT
@@ -148,7 +148,7 @@ def settings(tmp_path):
     return AgentSettings(_env_file=None, user_id=uuid4(), token="test-only-" + "x" * 40, root=tmp_path)
 
 
-@pytest.mark.parametrize("path", ["../auth.json", "/etc/passwd", "backend/../../secret.py", ".env", "backend/.env.json", "backend//main.py", "backend\\main.py", "Dockerfile", "frontend/x.svg"])
+@pytest.mark.parametrize("path", ["../auth.json", "/etc/passwd", "backend/../../secret.py", ".env", "backend/.env.json", "backend//main.py", "backend\\main.py", "Dockerfile", "frontend/x.exe"])
 def test_artifact_paths_rejected(path):
     with pytest.raises(ValueError):
         SourceFile(path=path, content="{}")
@@ -163,7 +163,7 @@ def test_common_safe_source_paths_allowed(path):
 def test_validation_failure_is_classified_without_source_content():
     secret_source = "TOP_SECRET_GENERATED_SOURCE"
     with pytest.raises(ValidationError) as error:
-        CodeBundle.model_validate({"files": [{"path": "frontend/unsafe.svg", "content": secret_source}]})
+        CodeBundle.model_validate({"files": [{"path": "frontend/unsafe.exe", "content": secret_source}]})
     assert validation_failure_code(error.value) == "validation_files"
     assert secret_source not in validation_failure_code(error.value)
 
@@ -262,10 +262,169 @@ def test_local_zip_bundle_strips_root_and_ignores_local_outputs():
     assert "never-store" not in bundle.model_dump_json()
 
 
+def test_external_zip_accepts_shell_sources_and_nested_fastapi_layout():
+    sources = {item["path"]: item["content"] for item in BUNDLE["files"]}
+    entries = {
+        "Frontend/package.json": sources["frontend/package.json"],
+        "Frontend/index.html": "<title>Inventory</title>",
+        "Frontend/src/App.vue": sources["frontend/src/App.vue"],
+        "backend/app/main.py": sources["backend/main.py"],
+        "backend/pyproject.toml": PYPROJECT,
+        "backend/run_server.sh": "#!/bin/sh\nexec uvicorn app.main:app\n",
+        "deploy/Caddyfile": ":80 { reverse_proxy api:8000 }",
+        "deploy/nginx/app.conf.example": "server { listen 80; }",
+    }
+    bundle = code_bundle_from_zip(zipped(entries, root="inventory-main"), external_app=True)
+    imported = {item.path: item.content for item in bundle.files}
+    assert imported["backend/run_server.sh"] == entries["backend/run_server.sh"]
+    assert imported["deploy/nginx/app.conf.example"] == entries["deploy/nginx/app.conf.example"]
+    assert imported["frontend/src/App.vue"] == entries["Frontend/src/App.vue"]
+    assert imported["backend/app/main.py"] == entries["backend/app/main.py"]
+    assert imported["backend/main.py"] == "from backend.app.main import app\n"
+    assert imported["pyproject.toml"] == PYPROJECT
+
+
+def test_generation_starts_with_zip_contents_and_keeps_attachments(tmp_path, monkeypatch):
+    cfg = settings(tmp_path)
+    agent = Agent(cfg)
+    payload = GenerationFromSourceInput(job_id=uuid4(), project_id=uuid4(),
+                                      specification=ProjectInput(**INPUT), generator="gemini",
+                                      instruction="備品台帳を検索できるようにする", source_bundle=BUNDLE)
+    workspace = agent.workspace_path(payload.project_id)
+    (workspace / "attachments").mkdir(parents=True)
+    (workspace / "attachments" / "notes.txt").write_text("reference", encoding="utf-8")
+    (workspace / "previous.txt").write_text("previous workspace", encoding="utf-8")
+    agent.remember_thread(payload.project_id, "old-thread")
+    recorded = []
+
+    async def record(root, project_id, work, *args, **kwargs):
+        recorded.append((work / "frontend/src/App.vue").read_text(encoding="utf-8"))
+        return "ed2a59e91"
+
+    async def edit(request, work, progress, **kwargs):
+        assert request.instruction == payload.instruction
+        assert not agent.thread_state(payload.project_id)
+        assert not (work / "previous.txt").exists()
+        assert (work / "backend/main.py").is_file()
+        assert (work / "attachments" / "sent" / str(payload.job_id) / "notes.txt").read_text() == "reference"
+        (work / "frontend/src/App.vue").write_text("<template><p>検索</p></template>", encoding="utf-8")
+        return {}
+
+    monkeypatch.setattr(agent, "acquire_storage_lock", lambda _: io.BytesIO())
+    monkeypatch.setattr(agent, "gemini_phased", edit)
+    monkeypatch.setattr("backend.worker.agent.code_history.record", record)
+
+    async def run():
+        await agent.start_generation(payload)
+        await agent.task
+        assert agent.job_status(payload.job_id)["status"] == "generated"
+        await agent.close()
+
+    asyncio.run(run())
+    backup = agent.job_path(payload.job_id) / "workspace-before-import"
+    assert (backup / "previous.txt").read_text() == "previous workspace"
+    assert recorded == ["<template><p>台帳</p></template>", "<template><p>検索</p></template>"]
+
+
+def test_source_analysis_splits_large_input_and_merges_gemini_results(monkeypatch):
+    from backend.domain.source_specification import SourceAnalysisInput
+    from backend.worker import gemini_agent
+
+    active = peak = 0
+    seen = set()
+
+    class Gemini:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_):
+            pass
+
+        @property
+        def models(self):
+            return self
+
+        async def generate_content(self, *, model, contents, config):
+            nonlocal active, peak
+            assert model == "gemini-3.8-flash"
+            assert config.thinking_config.thinking_level == "LOW"
+            assert config.max_output_tokens == 6144
+            sources = json.loads(contents)["sources"]
+            assert sum(len(item["content"]) for item in sources) <= 36_000
+            seen.update(item["path"] for item in sources)
+            active += 1
+            peak = max(active, peak)
+            await asyncio.sleep(0)
+            active -= 1
+            return SimpleNamespace(text=json.dumps({
+                "requirements": [{"statement": "利用者は在庫を確認できる。", "sources": [sources[0]["path"]]}],
+                "review_notes": ["利用者権限の詳細は追加確認が必要です。"],
+            }))
+
+    monkeypatch.setattr(gemini_agent, "configured_client", lambda: SimpleNamespace(aio=Gemini()))
+    files = [{"path": f"backend/module{index}.py", "content": "sample\n" * 2857} for index in range(5)]
+    payload = SourceAnalysisInput(context=json.dumps({"sources": files, "detected": []}))
+    result = asyncio.run(gemini_agent.source_specification("gemini-3.8-flash", payload))
+    assert seen == {file["path"] for file in files}
+    assert peak == 3
+    assert len(result.requirements) == len(result.review_notes) == 1
+
+
+def test_source_analysis_retries_truncated_json_and_accepts_grounded_entries(monkeypatch, caplog):
+    from backend.domain.source_specification import SourceAnalysisInput
+    from backend.worker import gemini_agent
+
+    calls = []
+    unknown_source = "backend/unknown.py"
+    sensitive_response = "model-body-must-not-enter-logs"
+    source = "backend/main.py"
+
+    class Gemini:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_):
+            pass
+
+        @property
+        def models(self):
+            return self
+
+        async def generate_content(self, *, model, contents, config):
+            calls.append(config)
+            assert model == "gemini-4-neon"
+            assert json.loads(contents)["sources"][0]["path"] == source
+            if len(calls) == 1:
+                return SimpleNamespace(text='{"requirements": ["' + sensitive_response,
+                                       candidates=[SimpleNamespace(finish_reason="MAX_TOKENS")])
+            return SimpleNamespace(text=None, parsed={
+                "requirements": [
+                    {"statement": "利用者は在庫を確認できる。", "sources": f"./{source}", "extra": True},
+                    {"statement": "実装中に見つからない要件です。", "sources": [unknown_source]},
+                ],
+                "review_notes": None,
+            }, candidates=[SimpleNamespace(finish_reason="STOP")])
+
+    monkeypatch.setattr(gemini_agent, "configured_client", lambda: SimpleNamespace(aio=Gemini()))
+    payload = SourceAnalysisInput(context=json.dumps({"sources": [{"path": source, "content": "# Inventory"}]}))
+    result = asyncio.run(gemini_agent.source_specification("gemini-4-neon", payload))
+    assert len(calls) == 2
+    assert calls[0].max_output_tokens < calls[1].max_output_tokens
+    assert "最大6件" in calls[1].system_instruction
+    assert len(result.requirements) == 1 and result.requirements[0].sources == [source]
+    assert result.review_notes == []
+    assert "issue=malformed_json finish=MAX_TOKENS" in caplog.text
+    assert sensitive_response not in caplog.text
+
+
 @pytest.mark.parametrize("path", ["../outside.py", "/absolute.py", "backend\\main.py"])
 def test_local_zip_rejects_unsafe_paths(path):
+    # zipfile on Windows normalizes a backslash while writing ZipInfo.
+    data = zipped({path.replace("\\", "/"): "pass\n"}, root="")
+    if "\\" in path:
+        data = data.replace(path.replace("\\", "/").encode(), path.encode())
     with pytest.raises(ValueError, match="安全でない"):
-        code_bundle_from_zip(zipped({path: "pass\n"}, root=""))
+        code_bundle_from_zip(data)
 
 
 def test_local_zip_rejects_symlink():
@@ -840,7 +999,7 @@ def test_fixed_kubernetes_isolation():
     assert pod["securityContext"]["runAsNonRoot"] is True
     assert pod["nodeSelector"] == {"kubernetes.io/hostname": "k3s-agent-2", "kubernetes.io/arch": "amd64"}
     assert pod["securityContext"]["seccompProfile"] == {
-        "type": "Localhost", "localhostProfile": "koyorina/codex-bwrap-amd64-v1.json"}
+        "type": "Localhost", "localhostProfile": "koyorina/codex-bwrap-amd64-v2.json"}
     assert pod["containers"][0]["securityContext"]["allowPrivilegeEscalation"] is False
     assert not any("hostPath" in volume for volume in pod["volumes"])
     # 監査相関IDを含む。秘密はtokenのみで、値は直接書かない。
@@ -1247,6 +1406,8 @@ def test_failing_checks_come_back_as_a_repair_turn_with_the_real_output(tmp_path
         await agent.start_generation(payload)
         await agent.task
         assert agent.job_status(payload.job_id)["status"] == "generated"
+        review = agent.job_status(payload.job_id)["checks"]["review"]
+        assert review["requirements"] == len(payload.specification.requirements)
         prompts = [p["input"][0]["text"] for m, p in agent.bridge.calls if m == "turn/start"]
         # 宣言・実装・修正2回。
         assert len(prompts) == 4
@@ -2172,8 +2333,8 @@ def test_the_guide_states_every_acceptance_rule():
     """
     from backend.domain import generation
     from backend.domain.workspace_tools import MAX_FILE_BYTES
-    guide = (Path(generation.__file__).resolve().parents[1] / "conventions" / "AGENTS.md").read_text()
-    for suffix in generation.ALLOWED_SUFFIXES:
+    guide = generation.conventions(with_skills=False)
+    for suffix in generation.ALLOWED_SUFFIXES | generation.BINARY_SUFFIXES:
         assert f"`{suffix}`" in guide, suffix
     for name in generation.DENIED_FILENAMES | generation.ALLOWED_DOTFILES:
         assert f"`{name}`" in guide, name
@@ -2253,6 +2414,43 @@ def test_controller_relays_bundle_validation_reason(monkeypatch):
             await provisioner.relay(uuid4(), 'GET', f'/jobs/{uuid4()}/bundle', tenant=uuid4())
         assert failure.value.status_code == 409 and failure.value.detail == message
     asyncio.run(check())
+
+
+@pytest.mark.parametrize(("status", "detail", "expected"), [
+    (503, {"reason": "auth"}, "認証またはアクセス権"),
+    (503, {"reason": "timeout"}, "Geminiの分析結果を時間内に受け取れませんでした"),
+    (None, None, "AppGenコントローラーがエージェントの応答を時間内に受け取れませんでした"),
+    (503, {"reason": "raw-upstream-message"}, "AppGenエージェントのログ"),
+    (404, "Not Found", "稼働中のエージェントの版"),
+])
+def test_controller_explains_source_analysis_failure(monkeypatch, status, detail, expected):
+    import base64
+    import httpx
+    import backend.worker.controller as controller_module
+    from backend.worker.controller import Provisioner
+
+    provisioner = Provisioner(ControllerSettings(token="test-only-" + "x" * 40,
+        agent_image="registry.example.com/koyorina-agent@sha256:" + "a" * 64))
+
+    async def kube(method, resource, name=""):
+        if resource == "pods":
+            return {"status": {"podIP": "10.0.0.2", "conditions": [{"type": "Ready", "status": "True"}]}}
+        return {"data": {"token": base64.b64encode(b"worker-token").decode()}}
+
+    provisioner.kube = kube
+    client = httpx.AsyncClient
+    def respond(request):
+        if status is None:
+            raise httpx.ReadTimeout("simulated relay timeout", request=request)
+        return httpx.Response(status, json={"detail": detail})
+
+    transport = httpx.MockTransport(respond)
+    monkeypatch.setattr(controller_module.httpx, "AsyncClient", lambda **kwargs: client(transport=transport, **kwargs))
+
+    with pytest.raises(HTTPException) as failure:
+        asyncio.run(provisioner.relay(uuid4(), "POST", f"/projects/{uuid4()}/analyze-sources", {}, tenant=uuid4()))
+    assert failure.value.status_code == 503 and expected in failure.value.detail
+    assert "raw-upstream-message" not in failure.value.detail
 
 
 def test_codex_model_list_is_read_in_the_app_server_shape():

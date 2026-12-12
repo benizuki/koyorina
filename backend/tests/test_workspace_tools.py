@@ -282,7 +282,7 @@ def test_a_toolchain_that_cannot_start_is_reinstalled_by_koyorina_and_never_sent
     state = native_agent(tmp_path, monkeypatch, [[NATIVE], []])
     assert state["prompts"] == []                       # モデルに直させない
     assert state["verify"] == 2 and state["installs"] == 2  # 入れ直して、もう一度検査した
-    assert ("command", "検査はすべて通りました。", "done") in state["events"]
+    assert ("command", "実施した検査は合格です。未実施の項目があります。", "done") in state["events"]
 
 
 def test_if_reinstalling_does_not_help_it_is_reported_as_an_environment_problem(tmp_path, monkeypatch):

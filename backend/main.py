@@ -18,6 +18,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from urllib.parse import urlparse
 from backend.core.request_log import configure_logging
 from backend.api.projects import router as project_router
+from backend.api.spec_review import router as spec_review_router
 from backend.api.pdf_fields import router as pdf_router
 from backend.api.sample_data import router as sample_data_router
 from backend.api.branding import router as branding_router
@@ -27,6 +28,7 @@ from backend.api.google_drive import router as google_drive_router
 from backend.api.google_oauth import router as google_oauth_router
 from backend.api.google_picker import router as google_picker_router
 from backend.api.google_internal import router as google_internal_router
+from backend.api.project_databases import router as databases_router
 from backend.api.masters import router as masters_router
 from backend.api.voice import router as voice_router
 from backend.api.codex import router as codex_router
@@ -176,16 +178,15 @@ def create_app(settings: Settings | None = None):
                                          "/api/system/login-art/light", "/api/system/login-art/dark",
                                          "/api/system/login-art/wordmark")
                                      else "audio/wav" if request.url.path == "/api/voice"
-                                     # 添付は画像・PDF・テキストが来る。中身で種類を確かめるので、
-                                     # ここは1つの形式に固定し、宣言そのものは信用しない。
-                                     else "application/octet-stream"
-                                     if request.url.path.endswith("/attachments")
                                      else "application/zip" if (request.url.path.endswith("/local-artifact")
                                                                 or request.url.path == "/api/projects/import-archive")
                                      else "application/json")
+            content_type = request.headers.get("content-type", "").split(";", 1)[0]
+            legacy_attachment = (request.method == "POST" and request.url.path.endswith("/attachments")
+                                 and content_type == "application/octet-stream")
             if request.headers.get("origin") != settings.app_origin:
                 response = JSONResponse({"error": "元の画面から操作をやり直してください。", "status_code": 403}, status_code=403)
-            elif request.headers.get("content-type", "").split(";")[0] != expected_content_type:
+            elif content_type != expected_content_type and not legacy_attachment:
                 response = JSONResponse({"error": "送信形式を確認してください。", "status_code": 415}, status_code=415)
             else:
                 response = await call_next(request)
@@ -318,6 +319,7 @@ def create_app(settings: Settings | None = None):
 
 
     app.include_router(project_router)
+    app.include_router(spec_review_router)
     app.include_router(codex_router)
     app.include_router(generation_router)
     app.include_router(preview_router)
@@ -329,6 +331,7 @@ def create_app(settings: Settings | None = None):
     app.include_router(sample_data_router)
     app.include_router(voice_router)
     app.include_router(masters_router)
+    app.include_router(databases_router)
     app.include_router(tenant_llm_router)
     app.include_router(google_drive_router)
     app.include_router(google_oauth_router)

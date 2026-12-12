@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { dayHoursLabel, periodLabels } from '@/profileLabels'
 import { computed, onMounted, ref, watch } from 'vue'
+import SpecDocuments from './SpecDocuments.vue'
 import ChatPanel from './ChatPanel.vue'
 import PreviewControls from './PreviewControls.vue'
 import PublicationPanel from './PublicationPanel.vue'
@@ -8,6 +9,7 @@ import PreviewFrame from './PreviewFrame.vue'
 import SourceBrowser from './SourceBrowser.vue'
 import { useCodex } from '@/composables/useCodex'
 import ChangeHistory from './ChangeHistory.vue'
+import { useSources } from '@/composables/useSources'
 import { useDeployments } from '@/composables/useDeployments'
 import { useDevelopmentSession } from '@/composables/useDevelopmentSession'
 import { useDoneNotice } from '@/composables/useDoneNotice'
@@ -18,15 +20,15 @@ import type { Project } from '@/types'
 const props = defineProps<{ project: Project; enabled: boolean; previewEnabled: boolean
   shellEnabled?: boolean; localCodexEnabled?: boolean; canOperatePublication?: boolean }>()
 const emit = defineEmits<{ connect: []; editSpec: []; openPublicationOperations: [];
-  saveRequirements: [requirements: string[]]; savePrompt: [prompt: string] }>()
+  saveRequirements: [requirements: string[]]; savePrompt: [prompt: string]; appImported: [project: Project] }>()
 const { jobs, loading, error, refresh, generate, sendInstruction, cancel, revalidate, revalidation,
-        downloadLocalPackage, uploadLocalArtifact } = useGeneration(props.project.id)
-const { status, refresh: refreshAccount } = useCodex()
+        downloadLocalPackage, uploadLocalArtifact, importPhase, importError, importChatId,
+        importCanSaveCode } = useGeneration(props.project.id)
+const { status, refresh: refreshAccount } = useCodex(() => props.project.tenant_id)
 // 未確定のうちは仕様から見せる。確定の操作は仕様タブにしかないので、
 // プレビューから始めると「どこで確定するのか」が分からない。
 const side = ref(props.project.status === 'draft' ? 'spec' : 'preview')
-const specSection = ref<'profile' | 'records' | 'masters' | 'requirements'>(
-  props.project.creation_profile ? 'profile' : 'records')
+const specSection = ref<'profile' | 'records' | 'masters' | 'requirements'>('profile')
 const specTable = ref(0)
 const specTables = computed(() => props.project.tables.filter(table =>
   table.kind === (specSection.value === 'masters' ? 'master' : 'record')))
@@ -58,7 +60,15 @@ function cancelPromptEdit() {
 // 状態は1か所で持つ。タブを分けても同じ実行環境を見るため。
 const preview = usePreview(props.project.id)
 const localFile = ref<File>(), localNotice = ref('')
-const { deployments: history, error: historyError, refresh: loadHistory } = useDeployments(props.project.id)
+const localInput = ref<HTMLInputElement>()
+const { deployments: history, loading: historyLoading, error: historyError, refresh: loadHistory } = useDeployments(props.project.id)
+const { download, downloading, error: downloadError } = useSources(props.project.id)
+const historyPage = ref(1)
+const pageSize = 5
+const historyStart = computed(() => (historyPage.value - 1) * pageSize)
+const visibleHistory = computed(() => history.value.slice(historyStart.value, historyStart.value + pageSize))
+const historyPages = computed(() => Math.ceil(history.value.length / pageSize))
+watch(history, () => { historyPage.value = 1 })
 // 変更履歴はファイルタブへ。いまのファイルと差分を同じ場所で見る。
 const fileView = ref<'current' | 'changes'>('current')
 const changeList = ref<InstanceType<typeof ChangeHistory>>()
@@ -123,9 +133,20 @@ async function downloadPackage() {
   localNotice.value = ''
   if (await downloadLocalPackage()) localNotice.value = 'ダウンロードを開始しました。'
 }
-async function uploadLocal() {
+async function uploadLocal(mode: 'legacy' | 'ai' | 'code') {
   if (!localFile.value) return
-  if (await uploadLocalArtifact(localFile.value)) localFile.value = undefined
+  localNotice.value = ''
+  const result = await uploadLocalArtifact(localFile.value, mode === 'legacy' ? undefined : props.project.revision, mode === 'ai')
+  if (!result) return
+  localFile.value = undefined
+  if (localInput.value) localInput.value.value = ''
+  if (result.project) {
+    emit('appImported', result.project)
+    side.value = mode === 'code' ? 'runtime' : 'spec'
+    if (mode === 'ai') specSection.value = 'requirements'
+  } else {
+    localNotice.value = 'ZIPを登録しました。実行管理からプレビューを開始できます。'
+  }
 }
 // 開発の席。先に入った人だけが編集でき、後から入った人は閲覧のみになる。
 const { session, takeOver, beat } = useDevelopmentSession(props.project.id)
@@ -136,6 +157,8 @@ onMounted(async () => { await Promise.all([refresh(), refreshAccount(), beat()])
 <template>
   <div class="workspace">
     <v-alert v-if="error" type="error" class="mb-4">{{ error }}</v-alert>
+    <v-alert v-if="localNotice" type="success" variant="tonal" closable class="mb-4"
+      @click:close="localNotice = ''">{{ localNotice }}</v-alert>
     <!-- 誰が開発中かを先に見せる。作業してから弾かれるのを避ける。 -->
     <v-alert v-if="readOnly" type="warning" variant="tonal" class="mb-4">
       <div class="holder">
@@ -159,7 +182,10 @@ onMounted(async () => { await Promise.all([refresh(), refreshAccount(), beat()])
         <h2 class="mb-4">開発</h2>
         <div class="requirements-shell"><slot name="requirements" /></div>
         <ChatPanel :project="project" :jobs="jobs" :loading="loading" :enabled="enabled && !readOnly"
-          :status="status" :active="active"
+          :status="status" :active="active" :import-phase="importPhase" :import-error="importError"
+          :import-chat-id="importChatId"
+          :import-can-save-code="importCanSaveCode && !!localFile && !readOnly && !requirementsChanged && !promptEditing"
+          @save-import-code="uploadLocal('code')"
           @generate="run" @instruct="instruct" @cancel="cancel" @revalidate="revalidate"
           @connect="emit('connect')" />
       </v-card>
@@ -208,16 +234,22 @@ onMounted(async () => { await Promise.all([refresh(), refreshAccount(), beat()])
             <div class="spec-header">
               <div class="spec-title"><p class="eyebrow">SPECIFICATION / 第{{ project.spec_revision }}版</p>
                 <h2>{{ project.name }}</h2></div>
-              <v-btn variant="outlined" :disabled="readOnly" @click="emit('editSpec')">仕様を修正</v-btn>
+              <div class="history-actions">
+                <SpecDocuments :project="project" :busy="active || readOnly || promptEditing || requirementsChanged"
+                  :code-version="jobs[0]?.id + ':' + jobs[0]?.status"
+                  @saved="specTable = 0; emit('appImported', $event)" />
+                <v-btn variant="outlined" :disabled="readOnly" @click="emit('editSpec')">仕様を修正</v-btn>
+              </div>
             </div>
-            <v-tabs v-model="specSection" density="comfortable" class="mb-3 spec-sections">
-              <v-tab v-if="project.creation_profile" value="profile" prepend-icon="mdi-chart-box-outline">作るもの</v-tab>
+            <v-tabs v-model="specSection" density="comfortable" class="spec-sections">
+              <v-tab value="profile" prepend-icon="mdi-chart-box-outline">作るもの</v-tab>
               <v-tab value="records" prepend-icon="mdi-table">データ</v-tab>
               <v-tab value="masters" prepend-icon="mdi-database-outline">マスター</v-tab>
               <v-tab value="requirements" prepend-icon="mdi-format-list-checks">確認した要件</v-tab>
             </v-tabs>
-            <template v-if="specSection === 'profile' && project.creation_profile">
-              <div class="profile-summary mb-3">
+            <template v-if="specSection === 'profile'">
+              <p class="mb-3 spec-purpose">{{ project.purpose }}</p>
+              <div v-if="project.creation_profile" class="profile-summary mb-3">
                 <div class="profile-summary__item">
                   <span>作り方</span>
                   <strong>{{ appPatternLabels[project.creation_profile.app_pattern]
@@ -286,15 +318,15 @@ onMounted(async () => { await Promise.all([refresh(), refreshAccount(), beat()])
                 </v-table>
               </template>
             </template>
-            <template v-else-if="specSection === 'requirements'">
-              <p class="tip mb-4">ヒアリングで整理した要件を修正できます。保存すると、仕様をもう一度確認する状態になります。</p>
+            <div v-else-if="specSection === 'requirements'" class="requirements-editor">
+              <p class="tip">ヒアリングで整理した要件を修正できます。保存すると、仕様をもう一度確認する状態になります。</p>
               <div v-for="(_, index) in requirementsDraft" :key="index" class="requirement-row">
                 <v-textarea v-model="requirementsDraft[index]" :label="`要件 ${index + 1}`"
                   rows="1" auto-grow maxlength="500" density="compact" />
                 <v-btn icon="mdi-minus-circle-outline" variant="text" color="error"
                   :aria-label="`要件${index + 1}を削除`" @click="requirementsDraft.splice(index, 1)" />
               </div>
-              <p v-if="!requirementsDraft.length" class="tip mb-3">確認した要件はまだありません。</p>
+              <p v-if="!requirementsDraft.length" class="tip">確認した要件はまだありません。</p>
               <div class="requirement-actions">
                 <v-btn variant="outlined" prepend-icon="mdi-plus"
                   :disabled="readOnly || requirementsDraft.length >= 40"
@@ -303,50 +335,87 @@ onMounted(async () => { await Promise.all([refresh(), refreshAccount(), beat()])
                   @click="emit('saveRequirements', cleanRequirements)">要件を保存</v-btn>
                 <span v-if="requirementsChanged" class="meta">未保存の変更があります。</span>
               </div>
-              <p v-if="!requirementsValid" class="tip tip--warn mt-3">同じ要件は重複できません。各要件は500文字以内にしてください。</p>
-            </template>
+              <p v-if="!requirementsValid" class="tip tip--warn">同じ要件は重複できません。各要件は500文字以内にしてください。</p>
+            </div>
           </template>
           <!-- 共有とテナントは仕様と別の話。仕様の下に積むと、読む順番が途切れる。 -->
           <div v-if="side === 'sharing'"><slot name="sharing" /></div>
-          <template v-if="side === 'history'">
-            <h2 class="mb-4">動作確認へ出した記録</h2>
-            <p class="my-3">区切りとして残します。チャットでの生成1回ごとではありません。
-              生成ごとの変更は下の「コードの変更履歴」にあります。</p>
-            <v-alert v-if="historyError" type="warning" class="my-3">{{ historyError }}</v-alert>
-            <p v-if="!history.length" class="tip">まだ動作確認へ出していません。</p>
-            <div v-for="item in history" :key="item.at" class="record mb-5">
-              <p><strong>{{ new Date(item.at).toLocaleString('ja-JP') }}</strong> に動作確認へ</p>
-              <p class="meta">第{{ item.revision }}版（{{ new Date(item.generated_at).toLocaleString('ja-JP') }} 生成）</p>
-              <p v-if="item.instruction" class="my-2">依頼：{{ item.instruction }}</p>
-              <v-btn variant="outlined" size="small" class="mt-2"
-                :href="`/api/projects/${project.id}/jobs/${item.job_id}/source`">このコードを取得</v-btn>
-            </div>
-            <v-btn variant="outlined" :disabled="loading" @click="loadHistory">記録を更新</v-btn>
+          <div v-if="side === 'history'" class="development-history">
+            <section class="history-section" aria-labelledby="deployment-records-title">
+              <div class="history-heading">
+                <h2 id="deployment-records-title">動作確認へ出した記録</h2>
+                <div class="history-actions">
+                  <v-btn variant="outlined" prepend-icon="mdi-refresh" :loading="historyLoading"
+                    :disabled="loading" @click="loadHistory">記録を更新</v-btn>
+                  <v-btn variant="outlined" prepend-icon="mdi-download-outline" :loading="downloading"
+                    :disabled="active || (!history.length && !jobs.some(job => job.status === 'generated'))"
+                    @click="download(project.name)">最新コードを取得（ZIP）</v-btn>
+                </div>
+              </div>
+              <v-alert v-if="downloadError" type="error">{{ downloadError }}</v-alert>
+              <v-alert v-if="historyError" type="warning">{{ historyError }}</v-alert>
+              <p v-if="!history.length && !historyLoading && !historyError" class="tip">まだ動作確認へ出していません。</p>
+              <nav v-if="history.length" class="history-heading" aria-label="開発履歴のページ">
+                <span class="history-range" aria-live="polite">
+                  {{ historyStart + 1 }}〜{{ historyStart + visibleHistory.length }}件 ／ 直近{{ history.length }}件
+                </span>
+                <div v-if="historyPages > 1" class="history-actions">
+                  <v-btn icon="mdi-chevron-left" size="small" variant="text" aria-label="前のページ"
+                    :disabled="historyPage === 1 || historyLoading" @click="historyPage--" />
+                  <span>{{ historyPage }} / {{ historyPages }}</span>
+                  <v-btn icon="mdi-chevron-right" size="small" variant="text" aria-label="次のページ"
+                    :disabled="historyPage === historyPages || historyLoading" @click="historyPage++" />
+                </div>
+              </nav>
+              <article v-for="item in visibleHistory" :key="item.at + item.job_id" class="record">
+                <div class="record-heading">
+                  <strong>{{ new Date(item.at).toLocaleString('ja-JP') }}</strong>
+                  <span class="meta">仕様 第{{ item.revision }}版（{{ new Date(item.generated_at).toLocaleString('ja-JP') }} 生成）</span>
+                </div>
+                <details v-if="item.instruction && (item.instruction.length > 100 || item.instruction.includes('\n'))">
+                  <summary>依頼：{{ item.instruction.replace(/\s+/g, ' ').slice(0, 60) }}{{ item.instruction.length > 60 ? '…' : '' }}</summary>
+                  <p>{{ item.instruction }}</p>
+                </details>
+                <p v-else-if="item.instruction">依頼：{{ item.instruction }}</p>
+              </article>
+              <p class="tip">
+                <v-icon icon="mdi-source-commit" />
+                <span>生成1回ごとの変更と差分は、ファイルタブの「変更履歴」で見られます。</span>
+              </p>
+            </section>
 
-            <p class="tip my-4">
-              <v-icon icon="mdi-source-commit" />
-              <span>生成1回ごとの変更と差分は、ファイルタブの「変更履歴」で見られます。</span>
-            </p>
-
-            <!-- 生成の検査・履歴を通らないコードが載る口。有効な環境でだけ出す。 -->
             <template v-if="localCodexEnabled">
-            <v-divider class="my-6" />
-            <h3>手元のCodexアプリで開発する</h3>
-            <p class="my-3">いまのコード・仕様・規約が入った作業フォルダを取得し、普段のCodex画面で続きを開発します。完成したZIPをここへ戻します。</p>
-            <v-btn variant="outlined" prepend-icon="mdi-download-outline" :loading="loading"
-              :disabled="project.status !== 'approved'" @click="downloadPackage">作業パッケージを取得</v-btn>
-            <v-alert v-if="localNotice" type="success" variant="tonal" closable class="mt-4"
-              @click:close="localNotice = ''">{{ localNotice }}</v-alert>
-            <div class="local-upload mt-5">
-              <label class="file-label" for="local-artifact">完成したアプリのZIP</label>
-              <input id="local-artifact" type="file" accept="application/zip,.zip" :disabled="loading"
-                @change="event => localFile = (event.target as HTMLInputElement).files?.[0]" />
-              <v-btn variant="outlined" :loading="loading"
-                :disabled="!localFile || project.status !== 'approved'" @click="uploadLocal">ZIPを登録</v-btn>
-            </div>
-            <p class="tip mt-4">秘密情報、.env、node_modules、distはZIPへ含めないでください。</p>
+              <v-divider />
+              <section class="history-section" aria-labelledby="local-codex-title">
+                <h3 id="local-codex-title">手元のCodexアプリで開発する</h3>
+                <p>いまのコード・仕様・規約が入った作業フォルダを取得し、普段のCodex画面で続きを開発します。完成したZIPをここへ戻します。</p>
+                <v-btn variant="outlined" prepend-icon="mdi-download-outline" :loading="loading"
+                  :disabled="project.status !== 'approved'" @click="downloadPackage">作業パッケージを取得</v-btn>
+                <fieldset class="history-upload">
+                  <legend>WebアプリのソースZIP</legend>
+                  <div class="history-actions">
+                    <input ref="localInput" type="file" accept="application/zip,.zip" hidden
+                      :disabled="loading || readOnly"
+                      @change="event => { localFile = (event.target as HTMLInputElement).files?.[0]; importCanSaveCode = false }" />
+                    <v-btn variant="outlined" prepend-icon="mdi-folder-open-outline" :disabled="loading || readOnly"
+                      @click="localInput?.click()">ファイルを選択</v-btn>
+                    <span class="history-filename" aria-live="polite">{{ localFile?.name || '選択されていません' }}</span>
+                  </div>
+                  <div class="history-actions">
+                    <v-btn variant="outlined" prepend-icon="mdi-upload-outline" :loading="loading"
+                      :disabled="!localFile || readOnly || project.status !== 'approved'"
+                      @click="uploadLocal('legacy')">ZIPを登録</v-btn>
+                    <v-btn variant="outlined" prepend-icon="mdi-file-import-outline" :loading="loading"
+                      :disabled="!localFile || readOnly || active || requirementsChanged || promptEditing"
+                      @click="uploadLocal('ai')">既存アプリを取り込み・仕様に反映</v-btn>
+                  </div>
+                </fieldset>
+                <p class="tip">Vue + Vite単体、またはTerakoyaの実行構成に合うVue + Vite + FastAPIに対応します。
+                  ZIPは6MiB以下です。テナントの仕様作成用AIへ分析対象のソースを送り、読み取った機能や業務ルールを仕様の要件に追加します。</p>
+                <p class="tip">秘密情報、.env、node_modules、distはZIPへ含めないでください。</p>
+              </section>
             </template>
-          </template>
+          </div>
         </div>
       </v-card>
     </div>
@@ -360,28 +429,45 @@ onMounted(async () => { await Promise.all([refresh(), refreshAccount(), beat()])
   background: var(--border-default); }
 .grip::after { content: ""; position: absolute; inset: 0 calc(var(--sp-2) * -1); }
 .grip:hover, .grip:focus-visible { background: var(--border-brand); outline: none; }
-.pane { height: calc(100dvh - var(--forge-pane-offset)); min-height: var(--forge-pane-min);
+.pane { min-width: 0; height: calc(100dvh - var(--forge-pane-offset)); min-height: var(--forge-pane-min);
   display: flex; flex-direction: column; }
-.pane--side { padding: 0; }
+.pane--side { padding: 0; container: side / inline-size; }
+.pane--side > .v-tabs { flex-shrink: 0; }
+.pane--side > .v-tabs :deep(.v-tab) { min-width: 0; padding-inline: var(--sp-3); }
+@container side (max-width: 38rem) {
+  .pane--side > .v-tabs :deep(.v-tab) { padding-inline: var(--sp-2); font-size: var(--fs-sm); }
+  .side-body .profile-summary { grid-template-columns: minmax(0, 1fr); }
+}
 .requirements-shell:not(:empty) { flex: 0 0 auto; max-height: 58%; overflow-y: auto; }
 .side-body { flex: 1; overflow-y: auto; min-height: 0; display: flex; flex-direction: column; }
-.side-body--profile { overflow: hidden; padding-bottom: var(--sp-2) !important; }
-.side-body--profile .prompt-section { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
+.side-body--profile { overflow-y: auto; padding-bottom: var(--sp-2) !important; }
+.side-body--profile .prompt-section { flex: 1 0 14rem; min-height: 14rem; display: flex; flex-direction: column; }
 .side-body--runtime { overflow: hidden; padding-top: var(--sp-3) !important;
   padding-bottom: var(--sp-2) !important; }
-.local-upload { display: flex; gap: var(--sp-4); align-items: center; flex-wrap: wrap; }
-.file-label { color: var(--ink-2); font-weight: var(--fw-medium); }
+.development-history, .history-section, .history-upload, .development-history .record {
+  display: grid; grid-template-columns: minmax(0, 1fr); }
+.development-history { gap: var(--sp-6); }
+.history-section { gap: var(--sp-4); }
+.history-section .v-btn:not(.v-btn--icon) { justify-self: start; max-width: 100%; white-space: normal; height: auto;
+  min-height: var(--button-height); padding-block: var(--sp-1); }
+.history-section :deep(.v-btn__content) { min-width: 0; white-space: normal; }
+.history-heading, .history-actions { display: flex; align-items: center; flex-wrap: wrap; gap: var(--sp-3); }
+.history-heading { justify-content: space-between; }
+.history-upload { min-width: 0; margin: 0; padding: var(--sp-4); gap: var(--sp-4);
+  border: 1px solid var(--border-default); border-radius: var(--radius-md); }
+.history-upload legend { padding-inline: var(--sp-2); font-weight: var(--fw-medium); }
+.history-filename { min-width: 0; overflow-wrap: anywhere; color: var(--ink-2); }
+.history-range { color: var(--ink-3); font-size: var(--fs-sm); }
+.development-history .record { gap: var(--sp-1); overflow-wrap: anywhere;
+  border-left: 3px solid var(--border-brand); padding-left: var(--sp-4); }
+.record-heading { display: flex; align-items: baseline; flex-wrap: wrap; gap: var(--sp-1) var(--sp-3); }
+.record summary { cursor: pointer; }
+.record details[open] summary { color: var(--text-brand); }
+.record details[open] p { margin-top: var(--sp-2); white-space: pre-wrap; }
 .meta { color: var(--ink-4); font-size: var(--fs-xs); }
-.record { border-left: 3px solid var(--border-brand); padding-left: var(--sp-4); }
-.record-actions { display: flex; gap: var(--sp-2); flex-wrap: wrap; }
-/* 差分は行頭の +/- で読む。折り返すと記号の位置が崩れるので、横に流す。 */
-.diff { background: var(--surface-sunken); border: 1px solid var(--border-subtle);
-  color: var(--ink-2); padding: var(--sp-4);
-  border-radius: var(--radius-md); max-height: var(--forge-log-height); overflow: auto;
-  white-space: pre; font-size: var(--fs-xs); }
 .spec-tabs :deep(.v-tab) { font-size: var(--fs-xs); }
-.spec-header { display: grid; grid-template-columns: minmax(0, 1fr) auto;
-  align-items: center; gap: var(--sp-4); margin-bottom: var(--sp-2); }
+.spec-header { display: flex; flex-wrap: wrap; justify-content: space-between; flex-shrink: 0;
+  align-items: center; gap: var(--sp-4); margin-bottom: var(--sp-4); }
 .spec-title { min-width: 0; }
 .spec-title .eyebrow { margin-bottom: var(--sp-1); }
 .spec-title h2 { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -390,25 +476,32 @@ onMounted(async () => { await Promise.all([refresh(), refreshAccount(), beat()])
 .profile-summary__item > span { color: var(--ink-4); font-size: var(--fs-xs); }
 .profile-summary__item strong { color: var(--ink-1); font-size: var(--fs-md); }
 .profile-goals { display: flex; flex-wrap: wrap; gap: var(--sp-2); }
-.spec-command-panel { display: flex; align-items: center; gap: var(--sp-4); padding: var(--sp-3);
+.spec-purpose { overflow-wrap: anywhere; white-space: pre-wrap; }
+.spec-command-panel { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-4); padding: var(--sp-3);
   border: 1px solid var(--border-default); border-radius: var(--radius-md);
   background: var(--surface-sunken); }
 .prompt-actions { display: flex; flex: 0 0 auto; gap: var(--sp-3); align-items: center; flex-wrap: wrap; }
-.approval { flex: 1 1 auto; min-width: 0; }
+.approval { flex: 1 1 24rem; min-width: 0; }
 .prompt-editor { flex: 1 1 auto; min-height: 0; }
 .prompt-editor :deep(.v-input__control),
 .prompt-editor :deep(.v-field),
 .prompt-editor :deep(.v-field__field) { height: 100%; min-height: 0; }
 .prompt-editor :deep(.v-field__input) { height: 100%; min-height: 0;
   overflow-y: auto !important; resize: none; }
-.spec-sections { flex: 0 0 auto; }
+.spec-sections { flex: 0 0 auto; margin-bottom: var(--sp-5); }
 .spec-table :deep(th), .spec-table :deep(td) { font-size: var(--fs-xs); padding-block: var(--sp-2) !important; }
-/* 入力欄は hideDetails: 'auto' で下の余白を持たない。行ごとに間を空けないと、
-   次の行の浮いたラベルが前の行の枠線に重なる。 */
-/* 入力欄は hideDetails: 'auto' で下の余白を持たない。行ごとに間を空けないと、
-   次の行の浮いたラベルが前の行の枠線に重なる。 */
-.requirement-row { display: grid; grid-template-columns: 1fr auto; gap: var(--sp-3);
-  align-items: center; margin-bottom: var(--sp-3); }
+.requirements-editor {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--sp-6);
+  flex: 0 0 auto;
+}
+.requirement-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  column-gap: var(--sp-4);
+  align-items: center;
+}
 .requirement-actions { display: flex; gap: var(--sp-3); align-items: center; flex-wrap: wrap; }
 /* 中身が無いときに余白だけ残さない。 */
 .approval:empty { display: none; }
@@ -419,7 +512,6 @@ onMounted(async () => { await Promise.all([refresh(), refreshAccount(), beat()])
   .grip { display: none; }
   .pane { height: auto; min-height: var(--forge-pane-min); }
   .spec-command-panel { align-items: stretch; flex-direction: column; }
-  .spec-header { grid-template-columns: 1fr auto; }
   .side-body--profile { overflow-y: auto; }
   .side-body--runtime { overflow-y: auto; }
   .side-body--profile .prompt-section { flex: none; }
@@ -427,7 +519,5 @@ onMounted(async () => { await Promise.all([refresh(), refreshAccount(), beat()])
 }
 @media (max-width: 600px) {
   .profile-summary { grid-template-columns: 1fr; }
-  .spec-header { grid-template-columns: 1fr; }
-  .spec-header > .v-btn { grid-column: 1; grid-row: auto; justify-self: start; }
 }
 </style>

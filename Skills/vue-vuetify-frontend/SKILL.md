@@ -23,7 +23,8 @@ description: TypeScript + Vue 3 (Composition API / script setup) + Vuetify 4 + V
 
 ### コンポーネント間の余白
 
-「保存」「キャンセル」など独立したボタンを並べるときは、親に `class="d-flex flex-wrap align-center ga-2"` を付ける。横にも縦にも 8px の間隔が付き、ラベルが長くて折り返しても次の行と接しない。フォームの入力欄は親に `d-flex flex-column ga-3`（12px）、カードやセクションのまとまり同士には `ga-4`（16px）を目安にする。CSS で組む場合も flex または grid の親に `gap: var(--sp-2)` などを指定する。
+- 共通の base.css に定義がある場合、入力欄の親に `.app-form`、セクションの親に `.app-sections`（各16px間隔）、独立した操作ボタンの親に `.app-actions`（8px間隔、折り返し可）を使う。既存アプリに定義がないときは `d-flex flex-column ga-4`、操作は `d-flex flex-wrap align-center ga-2` で揃える。トグルの内部や表の各行には適用しない。
+- 承認済みのデータ項目名を画面のラベルや列見出しに使う。マスターと記録が同名の項目を持つときは、両方の画面で意味を確認する。照合のためだけにコメントや非表示テキストを追加しない。
 
 ツールバー・ダイアログ・表の操作列にも同じ考え方を使う。Vuetify の部品に適切な間隔がある場合はそのまま使い、タブや `v-btn-toggle` など一体で選択する部品は外側の操作群との間隔を取る。
 
@@ -51,18 +52,9 @@ description: TypeScript + Vue 3 (Composition API / script setup) + Vuetify 4 + V
 
 ## 立ち上げ
 
-`assets/` をプロジェクトの `frontend/` にコピーし、`__APP_TITLE__` を置換する。
-
-依存のバージョン範囲は同梱の `assets/package.json` をそのまま使う。
-これは検証済みの初期値。依存を変更する場合は、`npm run build` が通ることを
-確認する。公開ビルドも `frontend/package.json` の指定で依存を導入する。
-
-```bash
-SKILL_DIR="${APP_FORGE_SKILLS:-$HOME/.claude/skills}/vue-vuetify-frontend"
-mkdir -p frontend && cp -R "$SKILL_DIR/assets/." frontend/
-```
-
-Koyorina の生成環境では依存を宣言すると基盤が導入する。手元で単独のアプリを立ち上げる場合は、コピー後に `frontend/` で `npm install` を実行する。
+初回は assets/package.json の依存範囲を参考に、必要なファイルだけを frontend/ に追加する。
+既存のファイルや基盤が配置した共通部品は上書きしない。依存の導入は基盤に任せる。
+実装後に npm run build が通ることを確認する。
 
 同梱しているもの:
 
@@ -79,7 +71,7 @@ Koyorina の生成環境では依存を宣言すると基盤が導入する。�
 | `scripts/check-contrast.mjs` | `npm run check:contrast`。配色が WCAG AA を満たすか検査 |
 | `src/main.ts` | トークンの読み込み、Vuetify のテーマと `defaults`、ルータ |
 | `src/types.ts` | API レスポンス型の置き場（雛形） |
-| `src/composables/useAuth.ts` | ログイン状態と権限の取得 |
+| `src/composables/useAuth.ts` | 利用者と権限の取得。必要な場合だけ /api/me をバックエンドに実装して使う |
 | `src/views/HomeView.vue` | 権限で表示を切り替える画面の例 |
 
 ## ディレクトリの役割

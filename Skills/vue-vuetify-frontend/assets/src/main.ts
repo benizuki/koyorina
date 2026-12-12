@@ -21,7 +21,7 @@ import { vuetifyOptions } from './styles/vuetify-defaults'
 const vuetify = createVuetify({ components, directives, ...vuetifyOptions })
 
 const router = createRouter({
-  history: createWebHistory(),
+  history: createWebHistory(import.meta.env.BASE_URL),
   routes: [
     { path: '/',                component: HomeView },
     // 未知のパスはトップに戻す。backend 側の SPA フォールバックと役割が揃う。

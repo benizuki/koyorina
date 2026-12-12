@@ -49,6 +49,7 @@ class TenantAiError(ValueError):
 
 class TenantAiInput(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    use_system: bool = False
     backend: Literal["none", "gemini_api", "vertex"] = "none"
     # None は「変えない」。秘密は画面へ返していないので、送られてこなければ前の値を残す。
     api_key: str | None = Field(default=None, max_length=200)
@@ -63,7 +64,7 @@ class TenantAiInput(BaseModel):
 
     @model_validator(mode="after")
     def complete(self):
-        if self.backend == "none":
+        if self.use_system or self.backend == "none":
             return self
         if not re.fullmatch(MODEL_PATTERN, self.model):
             raise TenantAiError("モデル名を入力してください（例：gemini-3.5-flash）。")
@@ -87,6 +88,9 @@ class TenantAiInput(BaseModel):
 
 def apply(row, payload: TenantAiInput, secret_key: str) -> None:
     """保存済みの行へ反映する。APIキーは暗号化し、使わない方式では残さない。"""
+    row.use_system = payload.use_system
+    if payload.use_system:
+        return
     row.backend = payload.backend
     row.model, row.thinking_level = payload.model, payload.thinking_level
     vertex = payload.backend == "vertex"
@@ -113,6 +117,7 @@ def apply(row, payload: TenantAiInput, secret_key: str) -> None:
 def visible(row, secret_key: str) -> dict:
     """画面へ返す形。APIキーは値を出さず、設定済みかどうかだけ伝える。"""
     return {
+        "use_system": bool(getattr(row, "use_system", False)),
         "backend": getattr(row, "backend", "none") or "none",
         "api_key_configured": bool(getattr(row, "api_key_encrypted", None)),
         "gcp_project": getattr(row, "gcp_project", ""),
@@ -196,7 +201,7 @@ def layered(tenant: tuple[dict, dict, dict | None], project_env: dict) -> tuple[
     plain, secret, wif = tenant
     extra = {**{k: v for k, v in plain.items() if k not in project_env}, **project_env}
     secret = {k: v for k, v in secret.items() if k not in project_env}
-    if CREDENTIALS in project_env:
+    if CREDENTIALS in project_env and project_env[CREDENTIALS] != plain.get(CREDENTIALS):
         wif = None
     return extra, secret, wif
 

@@ -1,15 +1,39 @@
 import { ref } from 'vue'
-import { api } from './useApi'
+import { api, ApiError } from './useApi'
 
 export type Attachment = { name: string; bytes: number; kind?: string }
 
+const uploadErrors: Partial<Record<number, string>> = {
+  403: '添付の送信が拒否されました。',
+  413: 'ファイルがアップロード可能なサイズを超えています。',
+  502: '添付先に接続できません。時間をおいて再度お試しください。',
+  503: '添付の実行環境を利用できません。時間をおいて再度お試しください。',
+  504: '添付先からの応答がタイムアウトしました。時間をおいて再度お試しください。',
+}
+
 export async function uploadAttachment(projectId: string, file: File): Promise<Attachment> {
+  if (file.size > 4 * 1024 * 1024) throw new Error('1ファイルは4MiBまでです。')
+  const content = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onerror = () => reject(new Error('ファイルを読み取れませんでした。'))
+    reader.onload = () => resolve(String(reader.result).split(',', 2)[1] ?? '')
+    reader.readAsDataURL(file)
+  })
   const response = await fetch(`/api/projects/${projectId}/attachments`, {
-    method: 'POST', credentials: 'same-origin', body: file,
-    headers: { 'Content-Type': 'application/octet-stream', 'x-file-name': encodeURIComponent(file.name) },
+    method: 'POST', credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name: file.name, content }),
   })
   const data = await response.json().catch(() => null)
-  if (!response.ok || !data) throw new Error(data?.error ?? '添付できませんでした。')
+  if (!response.ok) {
+    const message = typeof data?.error === 'string' && data.error
+      ? data.error
+      : uploadErrors[response.status] ?? '添付できませんでした。'
+    throw new ApiError(`${message} (HTTP ${response.status})`, response.status)
+  }
+  if (typeof data?.name !== 'string' || typeof data.bytes !== 'number') {
+    throw new ApiError(`添付結果を確認できませんでした。 (HTTP ${response.status})`, response.status)
+  }
   return data as Attachment
 }
 
@@ -26,7 +50,6 @@ export function useAttachments(projectId: string) {
   async function add(file: File): Promise<Attachment | null> {
     loading.value = true; error.value = ''
     try {
-      // 名前は非ASCIIを含む。ヘッダーへ入れる処理は共通関数へまとめる。
       const data = await uploadAttachment(projectId, file)
       await refresh()
       return data

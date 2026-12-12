@@ -7,10 +7,14 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 from sqlalchemy import delete, or_, select
 from starlette.concurrency import run_in_threadpool
+from backend.api.app_names import AppSlug, assign_name, image_name
 from backend.api.projects import editable, operable, readable, tenant_member
 from backend.api.generation import job_bundle
+from backend.config.settings import COMPOSE_PUBLICATION_CONTROLLER
 from backend.core.app_session import origin_of, url_of
+from backend.core.project_databases import runtime_url
 from backend.core.auth import actor
+from backend.core import generated_app_ai
 from backend.core.db import (AppBuild, AppPublication, Audit, Department, GenerationJob,
     Project, PublicationEvent, PublicationGrant, Tenant, TenantMigration, User, UserTenant, SystemSetting)
 from backend.core.publication_client import call
@@ -19,7 +23,7 @@ from backend.core import cluster as cluster_reader
 from backend.core.secret_box import open_, seal, SecretBoxUnavailable
 from backend.api.google_drive import platform_environment
 from backend.core import drive_selections
-from backend.domain import departments as hierarchy, preview_env
+from backend.domain import departments as hierarchy, preview_env, tenant_ai
 from backend.domain.publication import (published_secret, ACTIVE_BUILDS, image_reference, permitted, retention,
                                         snapshot, PublicationResources)
 from backend.domain.preview import forward_secret
@@ -204,6 +208,7 @@ async def status(project_id: UUID, request: Request):
         with request.app.state.sessions() as db:
             row = db.get(AppPublication, project.id)
             return {'enabled': request.app.state.settings.publication_enabled,
+                'app_slug': project.app_slug, 'image_name': image_name(project),
                 'registry_kind': registry.kind if registry else request.app.state.settings.app_registry_kind,
                 'registry_host': registry.host if registry and registry.host else request.app.state.settings.app_registry_host,
                 'scanning_enabled': registry.scanning_enabled if registry else request.app.state.settings.app_registry_scanning_enabled,
@@ -215,6 +220,20 @@ async def status(project_id: UUID, request: Request):
                     for e in db.scalars(select(PublicationEvent).where(
                         PublicationEvent.project_id == project.id).order_by(PublicationEvent.created_at.desc()).limit(50))]}
     return await run_in_threadpool(read)
+
+
+class AppNameInput(BaseModel):
+    slug: AppSlug
+
+
+@router.put('/api/projects/{project_id}/app-name')
+def save_app_name(project_id: UUID, payload: AppNameInput, request: Request):
+    with request.app.state.sessions() as db:
+        project = mutable(db, request, str(project_id))
+        assign_name(db, project, payload.slug)
+        db.add(Audit(actor_id=actor(request, db).id, action='project.app_name_updated', resource_id=project.id))
+        db.commit()
+        return {'app_slug': project.app_slug, 'image_name': image_name(project)}
 
 
 class BuildInput(BaseModel):
@@ -249,10 +268,11 @@ async def build(project_id: UUID, payload: BuildInput, request: Request):
         raise HTTPException(409, 'Compose版はローカルRegistryでビルドします。')
     if registry and registry.kind == 'private' and settings.app_registry_kind != 'private':
         raise HTTPException(409, '内部RegistryをAnsibleで構成してください。')
-    image = image_reference(host, project.id, build_id)
     def reserve():
         with request.app.state.sessions() as db:
-            mutable(db, request, project.id)  # lock project across reservation
+            locked = mutable(db, request, project.id)
+            name = image_name(locked)
+            image = image_reference(host, project.id, build_id, name)
             if db.scalar(select(AppBuild.id).where(AppBuild.project_id == project.id,
                     AppBuild.status.in_(ACTIVE_BUILDS))):
                 raise HTTPException(409, 'このアプリのビルドを実行中です。')
@@ -262,10 +282,12 @@ async def build(project_id: UUID, payload: BuildInput, request: Request):
             db.add(row)
             db.add(Audit(actor_id=user.id, action='build.requested', resource_id=build_id))
             db.commit()
-    await run_in_threadpool(reserve)
+            return name
+    name = await run_in_threadpool(reserve)
     try:
         await call(settings, 'POST', f'/builds/{build_id}', {'tenant_id': project.tenant_id,
             'project_id': project.id, 'revision': job.revision,
+            **({'image_name': name} if name else {}),
             'source': base64.b64encode(archive).decode(), 'source_hash': source_hash,
             **({'registry': registry.model_dump()} if registry else {})})
     except HTTPException:
@@ -402,15 +424,24 @@ async def release(project_id: UUID, payload: PublishInput, request: Request):
 
 
 def environment(request, project_id):
+    key = request.app.state.settings.tenant_secret_key.get_secret_value()
     with request.app.state.sessions() as db:
         row = db.get(AppPublication, str(project_id))
         saved = row.environment if row else []
+        database_url = runtime_url(db, project_id, "published", request.app.state.settings.tenant_secret_key.get_secret_value())
         project = db.get(Project, str(project_id))
         drive = platform_environment(request, db, project.tenant_id) if project else {}
-    key = request.app.state.settings.tenant_secret_key.get_secret_value()
+        ai = generated_app_ai.effective(db, project.tenant_id) if project else None
+        # Local Compose has no Kubernetes issuer for projected WIF tokens.
+        if ai and ai.backend == "vertex" and request.app.state.settings.publication_controller_url == COMPOSE_PUBLICATION_CONTROLLER:
+            ai = None
+        tenant = tenant_ai.environment(ai, key)
     values = {e['name']: open_(key, e['value']) if e['secret'] else e['value'] for e in saved}
     # プラットフォームが決める値は、利用者の指定より後に置いて必ず勝たせる。
-    return {**values, **drive}
+    if database_url:
+        values["DATABASE_URL"] = database_url
+    plain, secret, wif = tenant_ai.layered(tenant, values)
+    return {**plain, **secret, **drive}, wif
 
 
 @router.post('/api/projects/{project_id}/publication', status_code=202)
@@ -453,15 +484,22 @@ async def publish_build(request, project, user, row, *, action):
             return b.image.rsplit(':', 1)[0] + '@' + b.digest, previous, pub.resources or None
     image, previous, resources = await run_in_threadpool(reserve)
     try:
-        extra = await run_in_threadpool(environment, request, project.id)
+        extra, wif = await run_in_threadpool(environment, request, project.id)
         result = await call(request.app.state.settings, 'POST', f'/projects/{project.id}',
             {'tenant_id': project.tenant_id, 'build_id': row.id, 'image': image,
              'app_origin': origin_of(request.app.state.settings, project.id, 'published'),
              'forward_secret': published_secret(project.id, request.app.state.settings.app_session_secret),
-             'environment': extra, 'resources': resources})
+             'environment': extra, 'resources': resources, **({'wif': wif} if wif else {})})
     except (HTTPException, SecretBoxUnavailable) as exc:
         guidance = isinstance(exc, HTTPException) and exc.status_code == 422
-        failure = exc.detail if guidance else '公開要求を確認できません。状態を更新してください。'
+        if guidance:
+            failure = exc.detail
+        elif isinstance(exc, SecretBoxUnavailable):
+            failure = '公開設定の秘密情報を復号できません。管理者に暗号鍵の確認を依頼してください。'
+        elif exc.status_code == 409:
+            failure = '公開操作が進行中か、登録したビルドと公開基盤の記録が一致しません。状態と公開版を確認してください。'
+        else:
+            failure = '公開要求を確認できません。状態を更新し、公開コントローラーのログを確認してください。'
         def restore():
             with request.app.state.sessions() as db:
                 pub = db.get(AppPublication, project.id)
@@ -471,7 +509,7 @@ async def publish_build(request, project, user, row, *, action):
         await run_in_threadpool(restore)
         if guidance:
             raise
-        raise HTTPException(503, '公開要求を確認できません。状態を更新してください。') from None
+        raise HTTPException(503, failure) from None
     def event():
         with request.app.state.sessions() as db:
             db.add(PublicationEvent(project_id=project.id, build_id=row.id, actor_id=user.id, action=action))

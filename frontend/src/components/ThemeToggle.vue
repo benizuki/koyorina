@@ -51,9 +51,6 @@ const currentPalette = computed(() =>
 </template>
 
 <style scoped>
-/* 狭い画面では文字を畳んでアイコンだけにする。 */
-@media (max-width: 900px) { .theme-label { display: none; } }
-
 .board { background: var(--surface-card); border: 1px solid var(--border-default);
   border-radius: var(--radius-md); overflow: hidden; }
 .row { display: flex; }

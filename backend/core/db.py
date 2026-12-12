@@ -1,6 +1,6 @@
 from datetime import datetime, timezone
 from uuid import uuid4
-from sqlalchemy import BigInteger, Boolean, DateTime, ForeignKey, Integer, String, Text, JSON, create_engine
+from sqlalchemy import BigInteger, Boolean, DateTime, ForeignKey, Integer, String, Text, JSON, UniqueConstraint, create_engine, false, true
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker
 
 
@@ -70,6 +70,7 @@ class TenantAiSettings(Base):
     __tablename__ = "tenant_ai_settings"
     tenant_id: Mapped[str] = mapped_column(ForeignKey("tenants.id", ondelete="CASCADE"),
                                            primary_key=True)
+    use_system: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
     backend: Mapped[str] = mapped_column(String(20), default="none")
     api_key_encrypted: Mapped[str | None] = mapped_column(Text, nullable=True)
     gcp_project: Mapped[str] = mapped_column(String(64), default="")
@@ -176,6 +177,8 @@ class User(Base):
 
 class Project(Base):
     __tablename__ = "projects"
+    app_slug: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    app_suffix: Mapped[str | None] = mapped_column(String(6), unique=True, index=True, nullable=True)
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
     owner_id: Mapped[str] = mapped_column(ForeignKey("users.id"), index=True)
     # The schema makes this NOT NULL. The default keeps direct ORM construction (imports and
@@ -197,10 +200,21 @@ class Project(Base):
     revision: Mapped[int] = mapped_column(Integer, default=1)
     spec_revision: Mapped[int] = mapped_column(Integer, default=1, server_default="1")
     approved_revision: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    spec_markdown: Mapped[str | None] = mapped_column(Text, nullable=True)
+    spec_review: Mapped[dict | None] = mapped_column(JSON, nullable=True, deferred=True)
     # プレビューへ渡す利用者指定の環境変数。[{name, value, secret}]
     preview_env: Mapped[list | None] = mapped_column(JSON, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, onupdate=now)
+
+
+class SpecVersion(Base):
+    __tablename__ = "spec_versions"
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), primary_key=True)
+    revision: Mapped[int] = mapped_column(Integer, primary_key=True)
+    spec_revision: Mapped[int] = mapped_column(Integer)
+    saved_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    snapshot: Mapped[dict] = mapped_column(JSON)
 
 
 class ProjectCollaborator(Base):
@@ -300,6 +314,7 @@ class GenerationJob(Base):
     # 生成AIの最後の報告（伏せ字済み）と、見送った機能。チャットの返事として出す。
     summary: Mapped[str | None] = mapped_column(Text, nullable=True)
     next_steps: Mapped[list | None] = mapped_column(JSON, nullable=True)
+    checks: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     provider: Mapped[str | None] = mapped_column(String(20), nullable=True)
     model: Mapped[str | None] = mapped_column(String(80), nullable=True)
     effort: Mapped[str | None] = mapped_column(String(20), nullable=True)
@@ -362,3 +377,37 @@ class PublicationEvent(Base):
     actor_id: Mapped[str] = mapped_column(ForeignKey('users.id'))
     action: Mapped[str] = mapped_column(String(30))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+
+class PostgresInstance(Base):
+    __tablename__ = "postgres_instances"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
+    name: Mapped[str] = mapped_column(String(80))
+    environment: Mapped[str] = mapped_column(String(12))
+    host: Mapped[str] = mapped_column(String(253))
+    address: Mapped[str] = mapped_column(String(253))
+    port: Mapped[int] = mapped_column(Integer)
+    tls_enabled: Mapped[bool] = mapped_column(Boolean, default=True, server_default=true())
+    admin_user: Mapped[str] = mapped_column(String(63))
+    password_encrypted: Mapped[str] = mapped_column(Text)
+    __table_args__ = (UniqueConstraint("address", "port"), UniqueConstraint("host", "port"))
+
+
+class ProjectDatabase(Base):
+    """A prepared database remains available when switching back to an earlier target."""
+    __tablename__ = "project_databases"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"))
+    instance_id: Mapped[str] = mapped_column(ForeignKey("postgres_instances.id"))
+    name: Mapped[str] = mapped_column(String(63))
+    password_encrypted: Mapped[str] = mapped_column(Text)
+    __table_args__ = (UniqueConstraint("project_id", "instance_id"), UniqueConstraint("instance_id", "name"))
+
+
+class DatabaseSelection(Base):
+    __tablename__ = "project_database_selections"
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), primary_key=True)
+    environment: Mapped[str] = mapped_column(String(12), primary_key=True)
+    active_id: Mapped[str | None] = mapped_column(ForeignKey("project_databases.id", ondelete="CASCADE"))
+    prepared_id: Mapped[str | None] = mapped_column(ForeignKey("project_databases.id", ondelete="CASCADE"))
+    pending: Mapped[bool] = mapped_column(Boolean, default=False)

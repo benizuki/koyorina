@@ -1,5 +1,7 @@
 <script setup lang="ts">
+import { useDisplay } from 'vuetify'
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import RuntimeStatus from '@/components/RuntimeStatus.vue'
 import ThemeToggle from '@/components/ThemeToggle.vue'
 import PublishedApps from '@/components/PublishedApps.vue'
 import PublicationOperations from '@/components/PublicationOperations.vue'
@@ -26,7 +28,7 @@ import { useAuth } from '@/composables/useAuth'
 import { uploadAttachment } from '@/composables/useAttachments'
 import { useProjects } from '@/composables/useProjects'
 import { useTenantFilter } from '@/composables/useTenantFilter'
-import type { CreationProfile, FieldSpec, GeneratorRuntimeState, GeneratorRuntimes, Project, ProjectInput, PurposeDraft, TableSpec, Tenant } from '@/types'
+import type { CreationProfile, FieldSpec, GeneratorRuntimes, Project, ProjectInput, PurposeDraft, TableSpec, Tenant } from '@/types'
 const auth = useAuth()
 const { user, config, loaded, error: authError } = auth
 const canDevelop = computed(() => !!user.value && (user.value.can_manage_users || user.value.can_develop))
@@ -86,6 +88,17 @@ async function confirmDelete() {
       : `「${target.name}」を削除しました。`
   }
 }
+const { width } = useDisplay()
+const navigation = computed(() => [
+  { value: 'projects', title: 'プロジェクト', visible: canDevelop.value },
+  { value: 'published', title: '利用できるアプリ', visible: true },
+  { value: 'publication-operations', title: '公開アプリ運用', visible: canOperate.value },
+  { value: 'connections', title: '接続・公開環境', visible: canDevelop.value },
+  { value: 'network-audit', title: '通信ログ', visible: user.value?.can_manage_users },
+  { value: 'masters', title: 'システム設定', visible: user.value?.can_manage_users },
+  { value: 'tenant-admin', title: 'テナント設定', visible: !user.value?.can_manage_users && canAdminTenant.value },
+].filter(item => item.visible))
+const currentPage = computed(() => navigation.value.find(item => item.value === tab.value)?.title)
 const tab = ref('projects'), search = ref(''), step = ref(0)
 watch(tab, (value, previous) => {
   if (previous === 'publication-operations' && value !== 'publication-operations') publicationOperationProjectId.value = undefined
@@ -152,17 +165,17 @@ const runtimes = ref<GeneratorRuntimes>()
 let runtimeTimer: ReturnType<typeof setTimeout> | undefined
 let workspaceRetryTimer: ReturnType<typeof setTimeout> | undefined
 const warmedTenants = new Set<string>()
-const runtimeView: Record<GeneratorRuntimeState, { label: string; icon: string; color?: string; help: string }> = {
-  running: { label: 'Run', icon: 'mdi-play-circle', color: 'success', help: '生成Podは起動中です' },
-  starting: { label: 'Start', icon: 'mdi-progress-clock', color: 'warning', help: '生成Podの起動を待っています' },
-  stopped: { label: 'Stop', icon: 'mdi-stop-circle-outline', help: '生成Podは停止しています' },
-  error: { label: 'Error', icon: 'mdi-alert-circle', color: 'error', help: '生成Podを起動できていません' },
-  unavailable: { label: 'Off', icon: 'mdi-minus-circle-outline', help: 'このAIは利用できません' },
-}
+const runtimeFailed = ref(false)
 async function refreshRuntimes() {
   clearTimeout(runtimeTimer)
   if (!user.value) { runtimes.value = undefined; return }
-  try { runtimes.value = await api<GeneratorRuntimes>('/api/codex/runtimes') } catch { /* 次の周期で再確認する */ }
+  const tenant = selected.value?.tenant_id ?? tenantId.value
+  try {
+    runtimes.value = await api<GeneratorRuntimes>('/api/codex/runtimes' + (tenant ? '?tenant_id=' + encodeURIComponent(tenant) : ''))
+    runtimeFailed.value = false
+  } catch {
+    runtimeFailed.value = true
+  }
   runtimeTimer = setTimeout(refreshRuntimes, 5000)
 }
 async function warmRuntime(selectedTenant?: string) {
@@ -192,28 +205,12 @@ function scheduleWorkspaceRetry() {
   workspaceRetryTimer = setTimeout(() => { if (user.value && error.value) void retryWorkspace() }, 5000)
 }
 type Provider = 'codex' | 'gemini' | 'antigravity' | 'openai_compatible' | 'claude'
-const runtimeTitle = (name: Provider) => {
-  const value = runtimes.value?.[name]
-  if (!value) return `${name === 'codex' ? 'Codex' : 'Gemini'}：状態を確認中です`
-  // 所属テナントが無いと起動要求そのものを送れず、原因が分からず「停止」に見える。
-  if (value.state === 'stopped' && tenantChoices.value.length === 0)
-    return '所属するテナントがないため生成環境を起動できません。管理者に確認してください。'
-  const detail = value.pods ? `（Pod ${value.pods}、起動中 ${value.running}、起動待ち ${value.starting}）` : ''
-  return `${runtimeView[value.state].help}${detail}`
-}
 const runtimeLabel = (name: Provider) =>
   name === 'codex' ? 'Codex' : name === 'gemini' ? 'Gemini' : name === 'antigravity' ? 'Antigravity'
     : name === 'claude' ? 'Claude' : (config.value?.openai_compatible_label || 'OpenAI互換API')
-const noTenant = (name: Provider) =>
-  runtimes.value?.[name]?.state === 'stopped' && tenantChoices.value.length === 0
-const runtimeChipColor = (name: Provider) =>
-  noTenant(name) ? 'error' : (runtimes.value ? runtimeView[runtimes.value[name].state].color : undefined)
-const runtimeChipIcon = (name: Provider) =>
-  noTenant(name) ? 'mdi-account-off-outline' : (runtimes.value ? runtimeView[runtimes.value[name].state].icon : 'mdi-dots-horizontal-circle-outline')
-const runtimeChipLabel = (name: Provider) =>
-  noTenant(name) ? '所属なし' : (runtimes.value ? runtimeView[runtimes.value[name].state].label : '...')
 const runtimeProviders = computed(() => (['codex', 'gemini', 'antigravity', 'openai_compatible', 'claude'] as const)
   .filter(provider => {
+    if (runtimes.value?.[provider]) return runtimes.value[provider].state !== 'unavailable'
     if (provider === 'codex') return config.value?.codex_available !== false && user.value?.can_use_codex === true
     if (provider === 'gemini') return config.value?.gemini_available === true
     if (provider === 'antigravity') return config.value?.antigravity_available === true
@@ -303,7 +300,8 @@ function fallbackPurpose() {
 async function generatePurposeDraft() {
   purposeDrafting.value = true; purposeDraftError.value = ''
   try {
-    const result = await api<PurposeDraft>('/api/projects/purpose-draft', 'POST', {
+    const tenant = editing.value?.tenant_id ?? tenantId.value
+    const result = await api<PurposeDraft>('/api/projects/purpose-draft' + (tenant ? '?tenant_id=' + encodeURIComponent(tenant) : ''), 'POST', {
       name: name.value.trim(), creation_profile: creationProfile.value, tables: cleanTables(),
     })
     purpose.value = result.purpose
@@ -384,6 +382,13 @@ async function updateRequirements(requirements: string[]) {
     creation_profile: current.creation_profile }, current)
   if (updated) { selected.value = updated; consent.value = false }
 }
+function acceptImportedApp(project: Project) {
+  if (selected.value?.id === project.id) {
+    selected.value = project
+    consent.value = false
+  }
+  projects.value = projects.value.map(item => item.id === project.id ? project : item)
+}
 async function updateGenerationPrompt(generationPrompt: string) {
   if (!selected.value) return
   const current = selected.value
@@ -395,11 +400,7 @@ async function updateGenerationPrompt(generationPrompt: string) {
 async function mountLogin() { await nextTick(); if (googleButton.value) await auth.mountGoogle(googleButton.value).catch((e: Error) => { authError.value = e.message }) }
 watch(user, async value => {
   if (value) {
-    const allowedTabs = ['published', ...(canDevelop.value ? ['projects', 'connections'] : []),
-      ...(canOperate.value ? ['publication-operations'] : []),
-      ...(value.can_manage_users ? ['network-audit', 'masters'] : []),
-      ...(!value.can_manage_users && canAdminTenant.value ? ['tenant-admin'] : [])]
-    if (!allowedTabs.includes(tab.value))
+    if (!navigation.value.some(item => item.value === tab.value))
       tab.value = canDevelop.value ? 'projects' : canOperate.value ? 'publication-operations'
         : canAdminTenant.value ? 'tenant-admin' : 'published'
     if (!canDevelop.value) {
@@ -437,38 +438,40 @@ onMounted(async () => {
     <v-app-bar-title class="brand">
       <KoyoriLogo :size="24" /><strong class="app-name">{{ APP_NAME }}</strong>
     </v-app-bar-title>
-    <v-tabs v-if="user && !viewerOnly" v-model="tab" color="primary" density="comfortable" class="bar-tabs">
-      <v-tab v-if="canDevelop" value="projects">プロジェクト</v-tab>
-      <v-tab value="published">利用できるアプリ</v-tab>
-      <v-tab v-if="canOperate" value="publication-operations">公開アプリ運用</v-tab>
-      <v-tab v-if="canDevelop" value="connections">接続・公開環境</v-tab>
-      <v-tab v-if="user.can_manage_users" value="network-audit">通信ログ</v-tab>
-      <v-tab v-if="user.can_manage_users" value="masters">システム設定</v-tab>
-      <!-- システム管理者はシステム設定のテナントから開ける。テナント管理者にはこちらを出す。 -->
-      <v-tab v-if="!user.can_manage_users && user.admin_tenant_ids?.length" value="tenant-admin">テナント設定</v-tab>
-    </v-tabs>
-    <v-spacer />
-    <div v-if="canDevelop" class="runtime-status" aria-label="生成AIの実行状態">
-      <v-tooltip v-for="provider in runtimeProviders" :key="provider"
-        :text="runtimeTitle(provider)" location="bottom">
-        <template #activator="{ props: tooltipProps }">
-          <v-chip v-bind="tooltipProps" size="small" variant="tonal"
-            :color="runtimeChipColor(provider)"
-            :class="{ 'runtime-chip--starting': runtimes?.[provider].state === 'starting' }">
-            <v-icon start :icon="runtimeChipIcon(provider)" />
-            {{ runtimeLabel(provider) }}
-            <strong>{{ runtimeChipLabel(provider) }}</strong>
-          </v-chip>
+    <template v-if="user && !viewerOnly">
+      <v-tabs v-if="width >= 1200" v-model="tab" density="comfortable" class="bar-tabs">
+        <v-tab v-for="item in navigation" :key="item.value" :value="item.value">{{ item.title }}</v-tab>
+      </v-tabs>
+      <v-menu v-else>
+        <template #activator="{ props }">
+          <v-btn v-bind="props" class="nav-picker" variant="text" prepend-icon="mdi-menu"
+            :aria-label="'画面を選択 ' + currentPage">{{ currentPage }}</v-btn>
         </template>
-      </v-tooltip>
-    </div>
+        <v-list density="comfortable" aria-label="画面を選択">
+          <v-list-item v-for="item in navigation" :key="item.value" :title="item.title"
+            :active="tab === item.value" @click="tab = item.value" />
+        </v-list>
+      </v-menu>
+    </template>
+    <v-spacer />
+    <RuntimeStatus v-if="canDevelop && runtimeProviders.length"
+      :rows="runtimeProviders.map(key => ({ key, name: runtimeLabel(key), runtime: runtimes?.[key] }))"
+      :failed="runtimeFailed" :no-tenant="!tenantChoices.length" />
     <!-- 新しいテナントも、最初のアプリを作る前から確認できる。 -->
     <v-select v-if="canDevelop && tab === 'projects' && showTenantFilter"
       v-model="filterTenant" :items="filterChoices"
       density="compact" variant="outlined" hide-details class="bar-filter"
       prepend-inner-icon="mdi-filter-variant" aria-label="テナントで絞り込む" />
-    <ThemeToggle />
-    <v-btn v-if="user && config?.auth_mode === 'google'" variant="text" @click="auth.logout">ログアウト</v-btn>
+    <v-menu :close-on-content-click="false">
+      <template #activator="{ props }">
+        <v-btn v-bind="props" icon="mdi-account-circle-outline" variant="text" aria-label="表示とアカウント" />
+      </template>
+      <v-card class="account-menu pa-3">
+        <ThemeToggle />
+        <v-btn v-if="user && config?.auth_mode === 'google'" variant="text" prepend-icon="mdi-logout"
+          @click="auth.logout">ログアウト</v-btn>
+      </v-card>
+    </v-menu>
   </v-app-bar>
   <v-main>
     <v-container class="forge-container"
@@ -579,6 +582,9 @@ onMounted(async () => {
               <v-progress-linear :model-value="step / 3 * 100" color="primary" class="my-5" />
               <div v-if="step === 1" class="form-stack">
                 <h1>どんな作業を楽にしたいですか？</h1>
+                <v-select v-if="!editing && tenantChoices.length > 1" v-model="tenantId"
+                  :items="tenantChoices" label="どのテナントのアプリですか？"
+                  hint="このテナントのAI設定で仕様とアプリを作成します。" persistent-hint />
                 <ProjectCreationProfile v-model="creationProfile" />
                 <ReferenceImageInput v-if="creationProfile.app_type !== 'records'"
                   v-model="referenceImages" />
@@ -618,7 +624,7 @@ onMounted(async () => {
                         @click="tables.splice(tableTab, 1); tableTab = Math.max(0, tableTab - 1)">この表を外す</v-btn>
                     </div>
                     <SpreadsheetFieldImport @apply="value => { tables[tableTab].fields = value }" />
-                    <PdfFieldImport :enabled="!!config?.pdf_extraction_enabled" @apply="value => { tables[tableTab].fields = value }" />
+                    <PdfFieldImport :tenant-id="editing?.tenant_id ?? tenantId" :enabled="!!config?.pdf_extraction_enabled" @apply="value => { tables[tableTab].fields = value }" />
                     <div v-for="(field, index) in fields" :key="index" class="field-row">
                       <v-text-field v-model="field.name" :label="`項目${index + 1}の名前`" maxlength="50" />
                       <v-select v-model="field.kind" :items="kindOptions" label="入力する内容" />
@@ -652,10 +658,6 @@ onMounted(async () => {
                 <div class="step-actions">
                   <v-btn variant="outlined" prepend-icon="mdi-auto-fix" :loading="purposeDrafting"
                     @click="generatePurposeDraft">AIで下書きを作り直す</v-btn>
-                  <!-- 属するテナントが1つしか無いなら選ばせない。選びようがない選択肢は出さない。 -->
-                  <v-select v-if="!editing && tenantChoices.length > 1" v-model="tenantId"
-                    :items="tenantChoices" label="どのテナントのアプリですか？"
-                    hint="利用量をこの単位で数えます。あとから移せます。" persistent-hint />
                   <v-btn v-if="!purposeSaved" color="primary" :loading="loading"
                     :disabled="purpose.trim().length < 5"
                     @click="persistForInterview">{{ selected ? '目的を保存' : '保存してヒアリングへ' }}</v-btn>
@@ -667,7 +669,7 @@ onMounted(async () => {
                     <p class="mt-2">AIが帳票・マスターを確認し、実装に必要な判断だけを選択式で質問します。
                       ここでは仕様を確定しません。確定は仕様画面で行います。</p>
                   </div>
-                  <RequirementsInterview v-if="user.can_use_codex || config?.gemini_available"
+                  <RequirementsInterview v-if="selected.default_provider || user.can_use_codex || config?.gemini_available"
                     :project="selected" :can-use-codex="user.can_use_codex"
                     :gemini-available="!!config?.gemini_available" @applied="interviewApplied" />
                   <v-alert v-else type="info" variant="tonal">利用できるAIが設定されていません。ヒアリングを省略して、仕様画面で確定できます。</v-alert>
@@ -697,7 +699,8 @@ onMounted(async () => {
               :can-operate-publication="!!(user?.can_manage_users || (selected.tenant_id && user?.operator_tenant_ids?.includes(selected.tenant_id)))"
               @connect="tab = 'connections'" @edit-spec="editSelected"
               @open-publication-operations="publicationOperationProjectId = selected.id; tab = 'publication-operations'"
-              @save-requirements="updateRequirements" @save-prompt="updateGenerationPrompt">
+              @save-requirements="updateRequirements" @save-prompt="updateGenerationPrompt"
+              @app-imported="acceptImportedApp">
               <template #approval>
                 <div v-if="selected.status === 'draft'" class="approval-bar">
                   <div class="approval-copy">
@@ -726,8 +729,12 @@ onMounted(async () => {
           </template>
         </template>
         <template v-if="tab === 'connections' && canDevelop">
-          <h1 class="mb-5">接続・公開環境</h1>
-          <CodexConnection v-if="user.can_use_codex" />
+          <div class="d-flex flex-wrap align-center ga-4 mb-4">
+            <h1>接続・公開環境</h1>
+            <v-select v-if="user.can_use_codex && tenantChoices.length > 1" v-model="tenantId"
+              :items="tenantChoices" label="テナント" density="compact" hide-details class="connection-tenant" />
+          </div>
+          <CodexConnection v-if="user.can_use_codex" :key="tenantId" :tenant-id="tenantId" />
           <p v-else class="tip mb-5">このアカウントではCodexを利用できません。アプリ生成ではGeminiを選択できます。</p>
           <ClusterStatus v-if="user.can_manage_users" />
         </template>
@@ -778,6 +785,7 @@ onMounted(async () => {
 </template>
 
 <style scoped>
+.connection-tenant { flex: 0 1 20rem; min-width: 0; max-width: 100%; }
 .forge-container { max-width: var(--forge-content-width); padding-top: var(--sp-8); padding-bottom: var(--sp-10); }
 /* 開発画面は左右に並べるため、ウィンドウ幅をそのまま使う。 */
 .forge-container--wide { max-width: none; }
@@ -789,33 +797,39 @@ onMounted(async () => {
 .brand :deep(.v-toolbar-title__placeholder) { display: flex; align-items: center; gap: var(--sp-2); }
 .app-name { color: var(--ink-1); font-family: Georgia, 'Times New Roman', serif; font-size: var(--fs-lg); font-weight: var(--fw-bold); letter-spacing: .01em; }
 .bar-tabs { flex: 0 1 auto; }
-.runtime-status { display: flex; gap: var(--sp-2); margin-right: var(--sp-3); white-space: nowrap; }
-.runtime-status strong { margin-left: var(--sp-1); font-size: var(--fs-2xs); }
-.runtime-chip--starting .v-icon { animation: runtime-pulse 1.4s ease-in-out infinite; }
-@keyframes runtime-pulse { 50% { opacity: .35; } }
-@media (prefers-reduced-motion: reduce) { .runtime-chip--starting .v-icon { animation: none; } }
-/* バーの中では幅を決めておく。任せると伸びきってタブを押し出す。
-   狭い画面ではアイコンだけ残し、選べること自体は保つ。 */
-.bar-filter { flex: 0 0 auto; width: 15rem; margin-right: var(--sp-2); }
-@media (max-width: 900px) {
-  .bar-filter { width: 3.5rem; }
-  .runtime-status .v-chip { padding-inline: var(--sp-1); }
-  .runtime-status strong { display: none; }
+.bar-tabs :deep(.v-tab) { min-width: 0; padding-inline: var(--sp-3); }
+.account-menu { display: grid; gap: var(--sp-2); }
+.nav-picker { min-width: 0; flex-shrink: 1; }
+.nav-picker :deep(.v-btn__content) { display: block; overflow: hidden; text-overflow: ellipsis; }
+.bar-filter { flex: 0 0 auto; width: 14rem; margin-inline: var(--sp-2); }
+@media (min-width: 1200px) and (max-width: 1279px) {
+  .bar-tabs :deep(.v-tab) { padding-inline: var(--sp-2); font-size: var(--fs-sm); }
+  .brand { margin-inline-end: var(--sp-3); }
+}
+@media (max-width: 700px) {
+  .bar-filter { width: 3.5rem; margin-inline: 0; }
+  .bar-filter :deep(.v-field__append-inner) { display: none; }
+  .brand { margin-inline-end: 0; }
+  .app-name { display: none; }
+  .nav-picker { padding-inline: var(--sp-2); }
+}
+@media (max-width: 359px) {
+  .brand:has(+ .nav-picker) { display: none; }
 }
 .eyebrow { font-size: var(--fs-xs); color: var(--text-brand); font-weight: var(--fw-bold); margin-bottom: var(--sp-3); }
-h1 { font-size: var(--fs-2xl); } h2 { font-size: var(--fs-lg); }
+h1 { font-size: var(--fs-2xl); } h2 { font-size: var(--fs-card); }
 .subheading { color: var(--ink-3); margin-top: var(--sp-3); }
 .page-heading { display: flex; justify-content: space-between; align-items: center; gap: var(--sp-5); flex-wrap: wrap; }
 .heading-actions, .empty-actions { display: flex; gap: var(--sp-3); flex-wrap: wrap; }
 .empty-actions { justify-content: center; }
-.project-card { display: grid; grid-template-rows: 1fr auto; }
+.project-card { display: grid; overflow-wrap: anywhere; grid-template-rows: 1fr auto; }
 .project-card-heading { display: flex; align-items: center; justify-content: space-between; min-height: var(--v-btn-height, 36px); }
 .workspace-icon-button { min-width: 0; padding-inline: 0; aspect-ratio: 1; }
 .card-actions { display: flex; gap: var(--sp-2); align-items: center; flex-wrap: wrap; }
 .alert-content { display: flex; justify-content: space-between; align-items: center; gap: var(--sp-3); flex-wrap: wrap; }
 /* 確定はここでしかできない。未確定であることが目に入るよう、注意の色で囲む。
    赤（danger）は削除・エラーの色なので使わない。確定が危ない操作に見えてしまう。 */
-.approval-bar { display: flex; align-items: center; justify-content: space-between;
+.approval-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
   gap: var(--sp-4); min-width: 0; padding: var(--sp-3) var(--sp-4);
   background: var(--surface-warn); border: 1px solid var(--border-warn);
   border-left: 4px solid var(--surface-warn-solid); border-radius: var(--radius-md); }
@@ -824,15 +838,15 @@ h1 { font-size: var(--fs-2xl); } h2 { font-size: var(--fs-lg); }
 .approval-copy { display: flex; flex: 1 1 16rem; min-width: 12rem; flex-direction: column;
   gap: var(--sp-1); }
 .approval-copy span { color: var(--ink-3); font-size: var(--fs-xs); }
-.approval-actions { display: flex; flex: 0 1 auto; align-items: center; justify-content: flex-end;
+.approval-actions { display: flex; flex: 1 1 22rem; align-items: center; justify-content: flex-end;
   gap: var(--sp-3); flex-wrap: wrap; }
 .approval-actions :deep(.v-selection-control) { min-height: var(--control-sm); }
 .confirm-button.v-btn--disabled { opacity: .68; }
 .approval-approved { display: flex; align-items: center; gap: var(--sp-2); color: var(--text-brand);
   font-weight: var(--fw-medium); }
 .summary-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(var(--forge-card-min), 1fr)); gap: var(--sp-4); }
-.project-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, var(--forge-list-card-width)), var(--forge-list-card-width)));
-  justify-content: space-between; gap: var(--sp-4); }
+.project-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, var(--forge-list-card-width)), 1fr));
+  gap: var(--sp-4); }
 .summary-number { font-size: var(--fs-2xl); display: block; margin-top: var(--sp-3); }
 .meta { color: var(--ink-3); font-size: var(--fs-xs); }
 .form-stack { display: flex; flex-direction: column; gap: var(--sp-5); }
@@ -847,6 +861,7 @@ h1 { font-size: var(--fs-2xl); } h2 { font-size: var(--fs-lg); }
 .chosen { outline: 2px solid var(--border-brand); background: var(--surface-accent); }
 @media (max-width: 900px) {
   .approval-bar { align-items: stretch; flex-direction: column; }
+  .approval-copy, .approval-actions { flex-basis: auto; }
   .approval-actions { justify-content: flex-start; }
 }
 @media (max-width: 600px) { .field-row { grid-template-columns: 1fr 1fr; } }

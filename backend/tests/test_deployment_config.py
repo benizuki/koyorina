@@ -254,8 +254,12 @@ def test_application_image_registry_is_configurable():
     assert app_images.describe("artifact", production_host, scanning_enabled=True)["vulnerability_scanning"] is True
 
     k3s = next(d for d in manifest("app.yaml") if d["kind"] == "ConfigMap")
-    assert k3s["data"]["APP_REGISTRY_KIND"] == "private"
-    app_images.validate("private", k3s["data"]["APP_REGISTRY_HOST"])
+    # オンプレは初期状態では未設定。内部Registryを選ぶと公開基盤の値が反映される。
+    assert k3s["data"]["APP_REGISTRY_KIND"] == "unconfigured"
+    assert k3s["data"]["APP_REGISTRY_HOST"] == ""
+    private = yaml.safe_load((ROOT / "setup/publication/values.private.example.yaml").read_text())
+    assert private["appRegistryKind"] == "private"
+    app_images.validate("private", private["appRegistryHost"])
 
     # 生成アプリのイメージ置き場と、本体の置き場を取り違えない。
     terraform = (ROOT / "setup/gcp/terraform/registry.tf").read_text()
@@ -292,7 +296,7 @@ def test_generation_nodes_get_the_reviewed_seccomp_profile():
     cluster = (ROOT / "setup/gcp/terraform/cluster.tf").read_text()
     assert "startup-script" not in cluster
     role = (ROOT / "setup/ansible/roles/node-profiles/tasks/main.yml").read_text()
-    assert "/var/lib/kubelet/seccomp/koyorina/codex-bwrap-amd64-v1.json" in role
+    assert "/var/lib/kubelet/seccomp/koyorina/codex-bwrap-amd64-v2.json" in role
     assert "apparmor" in role.lower()
     # roleが実際に指す先が実在することまで確かめる（綴りだけを縛らない）。
     referenced = re.findall(r'src:\s*"\{\{ playbook_dir \}\}/\.\./([^"\s]+)"', role)

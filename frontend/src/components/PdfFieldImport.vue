@@ -2,9 +2,9 @@
 import { computed, ref } from 'vue'
 import type { ExtractedFields, FieldSpec } from '@/types'
 import { usePdfFields } from '@/composables/usePdfFields'
-defineProps<{ enabled: boolean }>()
+const props = defineProps<{ enabled: boolean; tenantId?: string | null }>()
 const emit = defineEmits<{ apply: [fields: FieldSpec[]] }>()
-const { busy, error, extract } = usePdfFields()
+const { busy, error, extract } = usePdfFields(() => props.tenantId)
 const file = ref<File | File[] | null>(null), consent = ref(false), reviewed = ref(false)
 const candidates = ref<ExtractedFields>()
 const selectedFiles = computed(() => !file.value ? [] : Array.isArray(file.value) ? file.value : [file.value])

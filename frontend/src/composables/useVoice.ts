@@ -4,7 +4,7 @@ const RATE = 16000          // 書き起こしに十分で、送る量が小さ�
 const MAX_SECONDS = 90      // 長い録音は区切ってもらう。失敗したときの取り直しが重い
 
 /** 話した内容を文字にする。文字を返すだけで、依頼は送らない。 */
-export function useVoice() {
+export function useVoice(tenantId?: () => string | null | undefined) {
   const recording = ref(false), busy = ref(false), error = ref(''), seconds = ref(0)
   let context: AudioContext | undefined
   let stream: MediaStream | undefined
@@ -55,7 +55,7 @@ export function useVoice() {
     if (wav.size <= 44) { error.value = '音を拾えませんでした。もう一度お試しください。'; return '' }
     busy.value = true
     try {
-      const response = await fetch('/api/voice', { method: 'POST', credentials: 'same-origin',
+      const response = await fetch('/api/voice' + (tenantId?.() ? '?tenant_id=' + encodeURIComponent(tenantId()!) : ''), { method: 'POST', credentials: 'same-origin',
         headers: { 'Content-Type': 'audio/wav' }, body: wav })
       const data = await response.json().catch(() => null)
       if (!response.ok || !data) throw new Error(data?.error ?? '書き起こせませんでした。')

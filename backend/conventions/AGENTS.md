@@ -34,11 +34,8 @@
   （導入はビルドスクリプトを動かさないので、ソースからのビルドが要るものは入らない）。
 - `.venv` と `frontend/node_modules` を消したり書き換えたりしない。成果物ではなく、
   Koyorina が梱包前に取り除く。
-- アプリ生成用スキルとその資産は、この作業場所の `.agents/skills/` に入っている
-  （`$APP_FORGE_SKILLS` が指す）。そこから読み、資産はそこからコピーする。
-  **`.agents/` の中を編集・移動・削除しないこと。** Koyorina が配り、梱包前に取り除くので、
-  そこへの変更は失われ、アプリには届かない。スキル自身の手順が別の場所を書いていても、
-  `$APP_FORGE_SKILLS` を使う。
+- 今回の依頼に添付された実装手順と作業場所の共通部品を使う。スキルの一覧がある場合だけ
+  その場所を参照する。既存アプリでは同等の実装を維持し、無関係な機能を追加しない。
 - サンドボックスでは `/tmp` に書けないため、一時ファイルは作業場所に落ちる。
   `pytest-of-*` は Koyorina が梱包前に取り除くが、それ以外の作業用ファイルは増やさない。
 - この環境で実行できない検査は、一度そう言って先へ進む。
@@ -111,7 +108,8 @@
   他のミドルウェアより前に置けば、エラー応答にもヘッダーが付く。自前のヘッダー処理は書かない。
 - コンポーネントに色・文字サイズ・余白・角丸の生の値を書かない。トークンを使う。
   足りないと感じたら、新しい値を作らず既存の段で表現する。
-- 独立したボタンの親には `d-flex flex-wrap ga-2` などで縦横の間隔を設ける。入力欄やカードを縦に並べる場合も親で間隔を取り、狭い画面で操作が折り返しても隣の行と接しないようにする。
+- 共通の base.css に定義がある場合、入力欄の親に `.app-form`、セクションの親に `.app-sections`（各16px間隔）、独立した操作ボタンの親に `.app-actions`（8px間隔、折り返し可）を使う。既存アプリに定義がないときは `d-flex flex-column ga-4`、操作は `d-flex flex-wrap align-center ga-2` で揃える。トグルの内部や表の各行には適用しない。
+- 承認済みのデータ項目名を画面のラベルや列見出しに使う。マスターと記録が同名の項目を持つときは、両方の画面で意味を確認する。照合のためだけにコメントや非表示テキストを追加しない。
 - ボタンは役割ごとに配色を分ける。塗りつぶしの操作ボタンは Vuetify の `color="primary"`
   （状態を表す場合は `success` / `warning` / `error` / `info`）か、共通の
   `.action-button` を使い、背景に `--surface-*-solid`、文字に `--text-on-solid` を組み合わせる。
@@ -199,8 +197,8 @@
   （画面側は導入の一覧だけが頼りで、足りないぶんを基盤が補うことはしない）。
   プレビューはこの初回ビルドの完了を待って「準備完了」と表示する。
   `frontend/dist` は作らない・含めない。基盤がソースからビルドする。
-- フロントエンド依存は `.agents/skills/vue-vuetify-frontend/assets/package.json` の
-  バージョン範囲を初期値として使う。依存を変更した場合は、その指定で
+- フロントエンド依存は Vue 3、Vuetify 4、vue-router 5、vue-tsc 3、TypeScript 6 を初期値とする。
+  依存を変更した場合は、その指定で
   `npm run build` を実行し、実際に通ることを確かめる。Koyorinaの公開ビルドも
   `frontend/package.json` の指定で依存を導入し、ビルド結果を記録する。
 - `google.auth.transport.requests` を import するときは、`google-auth` と `requests` の両方を
@@ -245,7 +243,7 @@
 - 照合できたときだけ、`X-Forge-User-Email`、`X-Forge-User-Id`、`X-Forge-User-Admin` から
   利用者を取り、初回リクエストで利用者レコードを作る。
 
-これで全部です。合言葉の照合なしに `X-Forge-*` ヘッダーを信用しない。
+新規アプリでは `backend/core/koyorina_auth.py` の `current_user` を利用する。合言葉の照合なしに `X-Forge-*` ヘッダーを信用しない。
 合言葉をフロントエンドのコードで読まない。ログに出さない。
 
 Koyorina の外で単体配備することになったら、そのときに改めて依頼としてログインを足します。
@@ -264,9 +262,7 @@ Koyorina の外で単体配備することになったら、そのときに改�
 
 ## 設定
 
-- 秘密はすべて環境変数から読む: `DATABASE_URL`、`APP_SESSION_SECRET`、`APP_ORIGIN`、
-  `BOOTSTRAP_ADMIN_EMAIL`、`APP_BASE_PATH`、`APP_FORWARD_SECRET`。任意で
-  `GOOGLE_OAUTH_CLIENT_ID`、`VERTEX_PROJECT`、`VERTEX_LOCATION`、`VERTEX_MODEL`。
+- 接続先や認証情報は基盤が渡す環境変数から読む。アプリ独自のログイン設定は不要。
 - 資格情報、認証の迂回路、デモ用パスワードを埋め込まない。
 - 以下のデータベース規約は `local_file_visualization` 以外に適用する。
 - `DATABASE_URL` は SQLAlchemy の URL を何でも受け付ける。特定のドライバを必須にしたり、
@@ -300,7 +296,8 @@ Koyorina の外で単体配備することになったら、そのときに改�
   `location=` を渡さない。
 - モデルは `os.environ["GEMINI_MODEL"]` から取る。思考レベルは `GEMINI_THINKING_LEVEL` があるときだけ
   `types.GenerateContentConfig(thinking_config=types.ThinkingConfig(thinking_level=...))` で渡す。
-- クライアントは1つ作ってモジュールの変数に持ち、使い回す。`genai.Client().models.generate_content(...)`
+- 呼び出しは生成アプリのバックエンドで行う。APIキーや認証情報をブラウザへ返さず、利用者に入力させない。
+- クライアントはGemini機能の初回利用時に作り、使い回す。`genai.Client().models.generate_content(...)`
   のように作ってすぐ呼ぶと、呼ぶ前に閉じられて「client has been closed」で失敗することがある。
 - PDF や画像を読ませるときは `types.Part.from_bytes(data=..., mime_type=...)` で渡す。項目を読み取って
   登録する用途では、`response_mime_type="application/json"` と `response_schema` で形を決めて受け取り、
@@ -314,8 +311,8 @@ Koyorina の外で単体配備することになったら、そのときに改�
 
 ## Googleドライブから読み込む機能
 
-要件が「Googleドライブのファイルやフォルダを読み込む」ことを含むときは、**必ず**
-`google-drive-integration` スキル（`.agents/skills/google-drive-integration/SKILL.md`）に従う。
+要件が「Googleドライブのファイルやフォルダを読み込む」ことを含むときは、
+以下の `google-drive-integration` の手順と配布済みの部品を使う。
 仕様 JSON の `google_drive.available` が `true` のときだけ組み込む。
 
 - **アプリは Google の資格情報を持たない。** サービスアカウント、APIキー、アプリ独自の OAuth クライアント、
@@ -361,16 +358,13 @@ Koyorina の外で単体配備することになったら、そのときに改�
 
 ### ファイル名と種類
 
-- パスは英数字と `_` `.` `/` `-` だけで書く（160文字まで）。日本語、空白、`@`、`[` `]`
-  （`[id].vue` のような名前）、`~`、`+` は使えない。パスの区切りは `/`。
-- 使ってよい拡張子は `.py`、`.ts`、`.js`、`.mjs`、`.vue`、`.css`、`.json`、`.html`、`.md`、
-  `.toml`、`.txt`、`.ini`、`.sql`、`.yaml`、`.yml` のみ。`.tsx`、`.jsx`、`.cjs`、`.mts`、
-  `.scss`、`.svg`、画像、フォントは使えない（アイコンは `@mdi/font` などパッケージから使う）。
+- パスは160文字以内。区切りは `/`。新規ファイルは英数字と `_` `.` `-` を推奨する。
+{{ARTIFACT_TYPES}}
 - ドットで始まるファイルとディレクトリは、ルートの `.env.example` と `.gitignore` だけ。
   `.env`、`.vscode/`、`.editorconfig`、`.prettierrc`、`.nvmrc`、`.python-version` は作らない。
 - `package-lock.json`、`npm-shrinkwrap.json`、`pnpm-lock.yaml`、`yarn.lock`、`uv.lock` を含めない。
 - 大文字小文字だけが違う同じ名前のファイルを作らない。シンボリックリンクを作らない。
-- 資格情報、秘密鍵、バイナリファイルを含めない。すべて UTF-8 のテキストにする。
+- 資格情報や秘密鍵を含めない。ソースは UTF-8 で書き、画像・フォントは既存の資産を保つ。
 - Dockerfile、配備用マニフェスト、クラウドのコマンドは作らない。配備は Koyorina が行う。
 - `node_modules`、`dist`、仮想環境、キャッシュのディレクトリを作らない（作っても検査の
   対象外として捨てられる）。
@@ -394,3 +388,11 @@ Koyorina の外で単体配備することになったら、そのときに改�
   `@app.get("/")`、`@app.get("/{full_path:path}")`（変数名は自由）、
   `app.add_api_route(...)` で同じパス、`app.mount("/", StaticFiles(..., html=True))`、
   `@app.exception_handler(404)` で画面を返す。どの形でも、`api/` で始まるパスには画面を返さない。
+
+## 業務要件とテストの対応
+
+仕様 JSON の requirements 配列の順に要件1、要件2と数える。バックエンドで検証できる要件は
+backend/tests/test_*.py に test_req_01_動作名 の形式でテストを用意し、実際の結果を assert する。
+例として要件2が重複登録の拒否なら test_req_02_reject_duplicate で応答と保存件数を確認する。
+要件が変わった場合は番号と検証内容の対応を見直す。番号だけの空テストや常に成功するテストを作らない。
+画面操作など人の確認が必要な要件は、確認手順と期待結果を完了報告に残す。

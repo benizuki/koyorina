@@ -19,15 +19,10 @@ export interface Permissions {
 
 export type Role = 'admin' | 'power' | 'general'
 
-// "dev-bypass" は開発時に Google ログインを省いている状態。
-// 画面は常時バナーを出して、気付かないまま使い続けるのを防ぐ。
-export type AuthMode = 'google' | 'dev-bypass'
-
 export interface MeResponse {
   user:        User
   role:        Role
   permissions: Permissions
-  auth_mode?:  AuthMode
 }
 
 export interface UserRecord {

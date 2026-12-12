@@ -51,6 +51,7 @@ class SystemGeminiInput(BaseModel):
     wif_provider_id: str = Field(default="", max_length=64)
     wif_service_account: str = Field(default="", max_length=200)
     # 生成の選択肢に出すモデル。空なら環境の設定（GEMINI_MODELS）のまま。
+    share_with_apps: bool = False
     generation_models: list[str] = Field(default_factory=list, max_length=MAX_GENERATION_MODELS)
 
     @model_validator(mode="after")
@@ -81,7 +82,7 @@ class SystemGeminiInput(BaseModel):
 
 
 # 保存していないときの値。backend="env" は環境の設定を使う。
-DEFAULTS = {"backend": "env", "gcp_project": "", "location": "", "model": "", "thinking_level": "",
+DEFAULTS = {"share_with_apps": False, "backend": "env", "gcp_project": "", "location": "", "model": "", "thinking_level": "",
             "wif_enabled": False, "wif_project_number": "", "wif_pool_id": "", "wif_provider_id": "",
             "wif_service_account": "", "generation_models": []}
 

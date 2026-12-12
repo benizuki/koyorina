@@ -3,7 +3,8 @@
 利用者が文字を見て直してから送れるようにする。聞き間違いをそのまま依頼にしない。
 """
 import asyncio
-from uuid import uuid4
+from uuid import UUID, uuid4
+from backend.api.tenant_llm import media_tenant, tenant_media
 from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy.orm import Session
 from backend.core.auth import actor, get_db
@@ -16,10 +17,11 @@ router = APIRouter(prefix="/api/voice")
 
 
 @router.post("")
-async def voice(request: Request, db: Session = Depends(get_db)):
+async def voice(request: Request, tenant_id: UUID | None = None, db: Session = Depends(get_db)):
     user = actor(request, db)  # 送信より先に招待済み・停止状態を確認する
     settings = request.app.state.settings
-    if not (gemini_available(settings) and gemini_client.model(settings)):
+    tenant = media_tenant(db, user, tenant_id)
+    if not tenant and not (gemini_available(settings) and gemini_client.model(settings)):
         raise HTTPException(503, "音声入力はGemini APIの接続設定待ちです。文字で入力してください。")
     lock = request.app.state.voice_lock
     if lock.locked():
@@ -42,8 +44,12 @@ async def voice(request: Request, db: Session = Depends(get_db)):
         db.add(Audit(actor_id=user.id, action="voice.transcription.requested", resource_id=attempt))
         db.commit()
         try:
-            async with asyncio.timeout(65):
-                text = await transcribe(bytes(data), settings)
+            async with asyncio.timeout(125 if tenant else 65):
+                if tenant:
+                    result = await tenant_media(settings, user, tenant, "voice", [data])
+                    text = result["text"]
+                else:
+                    text = await transcribe(bytes(data), settings)
         except Exception:
             db.add(Audit(actor_id=user.id, action="voice.transcription.failed", resource_id=attempt))
             db.commit()

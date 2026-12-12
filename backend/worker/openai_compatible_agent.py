@@ -87,7 +87,7 @@ def _content(response) -> str:
 
 
 async def run(workspace: Path, specification, instruction, progress, *, model: str,
-              base_url: str, api_key: str, installer=None, notes="", prompt_override=None) -> dict:
+              base_url: str, api_key: str, installer=None, notes="", prompt_override=None, job_id=None) -> dict:
     if not base_url or not api_key or not model:
         raise ProviderUnavailable("OpenAI互換APIの接続設定が不足しています。")
     try:
@@ -109,8 +109,8 @@ async def run(workspace: Path, specification, instruction, progress, *, model: s
                  "\n\nUse the tools to create and edit files. You cannot run commands. "
                  "Call check_files before finishing and fix every problem."},
                 {"role": "user", "content": text}]
-    pictures = attachments.images(workspace)[:attachments.MAX_ATTACHMENTS]
-    documents = [path for path in attachments.documents(workspace)[:attachments.MAX_ATTACHMENTS]
+    pictures = attachments.images(workspace, job_id)
+    documents = [path for path in attachments.documents(workspace, job_id)
                  if path not in pictures]
     for path in documents:
         messages[1]["content"] += f"\n添付資料: {path.name}"

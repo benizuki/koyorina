@@ -1,10 +1,16 @@
 import io
+import json
+import tarfile
 import zipfile
+from base64 import b64decode, b64encode
+from types import SimpleNamespace
 from uuid import uuid4
 import pytest
+from fastapi import HTTPException
 from sqlalchemy import select
 from backend.core.db import Audit, GenerationJob, Tenant, User, UserTenant
 from backend.tests.test_api import context, login, INPUT
+from backend.tests.test_admin_project_view import context as offline_context
 from backend.tests.test_codex_generation import BUNDLE
 
 
@@ -204,10 +210,18 @@ def test_generated_is_not_deployed_and_source_download(context, controller_mock)
     controller_mock["job_status"] = "generated"
     controller_mock["usage"] = {"input_tokens": 80, "output_tokens": 20,
                                 "cached_tokens": 10, "total_tokens": 100}
-    controller_mock["report"] = {"summary": "一覧を作りました。", "next_steps": ["集計"]}
+    review = {"fields": 2, "missing": [1], "requirements": 0, "unlinked": [], "style": ["font"]}
+    controller_mock["report"] = {"summary": "一覧を作りました。", "next_steps": ["集計"],
+                                 "checks": {"build": "passed", "api": "failed", "browser": "PRIVATE",
+                                            "log": "PRIVATE", "review": review}}
     updated = client.post(path + f"/jobs/{job['id']}/refresh", json={}).json()
     assert updated["status"] == "generated"
     assert updated["usage"]["total_tokens"] == 100
+    checks = updated["checks"]
+    assert checks["review"] == review
+    assert checks["build"] == "passed" and checks["api"] == "failed"
+    assert checks["browser"] == "skipped" and "PRIVATE" not in str(checks)
+    assert client.get(path + "/jobs").json()[0]["checks"] == checks
     # 最後の報告と見送った機能は、チャットの返事として残る。
     assert updated["summary"] == "一覧を作りました。" and updated["next_steps"] == ["集計"]
     source = client.get(path + f"/jobs/{job['id']}/source")
@@ -232,8 +246,11 @@ def test_local_codex_package_upload_and_download(context, controller_mock):
     package = client.get(path + "/local-package")
     assert package.status_code == 200 and package.content[:2] == b"PK"
     with zipfile.ZipFile(io.BytesIO(package.content)) as archive:
-        # まだ生成していないので、コードは無い。実行環境にも聞きに行かない。
-        assert {"KOYORINA-README.md", "AGENTS.md", "APP-FORGE-SPEC.json", ".gitignore"} == set(archive.namelist())
+        # 生成前でも共通部品を渡す。生成環境への問い合わせは不要。
+        assert {"KOYORINA-README.md", "AGENTS.md", "APP-FORGE-SPEC.json", ".gitignore",
+                "backend/core/koyorina_auth.py", "backend/core/koyorina_database.py"} <= set(archive.namelist())
+        assert ".agents/skills/" not in archive.read("AGENTS.md").decode()
+        assert "backend/main.py" not in archive.namelist()
         assert "alice@example.com" not in "".join(archive.read(name).decode() for name in archive.namelist())
     assert not any(call[2].endswith("/archive") for call in controller_mock["calls"])
     uploaded = client.post(path + "/local-artifact", content=bundle_zip(),
@@ -268,6 +285,162 @@ def test_local_upload_requires_zip_and_current_approval(context, controller_mock
     assert client.post(path + "/local-artifact", content=b"not-json").status_code == 415
     assert client.post(path + "/local-artifact", content=b"not-a-zip",
                        headers={"Content-Type": "application/zip"}).status_code == 422
+
+
+def test_external_vue_import_merges_spec_and_registers_deployable_source(offline_context, monkeypatch, tmp_path):
+    from backend.domain.generation import CodeBundle
+    from backend.domain.preview import materialize
+    from backend.domain.publication import snapshot
+    from backend.domain.project_archive import unpack
+    from backend.worker.publication_controller import unpack_source
+
+    client, _ = offline_context
+    allow_local_codex(client)
+    client.app.state.settings = client.app.state.settings.model_copy(update={
+        "preview_enabled": True, "preview_backend": "controller",
+    })
+    assert login(client, "owner@example.com").status_code == 200
+    project = client.post("/api/projects", json={**INPUT, "requirements": ["既存の要件"]}).json()
+    path = "/api/projects/" + project["id"]
+    buffer = io.BytesIO()
+    logo_name = "frontend/public/会社 ロゴ.png"
+    logo = b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aNn8AAAAASUVORK5CYII=")
+    with zipfile.ZipFile(buffer, "w") as archive:
+        archive.writestr("inventory/package.json", '{"scripts":{"build":"vite build"}}')
+        archive.writestr("inventory/index.html", "<title>在庫管理</title>")
+        archive.writestr("inventory/src/App.vue", '<template><button>在庫を登録</button></template>\n'
+                         '<script>const settings = {"api_key": "redaction-sentinel"}</script>')
+        archive.writestr("inventory/.gitignore", "dist\n")
+        archive.writestr("inventory/.env", "SECRET=value")
+        archive.writestr("inventory/LICENSE", "Test license")
+        archive.writestr("inventory/Dockerfile", "FROM scratch")
+        archive.writestr("inventory/public/会社 ロゴ.png", logo)
+    analysis_results = {
+        "requirements": [
+            {"statement": "利用者は在庫管理画面から新しい在庫を登録できる。", "sources": ["frontend/src/App.vue"]},
+            {"statement": "根拠がない機能は仕様に追加しない。", "sources": ["backend/missing.py"]},
+        ],
+        "review_notes": ["登録に必要な利用者権限は確認できませんでした。"],
+    }
+    controller_calls = []
+
+    async def analyze(settings, user_id, method, route, body, **kwargs):
+        assert (method, route) == ("POST", path.removeprefix("/api") + "/analyze-sources")
+        assert kwargs["tenant_id"] == project["tenant_id"]
+        sources = json.loads(body["context"])["sources"]
+        assert any("在庫を登録" in source["content"] for source in sources)
+        assert not any(".env" in source["path"] or "SECRET=value" in source["content"] for source in sources)
+        assert logo_name not in {source["path"] for source in sources}
+        assert "redaction-sentinel" not in body["context"]
+        controller_calls.append(route)
+        return analysis_results
+
+    monkeypatch.setattr("backend.api.generation.controller", analyze)
+    headers = {"Content-Type": "application/zip", "Accept": "application/x-ndjson"}
+    response = client.post(path + "/local-artifact?revision=1", content=buffer.getvalue(), headers=headers)
+    assert response.status_code == 201, response.text
+    events = [json.loads(line) for line in response.text.splitlines()]
+    assert [event["phase"] for event in events] == ["analyzing", "saving", "completed"], events
+    result = events[-1]
+    assert result["added"] == 1 and result["detected"] == 1
+    assert result["project"]["status"] == "draft"
+    assert result["project"]["requirements"] == [
+        "既存の要件", "利用者は在庫管理画面から新しい在庫を登録できる。（根拠 frontend/src/App.vue）",
+    ]
+    assert result["job"]["provider"] == "gemini" and "1件追加" in result["job"]["summary"]
+    assert result["job"]["next_steps"] == analysis_results["review_notes"]
+    assert client.get(path).json()["requirements"] == result["project"]["requirements"]
+    job_id = result["job"]["id"]
+    with client.app.state.sessions() as db:
+        job = db.get(GenerationJob, job_id)
+        assert job.specification["requirements"] == result["project"]["requirements"]
+        imported_bundle = CodeBundle.model_validate(job.artifact)
+        archive, digest = snapshot(imported_bundle)
+    assert unpack_source(b64encode(archive).decode(), digest) == archive
+    with tarfile.open(fileobj=io.BytesIO(archive), mode="r:gz") as deployment:
+        assert set(deployment.getnames()) == {
+            "frontend/package.json", "frontend/index.html", "frontend/src/App.vue",
+            "backend/main.py", "pyproject.toml", "frontend/LICENSE", logo_name,
+        }
+        assert deployment.extractfile(logo_name).read() == logo
+    workspace = tmp_path / "preview"
+    workspace.mkdir()
+    materialize(workspace, imported_bundle)
+    assert (workspace / logo_name).read_bytes() == logo
+
+    for endpoint in [f"/jobs/{job_id}/source", "/files/archive"]:
+        downloaded = client.get(path + endpoint)
+        assert downloaded.status_code == 200
+        with zipfile.ZipFile(io.BytesIO(downloaded.content)) as source_zip:
+            assert source_zip.read(logo_name) == logo
+    exported = client.get(path + "/project-archive")
+    assert exported.status_code == 200, exported.text
+    with zipfile.ZipFile(io.BytesIO(exported.content)) as project_zip:
+        assert project_zip.read("source/" + logo_name) == logo
+    assert unpack(exported.content)[1].files[logo_name] == b64encode(logo).decode("ascii")
+    async def start(project_id, bundle, generation_id, environment, tenant_id):
+        assert (project_id, bundle, generation_id) == (project["id"], imported_bundle, job_id)
+        return {"state": "starting", "job_id": generation_id}
+    monkeypatch.setattr("backend.api.preview.backend", lambda settings: SimpleNamespace(start=start))
+    preview = client.post(path + f"/jobs/{job_id}/preview", json={})
+    assert preview.status_code == 202, preview.text
+    assert client.post(path + "/local-artifact?revision=1", content=buffer.getvalue(),
+                       headers=headers).status_code == 409
+    assert len(controller_calls) == 1
+    analysis_results["requirements"] = [analysis_results["requirements"][1]]
+    invalid = client.post(path + "/local-artifact?revision=2", content=buffer.getvalue(), headers=headers)
+    failure = [json.loads(line) for line in invalid.text.splitlines()][-1]
+    assert failure["phase"] == "failed" and "根拠" in failure["error"]
+    assert client.get(path).json()["revision"] == 2
+    assert len(client.get(path + "/jobs").json()) == 1
+
+    invalid_format = io.BytesIO()
+    with zipfile.ZipFile(invalid_format, "w") as archive:
+        archive.writestr("inventory/data/old-backup.bin", b"\xff")
+    rejected = client.post(path + "/local-artifact?revision=2", content=invalid_format.getvalue(), headers=headers)
+    assert rejected.status_code == 422
+    assert "inventory/data/old-backup.bin" in rejected.json()["error"]
+    assert "未対応のファイル形式" in rejected.json()["error"]
+
+    async def unavailable(*args, **kwargs):
+        raise HTTPException(503, "Geminiの利用枠に達しました。")
+
+    monkeypatch.setattr("backend.api.generation.controller", unavailable)
+    unavailable_response = client.post(path + "/local-artifact?revision=2", content=buffer.getvalue(), headers=headers)
+    failed = [json.loads(line) for line in unavailable_response.text.splitlines()][-1]
+    assert failed == {"phase": "failed", "error": "Geminiの利用枠に達しました。", "can_save_code": True}
+    assert len(client.get(path + "/jobs").json()) == 1
+
+    code_only = client.post(path + "/local-artifact?revision=2&analysis=none", content=buffer.getvalue(), headers=headers)
+    events = [json.loads(line) for line in code_only.text.splitlines()]
+    assert [event["phase"] for event in events] == ["saving", "completed"]
+    assert events[-1]["job"]["provider"] is None
+    assert events[-1]["project"]["requirements"] == result["project"]["requirements"]
+    assert len(client.get(path + "/jobs").json()) == 2
+    dispatched = []
+
+    async def generation(settings, user_id, method, route, body=None, **kwargs):
+        assert kwargs["tenant_id"] == project["tenant_id"]
+        if route.endswith("/attachments"):
+            return {"attachments": []}
+        dispatched.append((route, body))
+        return {"status": "generated"}
+
+    monkeypatch.setattr("backend.api.generation.controller", generation)
+    revision = events[-1]["project"]["revision"]
+    assert client.post(path + "/approve", json={"revision": revision}).status_code == 200
+    reply = client.post(path + "/messages", json={"provider": "gemini", "text": "在庫一覧に検索を追加"})
+    assert reply.status_code == 202, reply.text
+    route, payload = dispatched[-1]
+    assert route == "/jobs/start-from-source"
+    assert payload["instruction"] == "在庫一覧に検索を追加"
+    assert CodeBundle.model_validate(payload["source_bundle"]) == imported_bundle
+
+    # AppGenでの変更が完成してからは、ZIPの元コードへ戻さず作業場所の続きを使う。
+    follow_up = client.post(path + "/messages", json={"provider": "gemini", "text": "在庫一覧を並べ替え"})
+    assert follow_up.status_code == 202, follow_up.text
+    route, payload = dispatched[-1]
+    assert route == "/jobs/start" and "source_bundle" not in payload
 
 
 def test_codex_auth_routes_require_invitation_and_csrf(context):
@@ -534,23 +707,34 @@ def test_generated_files_can_be_read_in_the_browser(context, controller_mock):
     assert content["status"] == "read" and content["text"] == BUNDLE["files"][0]["content"]
 
 
-def test_attachments_are_checked_before_they_leave_the_app(context, controller_mock):
+@pytest.mark.parametrize("upload_format", ["binary", "json"])
+def test_attachments_are_checked_before_they_leave_the_app(context, controller_mock, upload_format):
     """添付は中身で種類を判断する。扱えないものは実行環境へ渡さない。"""
     import base64
     client, sessions = context
     path = approved(client)
     png = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==")
-    binary = {"Content-Type": "application/octet-stream"}
-    result = client.post(path + "/attachments", content=png,
-                         headers={**binary, "x-file-name": "%E7%94%BB%E9%9D%A2%E6%A1%88.png"})
+    def upload(name, data):
+        if upload_format == "json":
+            return client.post(path + "/attachments", json={"name": name, "content": base64.b64encode(data).decode()})
+        from urllib.parse import quote
+        return client.post(path + "/attachments", content=data,
+                           headers={"Content-Type": "application/octet-stream", "x-file-name": quote(name)})
+
+    result = upload("画面案.png", png)
     assert result.status_code == 200, result.text
     assert client.get(path + "/attachments").json()["attachments"][0]["name"] == "画面案.png"
+    forwarded = next(body for _, method, endpoint, body in controller_mock["calls"]
+                     if method == "POST" and endpoint.endswith("/attachments"))
+    assert base64.b64decode(forwarded["content"]) == png
 
     # 実行ファイルは渡さない。名前で偽装されていても中身で弾く。
-    rejected = client.post(path + "/attachments", content=b"MZ\x90\x00",
-                           headers={**binary, "x-file-name": "harmless.png"})
+    rejected = upload("harmless.png", b"MZ\x90\x00")
     assert rejected.status_code == 422
-    assert client.post(path + "/attachments", content=png, headers=binary).status_code == 422  # 名前なし
+    assert upload("", png).status_code == 422
+    if upload_format == "json":
+        assert client.post(path + "/attachments",
+                           json={"name": "画面案.png", "content": "invalid!"}).status_code == 422
 
     assert client.post(path + "/attachments/remove", json={"name": "画面案.png"}).status_code == 200
     assert client.get(path + "/attachments").json()["attachments"] == []

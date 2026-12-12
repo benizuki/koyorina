@@ -158,10 +158,10 @@ class ComposeController:
             if any(path.exists() and json.loads(path.read_text())['status'] not in TERMINAL
                    for path in ROOT.glob('build-*.json')):
                 raise HTTPException(409, '別のビルドが進行中です。')
-            image = image_reference(REGISTRY, payload.project_id, identifier)
+            image = image_reference(REGISTRY, payload.project_id, identifier, payload.image_name)
             state = {'id': str(identifier), 'tenant_id': str(payload.tenant_id),
                 'project_id': str(payload.project_id), 'revision': payload.revision,
-                'image': image, 'status': 'queued', 'digest': None, 'error': None, 'base_path': ROOT_BASE,
+                'image': image, 'image_name': payload.image_name, 'status': 'queued', 'digest': None, 'error': None, 'base_path': ROOT_BASE,
                 'created': now(), 'dockerfile': (ASSETS / 'Dockerfile.generated').read_text()}
             write('build', identifier, state)
             task = asyncio.create_task(self.build(identifier, state, snapshot))
@@ -175,7 +175,7 @@ class ComposeController:
             state['status'] = 'building'
             write('build', identifier, state)
             revision = state['revision'] or 1
-            alias = version_image_reference(REGISTRY, state['project_id'], revision)
+            alias = version_image_reference(REGISTRY, state['project_id'], revision, state.get('image_name'))
             context = await asyncio.to_thread(build_context, snapshot)
             _, output = await docker('build', '--pull', '--build-arg',
                 f'APP_BASE_PATH={build_base(state, state["project_id"])}', '--build-arg',
@@ -276,6 +276,8 @@ class ComposeController:
         raise RuntimeError('起動確認が時間内に完了しませんでした。')
 
     async def publish(self, project_id, payload):
+        if payload.wif:
+            raise HTTPException(422, "Dockerの公開環境ではWorkload Identityを使用できません。Gemini APIを設定してください。")
         build = read('build', payload.build_id)
         if (not build or build['status'] != 'succeeded' or build['project_id'] != str(project_id)
                 or build['tenant_id'] != str(payload.tenant_id)
@@ -289,7 +291,7 @@ class ComposeController:
             values = {**payload.environment, 'APP_ORIGIN': payload.app_origin,
                 'APP_BASE_PATH': build_base(build, project_id), 'APP_FORWARD_SECRET': payload.forward_secret,
                 'APP_SESSION_SECRET': hashlib.sha256((payload.forward_secret + ':session').encode()).hexdigest(),
-                'DATABASE_URL': 'sqlite+pysqlite:////var/published/db/app.db',
+                'DATABASE_URL': payload.environment.get('DATABASE_URL', 'sqlite+pysqlite:////var/published/db/app.db'),
                 'PREVIEW_VAR': '/var/published'}
             candidate = {'project_id': str(project_id), 'tenant_id': str(payload.tenant_id),
                 'build_id': str(payload.build_id), 'image_id': image_id.strip(),

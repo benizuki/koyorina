@@ -1,7 +1,7 @@
 import { ref } from 'vue'
 import type { ExtractedFields } from '@/types'
 
-export function usePdfFields() {
+export function usePdfFields(tenantId?: () => string | null | undefined) {
   const busy = ref(false), error = ref('')
   async function encode(file: File): Promise<string> {
     return await new Promise((resolve, reject) => {
@@ -29,10 +29,10 @@ export function usePdfFields() {
       const payload = { files: await Promise.all(files.map(async file => (
         { name: file.name, content: await encode(file) }
       ))) }
-      const response = await fetch('/api/pdf-fields/batch', {
+      const response = await fetch('/api/pdf-fields/batch' + (tenantId?.() ? '?tenant_id=' + encodeURIComponent(tenantId()!) : ''), {
         method: 'POST', credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json', 'X-PDF-Consent': 'yes' },
-        body: JSON.stringify(payload), signal: AbortSignal.timeout(100000),
+        body: JSON.stringify(payload), signal: AbortSignal.timeout(135000),
       })
       if (!response.headers.get('content-type')?.includes('application/json'))
         throw new Error('PDFを送信できませんでした。件数・容量や接続状態を確認してください。')

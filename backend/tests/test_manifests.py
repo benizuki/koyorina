@@ -124,3 +124,11 @@ def test_every_built_image_is_pinned_where_make_pin_can_reach_it():
             "押し込んでも古いイメージのまま動き続けます。")
         # make pin のループにも入っていること。片方だけでは差し替わらない。
         assert service in makefile.split("for service in $(ALL_SERVICES)")[1].split("done")[0]
+
+
+def test_standalone_publication_runtime_permissions():
+    gce, onprem = (ROOT / 'apply.sh').read_text().split('\nREMOTE\n')
+    for script, target in [(gce, '$RBAC'), (onprem, '$RENDERED/publication-rbac.yaml')]:
+        render = script.index(f'--set publication.rbacOnly=true --show-only templates/publication.yaml > "{target}"')
+        apply = script.index(f'apply -f "{target}"')
+        assert render < apply < script.index('set image "$PUBLICATION_DEPLOYMENT"')

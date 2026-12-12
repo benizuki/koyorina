@@ -13,7 +13,11 @@ import ssl
 import tarfile
 from uuid import UUID, uuid4
 import httpx
+from backend.domain import runtime_database
+from backend.domain.app_egress import EgressSettings, project_policy
+from functools import partial
 from fastapi import FastAPI, HTTPException, Request
+from backend.domain.generation import MAX_SOURCE_FILE_BYTES, artifact_is_binary, artifact_path_is_allowed
 from typing import Annotated
 from pydantic import BaseModel, Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -23,9 +27,10 @@ from backend.worker.registry_node import CONFIG as TRANSPORT_CONFIG, LABEL as NO
 from backend.domain.system_registry import RegistrySelection
 from backend.core import k8s_token
 from backend.domain.app_images import IMAGE_TAG, pull_policy, validate
-from backend.domain.publication import (image_reference, version_image_reference, build_base, ROOT_BASE, DIGEST_PREFIX,
+from backend.domain.publication import (IMAGE_NAME, image_reference, version_image_reference, build_base, ROOT_BASE, DIGEST_PREFIX,
                                         ACTIVE_BUILDS, PublicationResources)
-from backend.domain import preview_env
+from backend.domain import preview_env, tenant_ai
+from backend.domain.gemini_identity import GCP_MOUNT, WorkloadIdentity, credential_volume, tenant_service_account
 from backend.worker import registry_api
 
 
@@ -101,6 +106,7 @@ class ControllerSettings(BaseSettings):
 
 
 class BuildInput(BaseModel):
+    image_name: str | None = Field(default=None, max_length=39, pattern=IMAGE_NAME)
     tenant_id: UUID
     project_id: UUID
     revision: int | None = Field(default=None, ge=1)  # older API instances omit it during rollout
@@ -117,12 +123,18 @@ class PublishInput(BaseModel):
     forward_secret: str = Field(min_length=32, max_length=200)
     # 件数の上限は parse が見る（本体が足す値は数えない）。ここは桁違いの入力を止めるだけ。
     environment: dict[str, str] = Field(default_factory=dict, max_length=100)
+    wif: WorkloadIdentity | None = None
     resources: PublicationResources | None = None
 
     @model_validator(mode='after')
     def safe(self):
-        preview_env.parse([{'name': k, 'value': v}
-                           for k, v in preview_env.without_platform(self.environment).items()])
+        values = dict(self.environment)
+        if 'DATABASE_URL' in values:
+            runtime_database.destination(values.pop('DATABASE_URL'))
+        values = preview_env.without_platform(values)
+        gemini = {k: values.pop(k) for k in tenant_ai.NAMES if k in values}
+        for group in (values, gemini):
+            preview_env.parse([{'name': k, 'value': v} for k, v in group.items()])
         return self
 
 
@@ -156,18 +168,21 @@ def unpack_source(source, expected):
         with tarfile.open(fileobj=io.BytesIO(raw), mode='r:gz') as archive:
             for info in archive:
                 path = PurePosixPath(info.name)
-                if (len(files) >= 100 or not info.isfile() or info.size > 200000
-                        or '..' in path.parts or path.is_absolute()
+                if (len(files) >= 100 or not info.isfile() or info.size > MAX_SOURCE_FILE_BYTES
+                        or not artifact_path_is_allowed(info.name)
                         or any(p.startswith('.') for p in path.parts)
                         or (path.parts[0] not in {'backend', 'frontend'} and info.name != 'pyproject.toml')
                         or path.parts[0] in {'data', 'var'}):
                     raise ValueError()
-                files.append((info.name, archive.extractfile(info).read().decode()))
-        if len({name for name, _ in files}) != len(files) or sum(len(c.encode()) for _, c in files) > 5 * 1024 * 1024:
+                data = archive.extractfile(info).read()
+                if not artifact_is_binary(info.name):
+                    data.decode("utf-8")
+                files.append((info.name, data))
+        if len({name.casefold() for name, _ in files}) != len(files) or sum(len(data) for _, data in files) > 5 * 1024 * 1024:
             raise ValueError()
         sha = hashlib.sha256()
-        for name, content in sorted(files):
-            sha.update(name.encode() + b'\0' + content.encode() + b'\0')
+        for name, data in sorted(files):
+            sha.update(name.encode() + b'\0' + data + b'\0')
         if not hmac.compare_digest(sha.hexdigest(), expected):
             raise ValueError()
         return raw
@@ -201,6 +216,12 @@ class Controller:
             response = await client.request(method, url + query, headers=headers, json=body)
         if response.status_code == 404:
             return None
+        if response.status_code == 403:
+            import logging
+            logging.getLogger('koyorina.publication').warning(
+                'Kubernetes denied method=%s resource=%s namespace=%s', method, resource, namespace)
+            if runtime and resource in ('networkpolicies', 'serviceaccounts', 'services'):
+                raise HTTPException(503, {'reason': 'permission_denied', 'resource': resource})
         if not response.is_success:
             raise HTTPException(503, 'Publication Kubernetes operation failed')
         return response.text if text else response.json() if response.content else {}
@@ -437,8 +458,8 @@ class Controller:
             state = existing or {'id': str(build_id), 'project_id': str(payload.project_id),
                 'tenant_id': str(payload.tenant_id), 'source_hash': payload.source_hash,
                 'revision': payload.revision,
-                'image': image_reference(host, payload.project_id, build_id),
-                'version_image': (version_image_reference(host, payload.project_id, payload.revision)
+                'image': image_reference(host, payload.project_id, build_id, payload.image_name),
+                'version_image': (version_image_reference(host, payload.project_id, payload.revision, payload.image_name)
                     if payload.revision else None),
                 'registry': registry_state,
                 'registry_kind': registry.kind if registry else self.settings.registry_kind,
@@ -802,14 +823,30 @@ sed -n 's/.*"containerimage.digest": "\(sha256:[a-f0-9]*\)".*/\1/p' /tmp/result.
             resources = payload.resources or self.default_resources()
             await self.claim(name + '-data', f'{resources.storage_gi}Gi', runtime=True)
             secret_name = name + '-env-' + str(uuid4())[:8]
+            database_url = payload.environment.get('DATABASE_URL')
+            await runtime_database.configure_network(partial(self.kube, runtime=True), project_id,
+                                                     {'koyorina-published': name}, database_url)
             values = {**payload.environment, 'APP_ORIGIN': payload.app_origin,
                 'APP_BASE_PATH': build_base(build, project_id), 'APP_FORWARD_SECRET': payload.forward_secret,
                 'APP_SESSION_SECRET': hashlib.sha256((payload.forward_secret + ':session').encode()).hexdigest(),
-                'DATABASE_URL': 'sqlite+pysqlite:////var/published/db/app.db', 'PREVIEW_VAR': '/var/published'}
+                'DATABASE_URL': database_url or 'sqlite+pysqlite:////var/published/db/app.db', 'PREVIEW_VAR': '/var/published'}
             await self.kube('PATCH', 'secrets', secret_name, runtime=True, body={
                 'apiVersion': 'v1', 'kind': 'Secret', 'metadata': {'name': secret_name},
                 'data': {k: base64.b64encode(v.encode()).decode() for k, v in values.items()}})
             manifest = self.runtime_manifest(name, payload.image, secret_name, resources)
+            if payload.wif:
+                account = tenant_service_account(payload.tenant_id, "published")
+                await self.kube('PATCH', 'serviceaccounts', account, runtime=True, body={
+                    'apiVersion': 'v1', 'kind': 'ServiceAccount', 'metadata': {'name': account},
+                    'automountServiceAccountToken': False})
+                template = manifest['spec']['template']
+                annotation = "koyorina/gcp-credential-config"
+                template['metadata']['annotations'] = {annotation: payload.wif.config}
+                pod = template['spec']
+                pod['serviceAccountName'] = account
+                pod['volumes'].append(credential_volume(payload.wif, {'downwardAPI': {'items': [{
+                    'path': tenant_ai.CONFIG_FILE, 'fieldRef': {'fieldPath': f"metadata.annotations['{annotation}']"}}]}}))
+                pod['containers'][0]['volumeMounts'].append(GCP_MOUNT)
             registry = build.get('registry')
             if registry and (registry['kind'] == 'artifact' or registry.get('auth_secret')):
                 pull = await self.ensure_pull(registry)
@@ -919,6 +956,7 @@ sed -n 's/.*"containerimage.digest": "\(sha256:[a-f0-9]*\)".*/\1/p' /tmp/result.
             state.update(status='stopped', pending=None)
             await self.record(name, state)
             await self.kube('DELETE', 'deployments', name, runtime=True, group='apis/apps/v1')
+            await runtime_database.configure_network(partial(self.kube, runtime=True), project_id, {})
             # Service, secrets and PVC are kept, for restart and rollback.
             return state
 
@@ -1123,6 +1161,14 @@ def create_controller(settings=None):
     async def publish(project_id: UUID, payload: PublishInput):
         state = await controller.publish(project_id, payload)
         return {k: state.get(k) for k in ('status', 'build_id', 'error')}
+
+    @app.get("/projects/{project_id}/egress")
+    async def get_egress(project_id: UUID):
+        return await project_policy(partial(controller.kube, runtime=True), project_id, {"koyorina-published": f"published-{project_id}"})
+
+    @app.put("/projects/{project_id}/egress")
+    async def set_egress(project_id: UUID, payload: EgressSettings):
+        return await project_policy(partial(controller.kube, runtime=True), project_id, {"koyorina-published": f"published-{project_id}"}, payload)
 
     @app.get('/projects/{project_id}/resources')
     async def resources(project_id: UUID):

@@ -56,6 +56,7 @@ class Progress:
     def __init__(self, folder: Path, job_id: str):
         self.path = folder / "progress.json"
         self.job_id = job_id
+        self.checks: dict[str, str] = {}
         self.data = {"events": [], "last_response_at": None, "response_bytes": 0, "truncated": False}
         self.sequence = 0
 

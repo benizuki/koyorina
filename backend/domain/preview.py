@@ -12,7 +12,7 @@ import re
 import shutil
 from pathlib import Path
 from uuid import UUID
-from backend.domain.generation import IGNORED_GENERATED_PARTS, CodeBundle, artifact_path_is_allowed
+from backend.domain.generation import IGNORED_GENERATED_PARTS, CodeBundle, artifact_bytes, artifact_path_is_allowed
 
 STATES = ("stopped", "starting", "running", "failed")
 
@@ -127,8 +127,9 @@ def materialize(workspace: Path, bundle: CodeBundle) -> str:
     for file in sorted(bundle.files, key=lambda f: f.path):
         target = root / file.path
         target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        target.write_text(file.content, encoding="utf-8")
-        digest.update(file.path.encode() + b"\0" + file.content.encode() + b"\0")
+        data = artifact_bytes(file.path, file.content)
+        target.write_bytes(data)
+        digest.update(file.path.encode() + b"\0" + data + b"\0")
     return digest.hexdigest()
 
 

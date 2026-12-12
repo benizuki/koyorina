@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { APP_NAME } from '@/branding'
 import { computed, onMounted, ref, watch } from 'vue'
+import { useClipboard } from '@/composables/useClipboard'
 import { useTenantAi } from '@/composables/useTenantAi'
 import type { Tenant, TenantAiSettings } from '@/types'
 
@@ -11,9 +12,10 @@ const props = defineProps<{ tenant: Tenant; embedded?: boolean }>()
 const emit = defineEmits<{ close: [] }>()
 const ai = useTenantAi(props.tenant.id)
 
-type Form = Omit<TenantAiSettings, 'api_key_configured' | 'secrets_available'>
-const form = ref<Form>({ backend: 'none', gcp_project: '', location: 'global', model: 'gemini-3.5-flash',
+type Form = Omit<TenantAiSettings, 'api_key_configured' | 'secrets_available' | 'system_default'>
+const form = ref<Form>({ use_system: false, backend: 'none', gcp_project: '', location: 'global', model: 'gemini-3.5-flash',
   thinking_level: '', wif_project_number: '', wif_pool_id: '', wif_provider_id: '', wif_service_account: '' })
+const mode = ref<'system' | 'tenant' | 'disabled'>('disabled')
 const apiKey = ref(''), showGuide = ref(false)
 const modelChoices = ['gemini-3.8-flash', 'gemini-3.5-flash']
 const locationChoices = ['global', 'us-central1', 'asia-northeast1', 'europe-west4']
@@ -22,41 +24,56 @@ const thinkingChoices = [{ title: '指定しない（モデルの既定）', val
 
 watch(ai.settings, value => {
   if (!value) return
-  const { api_key_configured: _, secrets_available: __, ...rest } = value
-  form.value = { ...rest, location: rest.location || 'global', model: rest.model || 'gemini-3.5-flash' }
+  const { api_key_configured: _, secrets_available: __, system_default: ___, ...rest } = value
+  mode.value = value.use_system ? 'system' : value.backend === 'none' ? 'disabled' : 'tenant'
+  form.value = { ...rest, backend: rest.backend === 'none' ? 'gemini_api' : rest.backend, location: rest.location || 'global', model: rest.model || 'gemini-3.5-flash' }
 })
 onMounted(ai.refresh)
 
-const vertex = computed(() => form.value.backend === 'vertex')
-const geminiApi = computed(() => form.value.backend === 'gemini_api')
+const vertex = computed(() => mode.value === 'tenant' && form.value.backend === 'vertex')
+const geminiApi = computed(() => mode.value === 'tenant' && form.value.backend === 'gemini_api')
 const keyBlocked = computed(() => geminiApi.value && !ai.settings.value?.secrets_available)
-const poolPath = computed(() => `projects/${form.value.wif_project_number || '<プロジェクト番号>'}/locations/global/`
-  + `workloadIdentityPools/${form.value.wif_pool_id || '<プールID>'}`)
-const principal = computed(() => ai.identity.value
-  ? `principal://iam.googleapis.com/${poolPath.value}/subject/${ai.identity.value.subject}` : '')
+const { copy, copied, error: copyError } = useClipboard()
+const sharedVertex = computed(() => mode.value === 'system' && ai.settings.value?.system_default?.backend === 'vertex')
+
+function shellArg(value: string) {
+  return "'" + value.replace(/'/g, "'\"'\"'") + "'"
+}
+
 const commands = computed(() => {
   const info = ai.identity.value
-  if (!info) return ''
-  const pool = form.value.wif_pool_id || '<プールID>', provider = form.value.wif_provider_id || '<プロバイダーID>'
-  const poolNumber = form.value.wif_project_number || '<プールを置くプロジェクトの番号>'
-  const target = form.value.wif_service_account
-  return [
-    '# 1. プールとOIDCプロバイダーを作る（プールを置くプロジェクトで実行）',
-    '# プロジェクト番号からプロジェクトIDを引く（workload-identity-pools は ID しか受け付けない）',
-    `POOL_PROJECT=$(gcloud projects describe ${poolNumber} --format='value(projectId)')`,
-    `gcloud iam workload-identity-pools create ${pool} --location=global --project="$POOL_PROJECT"`,
-    `gcloud iam workload-identity-pools providers create-oidc ${provider} --location=global \\`,
-    `  --workload-identity-pool=${pool} --project="$POOL_PROJECT" \\`,
-    `  --issuer-uri=${info.issuer} --jwk-json-path=jwks.json \\`,
-    '  --attribute-mapping=google.subject=assertion.sub',
-    '',
-    target
-      ? '# 2. プレビューの身元に、サービスアカウントへのなりすましを許す'
-      : '# 2. プレビューの身元に、Vertex AI の利用を許す（Vertex AI を使うプロジェクトで実行）',
-    target
-      ? `gcloud iam service-accounts add-iam-policy-binding ${target} --role=roles/iam.workloadIdentityUser \\\n  --member=${principal.value}`
-      : `gcloud projects add-iam-policy-binding ${form.value.gcp_project || '<GCPプロジェクトID>'} --role=roles/aiplatform.user \\\n  --member=${principal.value}`,
-  ].join('\n')
+  const config = sharedVertex.value ? ai.settings.value?.system_default?.iam : form.value
+  if (!info || !config) return ''
+  const poolNumber = config.wif_project_number || '<プールのプロジェクト番号>'
+  const pool = config.wif_pool_id || '<プールID>'
+  const project = shellArg(config.gcp_project || '<GCPプロジェクトID>')
+  const target = config.wif_service_account
+  const lines: string[] = []
+  if (!sharedVertex.value) {
+    const provider = form.value.wif_provider_id || '<プロバイダーID>'
+    lines.push(
+      '# 1. プールとOIDCプロバイダーを作る（プールを置くプロジェクトで実行）',
+      '# プロジェクト番号からプロジェクトIDを引く（workload-identity-pools は ID しか受け付けない）',
+      `POOL_PROJECT=$(gcloud projects describe ${shellArg(poolNumber)} --format='value(projectId)')`,
+      `gcloud iam workload-identity-pools create ${shellArg(pool)} --location=global --project="$POOL_PROJECT"`,
+      `gcloud iam workload-identity-pools providers create-oidc ${shellArg(provider)} --location=global \\`,
+      `  --workload-identity-pool=${shellArg(pool)} --project="$POOL_PROJECT" \\`,
+      `  --issuer-uri=${shellArg(info.issuer)} --jwk-json-path=jwks.json \\`,
+      '  --attribute-mapping=google.subject=assertion.sub',
+    )
+  }
+  for (const [label, subject] of [['プレビュー・接続テスト', info.subject], ['公開アプリ', info.published_subject]]) {
+    if (!subject) continue
+    const member = shellArg(`principal://iam.googleapis.com/projects/${poolNumber}/locations/global/workloadIdentityPools/${pool}/subject/${subject}`)
+    lines.push(`# ${label}`, target
+      ? `gcloud iam service-accounts add-iam-policy-binding ${shellArg(target)} --role=roles/iam.workloadIdentityUser --member=${member}`
+      : `gcloud projects add-iam-policy-binding ${project} --role=roles/aiplatform.user --member=${member}`)
+  }
+  if (target) {
+    lines.push('# なりすまし先のサービスアカウントに Vertex AI の利用を許可',
+      `gcloud projects add-iam-policy-binding ${project} --role=roles/aiplatform.user --member=${shellArg('serviceAccount:' + target)}`)
+  }
+  return lines.join('\n')
 })
 
 async function openGuide() {
@@ -72,7 +89,7 @@ function downloadJwks() {
   window.setTimeout(() => URL.revokeObjectURL(url), 60_000)
 }
 async function persist() {
-  const ok = await ai.save(form.value, geminiApi.value ? apiKey.value.trim() : '')
+  const ok = await ai.save({ ...form.value, use_system: mode.value === 'system', backend: mode.value === 'disabled' ? 'none' : form.value.backend }, geminiApi.value ? apiKey.value.trim() : '')
   if (ok) apiKey.value = ''
   return ok
 }
@@ -91,20 +108,29 @@ const stepLabels: Record<string, string> = {
 
 <template>
   <v-card :class="{ 'pa-6': !embedded }" :border="!embedded" :flat="embedded">
-    <h2 v-if="!embedded">生成アプリが使う Gemini（{{ tenant.name }}）</h2>
+    <h2 v-if="!embedded" class="page-title">生成アプリが使う Gemini（{{ tenant.name }}）</h2>
     <p class="lead">このテナントで作るアプリは、ここで設定した Gemini を何も設定せずに使えます。
       アプリごとの「環境変数」で同じ名前を指定すると、そのアプリだけ上書きできます。
       接続テストは、生成アプリと同じ身元・同じ通信経路で Gemini に1回だけ問い合わせます。</p>
     <v-alert v-if="ai.error.value" type="error" density="compact" class="my-3">{{ ai.error.value }}</v-alert>
     <v-progress-linear v-if="ai.loading.value" indeterminate color="primary" class="my-3" />
     <template v-else>
-      <v-radio-group v-model="form.backend" inline hide-details class="my-2" aria-label="接続方式">
-        <v-radio label="使わない" value="none" />
+      <v-radio-group v-model="mode" inline hide-details class="my-3" aria-label="生成アプリの設定元">
+        <v-radio label="システムの既定を使う" value="system" />
+        <v-radio label="このテナントの設定を使う" value="tenant" />
+        <v-radio label="使わない" value="disabled" />
+      </v-radio-group>
+      <p v-if="mode === 'system'" class="tip my-3">
+        {{ ai.settings.value?.system_default
+          ? (ai.settings.value.system_default.backend === 'vertex' ? 'Vertex AI' : 'Gemini API') + ' ／ ' + ai.settings.value.system_default.model
+          : 'システム管理者が「生成AIの設定 → Gemini」で生成アプリ用の既定を有効にすると使えます。' }}
+      </p>
+      <v-radio-group v-if="mode === 'tenant'" v-model="form.backend" inline hide-details class="my-2" aria-label="接続方式">
         <v-radio label="Gemini API（APIキー）" value="gemini_api" />
         <v-radio label="Vertex AI（Workload Identity 連携）" value="vertex" />
       </v-radio-group>
 
-      <div v-if="form.backend !== 'none'" class="form">
+      <div v-if="mode === 'tenant'" class="form">
         <v-combobox v-model="form.model" :items="modelChoices" label="モデル" />
         <v-select v-model="form.thinking_level" :items="thinkingChoices" label="思考レベル" />
       </div>
@@ -125,8 +151,8 @@ const stepLabels: Record<string, string> = {
             :hint="`${APP_NAME} と別のプロジェクトでも使えます`" persistent-hint />
           <v-combobox v-model="form.location" :items="locationChoices" label="リージョン" />
         </div>
-        <h3 class="mt-5">Workload Identity 連携</h3>
-        <p class="meta my-2">鍵は保存しません。プレビューが名乗る身元を、GCP側で信頼する設定をします。</p>
+        <h3 class="section-title mt-5">Workload Identity 連携</h3>
+        <p class="meta my-2">鍵は保存しません。アプリが名乗る身元を、GCP側で信頼する設定をします。</p>
         <div class="form">
           <v-text-field v-model="form.wif_project_number" label="プールのプロジェクト番号" />
           <v-text-field v-model="form.wif_pool_id" label="プールID" />
@@ -134,19 +160,28 @@ const stepLabels: Record<string, string> = {
           <v-text-field v-model="form.wif_service_account" class="wide" label="なりすまし先のサービスアカウント（任意）"
             placeholder="vertex-user@project.iam.gserviceaccount.com" persistent-placeholder />
         </div>
-        <v-btn variant="text" :prepend-icon="showGuide ? 'mdi-chevron-up' : 'mdi-chevron-down'" class="mt-2"
-          @click="openGuide">GCP側の設定手順</v-btn>
+      </template>
+      <template v-if="vertex || sharedVertex">
+        <v-btn variant="text" :aria-expanded="showGuide" :prepend-icon="showGuide ? 'mdi-chevron-up' : 'mdi-chevron-down'" class="mt-2"
+          @click="openGuide">{{ sharedVertex ? 'GCPの権限付与コマンド' : 'GCP側の設定手順' }}</v-btn>
         <div v-if="showGuide" class="guide">
           <v-alert v-if="ai.identityError.value" type="error" density="compact">{{ ai.identityError.value }}</v-alert>
           <template v-else-if="ai.identity.value">
             <dl>
+              <template v-if="ai.identity.value.published_subject"><dt>公開アプリの身元（subject）</dt><dd><code>{{ ai.identity.value.published_subject }}</code></dd></template>
               <dt>プレビューの身元（subject）</dt><dd><code>{{ ai.identity.value.subject }}</code></dd>
-              <dt>発行元（issuer）</dt><dd><code>{{ ai.identity.value.issuer }}</code></dd>
+              <template v-if="vertex"><dt>発行元（issuer）</dt><dd><code>{{ ai.identity.value.issuer }}</code></dd></template>
             </dl>
-            <v-btn variant="outlined" size="small" prepend-icon="mdi-download-outline" class="my-2"
+            <v-btn v-if="vertex" variant="outlined" size="small" prepend-icon="mdi-download-outline" class="my-2"
               @click="downloadJwks">公開鍵（jwks.json）をダウンロード</v-btn>
-            <pre class="commands">{{ commands }}</pre>
-            <p class="meta">クラスタの鍵を入れ替えたときは、jwks.json を取り直してプロバイダーを更新してください。</p>
+            <template v-if="commands">
+              <pre class="commands">{{ commands }}</pre>
+              <v-btn variant="text" size="small" prepend-icon="mdi-content-copy" @click="copy(commands)">
+                {{ copied ? 'コピーしました' : 'コマンドをコピー' }}</v-btn>
+              <p v-if="copyError" role="status">{{ copyError }}</p>
+            </template>
+            <p v-else class="meta">権限付与に必要なシステム既定の情報を取得できませんでした。</p>
+            <p v-if="vertex" class="meta">クラスタの鍵を入れ替えたときは、jwks.json を取り直してプロバイダーを更新してください。</p>
           </template>
           <v-progress-linear v-else indeterminate color="primary" />
         </div>
@@ -163,7 +198,7 @@ const stepLabels: Record<string, string> = {
     </div>
     <v-card-actions class="actions">
       <v-btn variant="outlined" prepend-icon="mdi-connection" :loading="ai.testing.value || ai.saving.value"
-        :disabled="ai.loading.value || keyBlocked || form.backend === 'none'" class="mr-auto"
+        :disabled="ai.loading.value || keyBlocked || mode === 'disabled' || (mode === 'system' && !ai.settings.value?.system_default)" class="mr-auto"
         @click="saveAndTest">保存して接続をテスト</v-btn>
       <v-btn @click="emit('close')">キャンセル</v-btn>
       <v-btn color="primary" :loading="ai.saving.value" :disabled="ai.loading.value || keyBlocked" @click="save">
@@ -175,8 +210,8 @@ const stepLabels: Record<string, string> = {
 <style scoped>
 .lead { color: var(--ink-3); }
 /* 補足文のある欄に引っ張られて、隣の欄が縦に伸びないよう上で揃える。 */
-.form { display: grid; grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr)); gap: var(--sp-3);
-  margin-top: var(--sp-3); align-items: start; }
+.form { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr));
+  gap: var(--form-row-gap) var(--form-column-gap); margin-top: var(--sp-6); align-items: start; }
 .form .wide { grid-column: 1 / -1; }
 .guide { margin-top: var(--sp-3); padding: var(--sp-4); background: var(--surface-subtle);
   border: 1px solid var(--border-default); border-radius: var(--radius-md); }
@@ -187,5 +222,5 @@ const stepLabels: Record<string, string> = {
   border: 1px solid var(--border-subtle); border-radius: var(--radius-md); font-size: var(--fs-xs);
   white-space: pre-wrap; overflow-wrap: anywhere; }
 .meta { color: var(--ink-4); font-size: var(--fs-xs); }
-.actions { justify-content: flex-end; gap: var(--sp-2); }
+.actions { flex-wrap: wrap; justify-content: flex-end; gap: var(--sp-2); }
 </style>

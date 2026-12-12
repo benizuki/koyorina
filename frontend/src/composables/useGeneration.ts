@@ -1,10 +1,42 @@
 import { onUnmounted, ref } from 'vue'
 import { api } from './useApi'
-import type { GenerationJob } from '@/types'
+import type { GenerationJob, Project } from '@/types'
 import { APP_NAME } from '@/branding'
+
+type ImportResult = { job: GenerationJob; project: Project }
+type ImportEvent = ({ phase: 'completed' } & ImportResult)
+  | { phase: 'analyzing' | 'saving' }
+  | { phase: 'failed'; error: string; can_save_code?: boolean }
+
+async function readImportProgress(response: Response, onEvent: (event: ImportEvent) => void) {
+  if (!response.body) throw new Error('取り込みの応答を読み取れませんでした。')
+  const reader = response.body.pipeThrough(new TextDecoderStream()).getReader()
+  let pending = ''
+  try {
+    while (true) {
+      const { done, value } = await reader.read()
+      if (done) throw new Error('取り込み結果を確認できませんでした。')
+      const lines = (pending + value).split('\n')
+      pending = lines.pop() ?? ''
+      for (const line of lines) {
+        if (!line) continue
+        const event = JSON.parse(line) as ImportEvent
+        onEvent(event)
+        if (event.phase === 'completed') return { job: event.job, project: event.project }
+        if (event.phase === 'failed') throw new Error(event.error)
+      }
+    }
+  } finally {
+    await reader.cancel().catch(() => undefined)
+    reader.releaseLock()
+  }
+}
 
 export function useGeneration(projectId: string) {
   const jobs = ref<GenerationJob[]>([]), loading = ref(false), error = ref('')
+  const importPhase = ref<'uploading' | 'analyzing' | 'saving' | 'failed'>()
+  const importError = ref(''), importChatId = ref('')
+  const importCanSaveCode = ref(false)
   let timer: ReturnType<typeof setTimeout> | undefined
   let disposed = false
   function mergeJob(job: GenerationJob) {
@@ -116,20 +148,48 @@ export function useGeneration(projectId: string) {
       return false
     } finally { loading.value = false }
   }
-  async function uploadLocalArtifact(file: File) {
+  async function uploadLocalArtifact(file: File, revision?: number, analyze = true) {
     loading.value = true; error.value = ''
+    const external = revision !== undefined
+    importCanSaveCode.value = false
+    if (external) {
+      importPhase.value = 'uploading'
+      importError.value = ''
+      importChatId.value = ''
+    }
     try {
-      const response = await fetch(`/api/projects/${projectId}/local-artifact`, {
-        method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/zip' }, body: file,
+      const query = external ? `?revision=${revision}&analysis=${analyze ? 'ai' : 'none'}` : ''
+      const response = await fetch(`/api/projects/${projectId}/local-artifact${query}`, {
+        method: 'POST', credentials: 'same-origin', body: file,
+        headers: { 'Content-Type': 'application/zip', Accept: external ? 'application/x-ndjson' : 'application/json' },
       })
-      const data = await response.json() as GenerationJob & { error?: string }
-      if (!response.ok) throw new Error(data.error ?? 'ZIPファイルを受け付けられませんでした。')
+      if (external && response.ok && response.headers.get('content-type')?.includes('application/x-ndjson')) {
+        const result = await readImportProgress(response, event => {
+          if (event.phase === 'analyzing' || event.phase === 'saving') importPhase.value = event.phase
+          if (event.phase === 'failed') importCanSaveCode.value = !!event.can_save_code
+        })
+        mergeJob(result.job)
+        importChatId.value = result.job.chat_id
+        importPhase.value = undefined
+        return result
+      }
+      const data = await response.json().catch(() => null) as
+        ({ error?: string; detail?: string }) | null
+      if (!response.ok || !data) throw new Error(data?.error ?? data?.detail ?? 'ZIPファイルを受け付けられませんでした。')
+      if (external) throw new Error('ZIP取り込みの応答を読み取れませんでした。')
       await refresh()
-      return data
+      return { project: undefined }
     } catch (e) {
-      error.value = e instanceof Error ? e.message : 'ZIPファイルを受け付けられませんでした。'
+      const message = e instanceof Error ? e.message : 'ZIPファイルを受け付けられませんでした。'
+      if (external) {
+        importError.value = message
+        importPhase.value = 'failed'
+      } else {
+        error.value = message
+      }
     } finally { loading.value = false }
   }
   onUnmounted(() => { disposed = true; clearTimeout(timer) })
-  return { jobs, loading, error, refresh, generate, sendInstruction, cancel, revalidate, revalidation, downloadLocalPackage, uploadLocalArtifact }
+  return { jobs, loading, error, refresh, generate, sendInstruction, cancel, revalidate, revalidation,
+    downloadLocalPackage, uploadLocalArtifact, importPhase, importError, importChatId, importCanSaveCode }
 }

@@ -1,13 +1,13 @@
 <script setup lang="ts">
+import ProjectDatabaseDialog from './ProjectDatabaseDialog.vue'
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import type { usePreview } from '@/composables/usePreview'
-import { usePreviewEnv } from '@/composables/usePreviewEnv'
+import { type EnvEntry, usePreviewEnv } from '@/composables/usePreviewEnv'
 import { usePreviewShell } from '@/composables/usePreviewShell'
 import { useClipboard } from '@/composables/useClipboard'
 import { useLogLines } from '@/composables/useLogLines'
 import type { GenerationJob } from '@/types'
 import { generationStamp } from '@/generationLabels'
-import { APP_NAME } from '@/branding'
 const props = defineProps<{
   projectId: string; jobs: GenerationJob[]; enabled: boolean; active: boolean
   preview: ReturnType<typeof usePreview>
@@ -59,15 +59,29 @@ const startLabel = computed(() =>
   running.value || status.value?.state === 'starting' ? '最新のコードで起動' : 'プレビューを開始')
 async function launch(id: string) { picking.value = false; await start(id) }
 const env = usePreviewEnv(props.projectId)
-const showEnv = ref(false)
-// 保存しただけでは動いているアプリに届かない。再起動して初めて反映される。
-const envPending = computed(() => env.saved.value && running.value)
+const inheritedRows = computed(() => env.inherited.value.map(item => {
+  const index = env.entries.value.findIndex(entry => entry.name === item.name)
+  return { item, index, override: env.entries.value[index] }
+}))
+const customRows = computed(() => env.entries.value.map((item, index) => ({ item, index }))
+  .filter(({ index }) => !inheritedRows.value.some(row => row.index === index)))
+const missingSecret = computed(() => inheritedRows.value.some(({ item, override }) =>
+  item.secret && override && !override.configured && !override.value))
+function overrideDefault(item: EnvEntry) {
+  env.entries.value.push({ name: item.name, secret: item.secret, value: item.secret ? '' : item.value, configured: false })
+}
+const showEnv = ref(false), editEnv = ref(false)
+function openEnvSettings() {
+  env.beginEdit()
+  editEnv.value = true
+}
 function toggleEnv() {
   showEnv.value = !showEnv.value
   if (showEnv.value) env.refresh()
 }
 async function saveEnv() {
-  if (await env.save() && running.value) await restart()
+  if (!await env.save()) return
+  editEnv.value = false
 }
 // 調査用のコマンド実行。既定は施錠。解錠してから使う。
 const shell = usePreviewShell(props.projectId)
@@ -162,6 +176,7 @@ onMounted(refresh)
             {{ picking ? '版の選択を閉じる' : '別の版を選ぶ' }}
           </v-btn>
           <v-btn variant="outlined" :disabled="loading" @click="toggleEnv">{{ showEnv ? '環境変数を閉じる' : '環境変数' }}</v-btn>
+          <ProjectDatabaseDialog v-if="active" :project-id="projectId" environment="preview" :disabled="loading" />
           <v-spacer />
           <!-- 元に戻せない操作。上の並びから離し、文字を残す。 -->
           <v-btn variant="outlined" color="error" prepend-icon="mdi-delete-outline"
@@ -173,49 +188,90 @@ onMounted(refresh)
         </div>
         <template v-if="showEnv">
           <div class="env mt-4">
-            <h3>環境変数</h3>
-            <p class="meta my-2">
-              生成アプリへ渡します。{{ APP_NAME }}が設定する項目（接続先・認証の受け渡しなど）は指定できません。
-              保存すると実行中のプレビューを再起動して反映します。
-            </p>
-            <v-alert v-if="env.error.value" type="error" density="compact" class="my-3">{{ env.error.value }}</v-alert>
-            <v-progress-linear v-if="env.loading.value" indeterminate color="primary" class="my-3" />
-            <!-- テナントで用意したGemini。何もしなくても届く。同じ名前を下に足すと、このアプリだけ上書きする。 -->
-            <div v-if="env.inherited.value.length" class="inherited my-3">
-              <p class="meta">テナントの設定から受け継いでいる項目（同じ名前を追加すると、このアプリだけ上書きします）</p>
-              <div class="inherited-list">
-                <span v-for="item in env.inherited.value" :key="item.name" class="chip chip--sm"
-                  :class="{ 'chip--warn': item.overridden }">
-                  <code>{{ item.name }}</code>
-                  <span v-if="item.overridden">上書き中</span>
-                  <span v-else-if="item.secret">設定済み</span>
-                  <span v-else>{{ item.value }}</span>
-                </span>
-              </div>
+            <div class="actions mb-2">
+              <h3 class="section-title">環境変数</h3>
+              <v-btn size="small" variant="outlined" :disabled="!env.ready.value" @click="openEnvSettings">
+                環境変数の設定</v-btn>
             </div>
-            <p v-else-if="!env.entries.value.length" class="tip my-3">まだ設定がありません。</p>
-            <div v-for="(item, index) in env.entries.value" :key="index" class="env-row">
-              <v-text-field v-model="item.name" label="名前" placeholder="API_BASE" density="compact"
-                class="env-name" :disabled="env.saving.value" />
-              <v-text-field v-model="item.value" label="値" density="compact" class="env-value"
-                :type="item.secret ? 'password' : 'text'" :disabled="env.saving.value"
-                :placeholder="item.secret && item.configured ? '設定済み（変更するときだけ入力）' : ''" />
-              <v-checkbox :model-value="item.secret" label="秘密" density="compact" class="env-secret"
-                :disabled="env.saving.value" @update:model-value="env.setSecret(index, !!$event)" />
-              <v-btn icon="mdi-close" variant="text" size="small" :disabled="env.saving.value"
-                aria-label="この項目を削除" @click="env.remove(index)" />
-            </div>
-            <p class="meta my-2">
-              「秘密」にした項目は保存後に画面へ返しません。入れ替えるときだけ入力してください。
-            </p>
-            <div class="actions mt-3">
-              <v-btn variant="outlined" :disabled="env.saving.value" @click="env.add()">項目を追加</v-btn>
-              <v-btn color="primary" :loading="env.saving.value" @click="saveEnv">
-                {{ running ? '保存して再起動' : '保存' }}
-              </v-btn>
-              <span v-if="envPending" class="meta">反映のため再起動しました。</span>
-              <span v-else-if="env.saved.value" class="meta">保存しました。次回の起動から反映されます。</span>
-            </div>
+            <v-alert v-if="env.error.value && !env.ready.value" type="error" density="compact">{{ env.error.value }}</v-alert>
+            <v-progress-linear v-if="env.loading.value" indeterminate color="primary" />
+            <template v-else-if="env.ready.value">
+              <v-table v-if="env.effective.value.length" density="compact">
+                <thead><tr><th>名前</th><th>次回起動時の値</th></tr></thead>
+                <tbody><tr v-for="item in env.effective.value" :key="item.name">
+                  <td><code>{{ item.name }}</code></td><td>{{ item.secret ? '非表示（秘密）' : item.value || '（空）' }}</td>
+                </tr></tbody>
+              </v-table>
+              <p v-else class="meta">設定されている環境変数はありません。</p>
+            </template>
+            <v-dialog v-model="editEnv" width="calc(100% - 32px)" max-width="1440" :content-props="{ style: { margin: 0 } }" scrollable :persistent="env.saving.value" aria-label="環境変数の設定">
+              <v-card title="環境変数の設定">
+                <v-card-text>
+                  <p class="meta my-2">保存してもプレビューは再起動しません。変更は次回の起動時に反映されます。</p>
+                  <v-alert v-if="env.error.value" type="error" density="compact">{{ env.error.value }}</v-alert>
+                  <div v-if="inheritedRows.length" class="inherited my-4">
+                    <h3 class="section-title mb-3">テナントから受け継ぐ環境変数</h3>
+                    <v-table density="comfortable">
+                      <thead><tr><th>名前</th><th>既定値</th><th>現在値（編集）</th><th class="secret-column">Secret</th><th>操作</th></tr></thead>
+                      <tbody>
+                        <tr v-for="{ item, override, index } in inheritedRows" :key="item.name">
+                          <td><code>{{ item.name }}</code></td>
+                          <td>{{ item.secret ? '設定済み（非表示）' : item.value }}</td>
+                          <td>
+                            <v-text-field v-if="override" v-model="override.value" density="compact" hide-details
+                              :aria-label="item.name + ' の上書き値'" :disabled="env.saving.value"
+                              :type="item.secret || override.secret ? 'password' : 'text'"
+                              :placeholder="override.secret && override.configured ? '設定済み（変更するときだけ入力）' : '値を入力'" />
+                            <span v-else>{{ item.secret ? '非表示（秘密）' : item.value || '（空）' }}</span>
+                          </td>
+                          <td class="secret-column">
+                            <v-switch :model-value="item.secret || !!override?.secret" color="primary"
+                              density="compact" hide-details :aria-label="item.name + ' を秘密にする'"
+                              :disabled="env.saving.value || !override || item.secret"
+                              @update:model-value="env.setSecret(index, !!$event)" />
+                          </td>
+                          <td>
+                            <v-btn v-if="override" size="small" variant="text" :disabled="env.saving.value"
+                              @click="env.remove(index)">既定値に戻す</v-btn>
+                            <span v-else-if="item.name === 'GOOGLE_APPLICATION_CREDENTIALS'" class="meta">
+                              資格情報ファイルの配置先（基盤が管理）
+                            </span>
+                            <v-btn v-else size="small" variant="outlined" :disabled="env.saving.value"
+                              @click="overrideDefault(item)">上書き</v-btn>
+                          </td>
+                        </tr>
+                      </tbody>
+                    </v-table>
+                  </div>
+                  <p v-else-if="!env.entries.value.length" class="tip my-3">まだ設定がありません。</p>
+                  <div v-for="{ item, index } in customRows" :key="index" class="env-row">
+                    <v-text-field v-model="item.name" label="名前" placeholder="API_BASE" density="compact"
+                      class="env-name" :disabled="env.saving.value" />
+                    <v-text-field v-model="item.value" label="値" density="compact" class="env-value"
+                      :type="item.secret ? 'password' : 'text'" :disabled="env.saving.value"
+                      :placeholder="item.secret && item.configured ? '設定済み（変更するときだけ入力）' : ''" />
+                    <v-switch :model-value="item.secret" label="Secret" color="primary" density="compact" hide-details
+                      :aria-label="(item.name || '追加項目 ' + (index + 1)) + ' を秘密にする'"
+                      :disabled="env.saving.value" @update:model-value="env.setSecret(index, !!$event)" />
+                    <v-btn icon="mdi-close" variant="text" size="small" :disabled="env.saving.value"
+                      aria-label="この項目を削除" @click="env.remove(index)" />
+                  </div>
+                  <p class="meta my-2">
+                    Secret をオンにした値は保存後に表示されません。変更するときだけ入力してください。
+                  </p>
+                  <p v-if="env.needsPublicValue.value" class="meta mb-2">秘密を解除する項目には、公開する値を入力してください。</p>
+                  <v-btn variant="outlined" :disabled="env.saving.value" @click="env.add()">項目を追加</v-btn>
+                </v-card-text>
+                <v-card-actions>
+                  <v-spacer />
+                  <v-btn :disabled="env.saving.value" @click="editEnv = false">キャンセル</v-btn>
+                  <v-btn color="primary" :loading="env.saving.value" :disabled="missingSecret || env.needsPublicValue.value" @click="saveEnv">
+                    保存
+                  </v-btn>
+                </v-card-actions>
+              </v-card>
+            </v-dialog>
+            <p v-if="env.saved.value" role="status" class="meta mt-2">環境変数を保存しました。次回の起動時に反映されます。</p>
           </div>
         </template>
         <div class="log-head mt-5">
@@ -318,15 +374,24 @@ onMounted(refresh)
 /* アイコンは地続きにしない。並びの中で隣と接していると、押し間違える。
    起動だけ少し離し、その先の再起動・停止・更新と役割を分ける。 */
 .run-actions { display: flex; gap: var(--sp-2); align-items: center; }
-.run-actions > :first-child { margin-right: var(--sp-2); }
+.run-actions .v-btn { width: var(--button-height); height: var(--button-height); }
 .versions { display: flex; gap: var(--sp-3); flex-wrap: wrap; }
 .meta { color: var(--ink-4); font-size: var(--fs-xs); }
-.inherited-list { display: flex; flex-wrap: wrap; gap: var(--sp-2); margin-top: var(--sp-2); }
-.inherited-list .chip { gap: var(--sp-1); }
-.env-row { display: flex; gap: var(--sp-3); align-items: flex-start; flex-wrap: wrap; margin-bottom: var(--sp-2); }
-.env-name { max-width: 16rem; }
-.env-value { min-width: 18rem; flex: 1; }
-.env-secret { flex: 0 0 auto; }
+.inherited td { padding-block: var(--sp-2); overflow-wrap: anywhere; }
+.inherited td:nth-child(3) { min-width: 12rem; }
+@media (min-width: 960px) {
+  .inherited td:first-child { width: 1%; white-space: nowrap; }
+  .inherited td:last-child { width: 10rem; }
+}
+.inherited .secret-column { width: 6rem; text-align: center; white-space: nowrap; }
+.secret-column .v-switch { width: fit-content; margin-inline: auto; }
+.env-row { display: grid; gap: var(--sp-3); align-items: center; margin-bottom: var(--sp-4);
+  grid-template-columns: minmax(0, 1fr) minmax(0, 2fr) auto auto; }
+.env-name, .env-value { min-width: 0; }
+@media (max-width: 700px) {
+  .env-row { grid-template-columns: minmax(0, 1fr) auto; }
+  .env-name, .env-value { grid-column: 1 / -1; }
+}
 .evidence { background: var(--surface-sunken); border: 1px solid var(--border-subtle);
   color: var(--ink-2); padding: var(--sp-3);
   border-radius: var(--radius-md); font-size: var(--fs-xs); white-space: pre-wrap; word-break: break-all; }

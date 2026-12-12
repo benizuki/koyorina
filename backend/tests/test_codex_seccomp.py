@@ -30,6 +30,15 @@ def test_seccomp_profile_is_reproducible_and_default_deny(arch, scmp):
     assert next(r for r in profile["syscalls"] if "clone3" in r["names"])["errnoRet"] == 38
 
 
+def test_k3s_v2_profile_adds_only_mount_setattr():
+    builder = runpy.run_path(str(PROFILE_DIR / "build_profile.py"))
+    v2 = json.loads((PROFILE_DIR / "codex-bwrap-amd64-v2.json").read_text())
+    assert v2 == builder["build_profile"]("amd64", version=2)
+    v1 = json.loads((PROFILE_DIR / "codex-bwrap-amd64-v1.json").read_text())
+    v1["syscalls"][-1]["names"].append("mount_setattr")
+    assert v2 == v1
+
+
 @ARCHES
 def test_seccomp_profile_does_not_enable_kernel_crypto_or_host_vsock(arch, scmp):
     profile = json.loads((PROFILE_DIR / f"codex-bwrap-{arch}-v1.json").read_text())

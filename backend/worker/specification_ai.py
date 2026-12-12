@@ -1,0 +1,98 @@
+"""テナントの生成ワーカーで、仕様作成用の構造化された回答を取得する。"""
+import json
+import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from backend.domain.source_specification import SourceAnalysisFormatError
+from backend.domain.spec_review import ReviewResult, parse_review
+from backend.domain.generation import generation_skills_root
+from backend.domain.interview import gemini_response_schema, interview_json
+
+
+async def codex_text(agent, instruction, contents, model=""):
+    if not await agent.account(refresh=True):
+        raise ValueError("Codexの認証が必要です。")
+    settings = agent.settings
+    model = model or settings.codex_model
+    async with agent.bridge_factory(settings.codex_binary, settings.root, str(settings.user_id),
+                                    allow_generation=True, codex_dir=agent.codex_dir(),
+                                    skills_root=generation_skills_root(required=True)) as bridge:
+        thread = await bridge.call("thread/start", {"approvalPolicy": "never",
+            "developerInstructions": instruction,
+            **({"model": model} if model else {})})
+        turn = await bridge.call("turn/start", {"threadId": thread["thread"]["id"],
+            "input": [{"type": "text", "text": contents}]})
+        text = ""
+        while True:
+            event = await bridge.notifications.get()
+            params = event.get("params", {})
+            if event["method"] == "transport/closed":
+                raise RuntimeError("Codexの接続が終了しました。")
+            if event["method"] == "item/completed":
+                item = params.get("item", {})
+                if item.get("type") == "agentMessage" and item.get("phase") != "commentary":
+                    text = item.get("text", "")
+            if event["method"] == "turn/completed" and params["turn"]["id"] == turn["turn"]["id"]:
+                if params["turn"]["status"] != "completed":
+                    raise RuntimeError("Codexの応答が完了しませんでした。")
+                return text
+
+
+async def structured_reply(agent, provider, schema, instruction, contents, *, model=""):
+    settings = agent.settings
+    if provider == "gemini":
+        from google.genai import types
+        from backend.worker.gemini_agent import configured_client
+        async with configured_client().aio as client:
+            response = await client.models.generate_content(model=model or settings.gemini_model, contents=contents,
+                config=types.GenerateContentConfig(system_instruction=instruction, response_mime_type="application/json",
+                                                    response_schema=gemini_response_schema(schema)))
+        if schema is ReviewResult:
+            from backend.worker.gemini_agent import SOURCE_ANALYSIS_BLOCKED, source_analysis_finish_reason
+            finish = source_analysis_finish_reason(response)
+            if finish in SOURCE_ANALYSIS_BLOCKED:
+                raise SourceAnalysisFormatError("blocked_response")
+            if finish == "MAX_TOKENS":
+                raise SourceAnalysisFormatError("truncated_response")
+            parsed = getattr(response, "parsed", None)
+            return parse_review(getattr(response, "text", None), parsed)
+        return schema.model_validate_json(response.text)
+
+    instruction += "\n次のスキーマに合うJSONだけを返してください。\n" + json.dumps(schema.model_json_schema(), ensure_ascii=False)
+    if provider == "codex":
+        text = await codex_text(agent, instruction, contents, model)
+    elif provider == "openai_compatible":
+        from openai import AsyncOpenAI
+        async with AsyncOpenAI(api_key=settings.openai_compatible_api_key.get_secret_value(),
+                               base_url=settings.openai_compatible_base_url) as client:
+            response = await client.chat.completions.create(model=model or settings.openai_compatible_model,
+                messages=[{"role": "system", "content": instruction}, {"role": "user", "content": contents}])
+            text = response.choices[0].message.content
+    elif provider == "claude":
+        from claude_agent_sdk import ClaudeAgentOptions, query
+        from backend.worker.claude_agent import endpoint_env
+        text = ""
+        with TemporaryDirectory() as directory:
+            options = ClaudeAgentOptions(system_prompt=instruction, env=endpoint_env(directory), cwd=directory,
+                tools=[], setting_sources=[], strict_mcp_config=True, model=model or settings.claude_model, max_turns=1)
+            async for message in query(prompt=contents, options=options):
+                if type(message).__name__ == "ResultMessage" and not message.is_error:
+                    text = message.result
+    elif provider == "antigravity":
+        from backend.worker.antigravity_agent import run
+        class Progress:
+            def record(self, *_):
+                pass
+        with TemporaryDirectory() as directory:
+            workspace = Path(directory)
+            await run(workspace, prompt=instruction + "\n回答は frontend/src/answer.json に保存してください。\n" + contents,
+                      model=model or settings.antigravity_model, agent=settings.antigravity_agent,
+                      api_key=os.getenv("AGENT_ANTIGRAVITY_API_KEY") or os.getenv("GEMINI_API_KEY", ""),
+                      max_total_tokens=settings.antigravity_max_total_tokens, progress=Progress())
+            text = (workspace / "frontend/src/answer.json").read_text()
+    else:
+        raise ValueError("未対応の生成AIです。")
+    if schema is ReviewResult:
+        return parse_review(text)
+    return schema.model_validate_json(interview_json(text or ""))

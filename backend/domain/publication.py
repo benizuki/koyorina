@@ -1,11 +1,12 @@
 """Published images and source snapshots. No generated code runs in the management app."""
 import hashlib
+import re
 import io
 import tarfile
 from pathlib import PurePosixPath
 from uuid import UUID
 from pydantic import BaseModel, Field, model_validator
-from backend.domain.generation import CodeBundle, is_generated_leftover
+from backend.domain.generation import CodeBundle, artifact_bytes, is_generated_leftover
 
 ACTIVE_BUILDS = ('queued', 'building', 'pushing')
 DIGEST_PREFIX = 'KOYORINA_IMAGE_DIGEST='
@@ -30,15 +31,26 @@ class PublicationResources(BaseModel):
                 'limits': {'cpu': f'{self.cpu_limit_m}m', 'memory': f'{self.memory_limit_mi}Mi'}}
 
 
-def image_reference(host, project_id, build_id):
-    return f'{host}/{UUID(str(project_id))}:{UUID(str(build_id))}'
+IMAGE_NAME = r'^[a-z0-9]+(-[a-z0-9]+)*-[0-9a-f]{6}$'
 
 
-def version_image_reference(host, project_id, revision):
+def image_path(project_id, image_name):
+    if image_name is None:
+        return str(UUID(str(project_id)))
+    if len(image_name) > 39 or not re.fullmatch(IMAGE_NAME, image_name):
+        raise ValueError('invalid application image name')
+    return image_name
+
+
+def image_reference(host, project_id, build_id, image_name=None):
+    return f'{host}/{image_path(project_id, image_name)}:{UUID(str(build_id))}'
+
+
+def version_image_reference(host, project_id, revision, image_name=None):
     """Human-readable alias for the latest build of a generated revision."""
     if not isinstance(revision, int) or revision < 1:
         raise ValueError('revision must be a positive integer')
-    return f'{host}/{UUID(str(project_id))}:rev{revision}'
+    return f'{host}/{image_path(project_id, image_name)}:rev{revision}'
 
 
 def retention(builds, published_build_id, keep: int):
@@ -86,21 +98,20 @@ def snapshot(bundle: CodeBundle):
             continue
         if path.parts[0] not in {'backend', 'frontend'} and file.path != 'pyproject.toml':
             continue
-        result.append((file.path, file.content))
+        result.append((file.path, artifact_bytes(file.path, file.content)))
     result.sort()
     output = io.BytesIO()
     with tarfile.open(fileobj=output, mode='w:gz') as archive:
-        for name, content in result:
-            data = content.encode()
+        for name, data in result:
             info = tarfile.TarInfo(name)
             info.size, info.mode, info.mtime = len(data), 0o644, 0
             archive.addfile(info, io.BytesIO(data))
-    data = output.getvalue()
+    archive_data = output.getvalue()
     # gzip header timestamps differ; hash canonical source instead of compressed bytes.
     sha = hashlib.sha256()
-    for name, content in result:
-        sha.update(name.encode() + b'\0' + content.encode() + b'\0')
-    return data, sha.hexdigest()
+    for name, data in result:
+        sha.update(name.encode() + b'\0' + data + b'\0')
+    return archive_data, sha.hexdigest()
 
 
 def permitted(db, project, user, publication):

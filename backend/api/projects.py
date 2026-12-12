@@ -1,7 +1,6 @@
 import asyncio
 import logging
 from datetime import datetime, timedelta, timezone
-from typing import Literal
 from uuid import UUID, uuid4
 from fastapi import APIRouter, Depends, HTTPException, Request
 from starlette.concurrency import run_in_threadpool
@@ -10,7 +9,7 @@ from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 from backend.core.auth import actor, get_db, audit as write_audit
 from backend.domain.roles import can_develop_in, can_develop_somewhere, can_manage, developer_tenant_ids, tenant_role
-from backend.core.db import (AppBuild, AppPublication, Audit, GenerationJob, Project, ProjectCollaborator,
+from backend.core.db import (AppBuild, AppPublication, Audit, GenerationJob, Project, ProjectCollaborator, SpecVersion,
                              ProjectSession, PublicationEvent, PublicationGrant, Tenant, User, UserTenant)
 from backend.domain.publication import ACTIVE_BUILDS
 from backend.core.generation_client import controller
@@ -20,7 +19,8 @@ from backend.core.gemini_purpose import draft_purpose
 from backend.core.preview_backend import backend
 from backend.api.support import require_support
 from backend.domain.projects import ProjectInput, approve, project_tables, specification
-from backend.domain.purpose_draft import PurposeDraftInput
+from backend.domain.purpose_draft import PurposeDraft, PurposeDraftInput
+from backend.domain.tenant_llm import Provider
 
 router = APIRouter(prefix="/api/projects")
 logger = logging.getLogger("uvicorn.error")
@@ -182,7 +182,7 @@ def output(project, *, user=None, db=None):
             "audience": project.audience, "fields": project.fields, "status": project.status,
             "tables": project_tables(project), "requirements": project.requirements or [],
             "creation_profile": project.creation_profile,
-            "generation_prompt": visible_prompt,
+            "generation_prompt": visible_prompt, "spec_markdown": project.spec_markdown or "",
             "spec_revision": project.spec_revision, "revision": project.revision, "approved_revision": project.approved_revision,
             "updated_at": project.updated_at.isoformat(), "specification": specification(project)}
     if user is not None:
@@ -191,29 +191,31 @@ def output(project, *, user=None, db=None):
         if db is not None:
             result["can_edit"] = may_edit(db, project, user)
             result["collaborator_count"] = len(collaborator_ids(db, project.id))
+    if db is not None:
+        from backend.api.tenant_llm import default_provider
+        result["default_provider"] = default_provider(db, project.tenant_id)
     return result
 
 
-def interview_access(request, project_id, provider: Literal["codex", "gemini"]):
+def interview_access(request, project_id, provider: Provider | None):
+    from backend.api.tenant_llm import default_provider, generation_settings, require_provider
     with request.app.state.sessions() as db:
         user = actor(request, db)
         project = working(db, project_id, user)
         if not can_develop_in(db, user, project.tenant_id):
             raise HTTPException(403, "このテナントでアプリを作れる利用者だけが要件を整理できます。")
-        settings = request.app.state.settings
-        if provider == "codex" and not settings.codex_enabled:
-            raise HTTPException(403, "Codexは無効になっています。Geminiを選ぶか、ヒアリングを省略してください。")
-        if provider == "codex" and not user.codex_enabled:
-            raise HTTPException(403, "この利用者はCodexを使用できません。Geminiを選ぶか、ヒアリングを省略してください。")
-        if provider == "gemini" and not gemini_available(settings):
+        provider = default_provider(db, project.tenant_id) or provider or "gemini"
+        settings = generation_settings(request, project.tenant_id, db=db)
+        require_provider(db, project.tenant_id, provider, user, settings)
+        if provider == "gemini" and not gemini_client.available_in(settings):
             raise HTTPException(503, "Geminiの実行環境が未設定です。ヒアリングを省略できます。")
         spec = ProjectInput(name=project.name, purpose=project.purpose, audience=project.audience,
                             fields=project.fields, tables=project_tables(project),
                             requirements=project.requirements or [],
-                            generation_prompt=project.generation_prompt or "",
+                            generation_prompt=project.generation_prompt or "", spec_markdown=project.spec_markdown,
                             creation_profile=project.creation_profile)
         # ヒアリングも依頼した人のPodで、その人の枠で動く。
-        return user.id, project.tenant_id, project.revision, spec
+        return user.id, project.tenant_id, project.revision, spec, provider
 
 
 @router.get("")
@@ -249,13 +251,18 @@ def create_project(payload: ProjectInput, request: Request, tenant_id: UUID | No
 
 
 @router.post("/purpose-draft")
-async def create_purpose_draft(payload: PurposeDraftInput, request: Request,
+async def create_purpose_draft(payload: PurposeDraftInput, request: Request, tenant_id: UUID | None = None,
                                db: Session = Depends(get_db)):
     user = actor(request, db)
     if not can_develop_somewhere(db, user):
         raise HTTPException(403, "アプリを作れる利用者だけが目的の下書きを作成できます。")
     settings = request.app.state.settings
-    if not gemini_available(settings) or not gemini_client.model(settings):
+    from backend.api.tenant_llm import default_provider, require_provider, tenant_rows
+    tenant = chosen_tenant(db, user, tenant_id)
+    preferred = default_provider(db, tenant)
+    require_provider(db, tenant, preferred or "gemini", user, settings)
+    via_worker = preferred or ("gemini" if "gemini" in tenant_rows(db, tenant) else None)
+    if not via_worker and (not gemini_available(settings) or not gemini_client.model(settings)):
         raise HTTPException(503, "目的の下書きを作るAIが設定されていません。内容は手入力できます。")
     lock = request.app.state.purpose_draft_lock
     if lock.locked():
@@ -264,8 +271,16 @@ async def create_purpose_draft(payload: PurposeDraftInput, request: Request,
     db.add(Audit(actor_id=user.id, action="purpose.draft_requested", resource_id=attempt))
     db.commit()
     try:
-        async with lock, asyncio.timeout(50):
-            result = await draft_purpose(payload, settings)
+        async with lock:
+            if via_worker:
+                value = await controller(settings, user.id, "POST", f"/purpose-draft?provider={via_worker}",
+                                         payload.model_dump(mode="json"), tenant_id=tenant, timeout=125)
+                result = PurposeDraft.model_validate(value)
+            else:
+                async with asyncio.timeout(50):
+                    result = await draft_purpose(payload, settings)
+    except HTTPException:
+        raise
     except Exception:
         # 認証情報や入力内容は記録せず、運用者が接続先とモデルを確認できる情報だけ残す。
         logger.exception("purpose_draft_failed attempt=%s backend=%s model=%s",
@@ -298,6 +313,16 @@ def get_project(project_id: UUID, request: Request, db: Session = Depends(get_db
     return output(readable(db, project_id, user), user=user, db=db)
 
 
+def archive_spec(db, project):
+    # 保存時の仕様だけを残す。接続情報、環境変数、解析途中の候補は含めない。
+    snapshot = {key: getattr(project, key) for key in (
+        "name", "purpose", "audience", "fields", "tables", "requirements", "generation_prompt",
+        "creation_profile", "spec_markdown")}
+    db.add(SpecVersion(project_id=project.id, revision=project.revision,
+                       spec_revision=project.spec_revision, snapshot=snapshot))
+    project.spec_review = None
+
+
 def mark_spec_edited(project: Project):
     # revision は古い画面からの保存を検出するため、下書きの保存ごとに進める。
     if project.status == "approved":
@@ -315,6 +340,7 @@ def update_project(project_id: UUID, payload: UpdateInput, request: Request, db:
         raise HTTPException(409, "別の画面で更新されています。再読み込みしてください。")
     if project.status not in {"draft", "approved"}:
         raise HTTPException(409, "実行中の仕様は編集できません。")
+    archive_spec(db, project)
     for key, value in payload.model_dump(exclude={"revision", "llm", "google_drive"}).items():
         setattr(project, key, value)
     mark_spec_edited(project)
@@ -340,16 +366,16 @@ def approve_project(project_id: UUID, payload: RevisionInput, request: Request, 
 
 @router.get("/{project_id}/interview")
 async def interview_status(project_id: UUID, request: Request,
-                           provider: Literal["codex", "gemini"] = "gemini"):
-    user_id, tenant_id, _, _ = await run_in_threadpool(interview_access, request, project_id, provider)
+                           provider: Provider | None = None):
+    user_id, tenant_id, _, _, provider = await run_in_threadpool(interview_access, request, project_id, provider)
     return await controller(request.app.state.settings, user_id, "GET",
                             f"/projects/{project_id}/interview?provider={provider}", tenant_id=tenant_id)
 
 
 @router.post("/{project_id}/interview", status_code=202)
 async def start_interview(project_id: UUID, request: Request,
-                          provider: Literal["codex", "gemini"] = "gemini"):
-    user_id, tenant_id, _, spec = await run_in_threadpool(interview_access, request, project_id, provider)
+                          provider: Provider | None = None):
+    user_id, tenant_id, _, spec, provider = await run_in_threadpool(interview_access, request, project_id, provider)
     result = await controller(request.app.state.settings, user_id, "POST",
                               f"/projects/{project_id}/interview?provider={provider}",
                               spec.model_dump(mode="json"), tenant_id=tenant_id)
@@ -363,8 +389,8 @@ class InterviewAnswers(BaseModel):
 
 @router.post("/{project_id}/interview/answer")
 async def answer_interview(project_id: UUID, payload: InterviewAnswers, request: Request,
-                           provider: Literal["codex", "gemini"] = "gemini"):
-    user_id, tenant_id, _, _ = await run_in_threadpool(interview_access, request, project_id, provider)
+                           provider: Provider | None = None):
+    user_id, tenant_id, _, _, provider = await run_in_threadpool(interview_access, request, project_id, provider)
     return await controller(request.app.state.settings, user_id, "POST",
                             f"/projects/{project_id}/interview/answer?provider={provider}", payload.model_dump(),
                             tenant_id=tenant_id)
@@ -372,8 +398,8 @@ async def answer_interview(project_id: UUID, payload: InterviewAnswers, request:
 
 @router.post("/{project_id}/interview/cancel")
 async def cancel_interview(project_id: UUID, request: Request,
-                           provider: Literal["codex", "gemini"] = "gemini"):
-    user_id, tenant_id, _, _ = await run_in_threadpool(interview_access, request, project_id, provider)
+                           provider: Provider | None = None):
+    user_id, tenant_id, _, _, provider = await run_in_threadpool(interview_access, request, project_id, provider)
     return await controller(request.app.state.settings, user_id, "POST",
                             f"/projects/{project_id}/interview/cancel?provider={provider}", {},
                             tenant_id=tenant_id)
@@ -381,10 +407,12 @@ async def cancel_interview(project_id: UUID, request: Request,
 
 @router.post("/{project_id}/interview/apply")
 async def apply_interview(project_id: UUID, payload: RevisionInput, request: Request,
-                          provider: Literal["codex", "gemini"] = "gemini",
+                          provider: Provider | None = None,
                           db: Session = Depends(get_db)):
     user = actor(request, db)
     project = working(db, project_id, user)
+    from backend.api.tenant_llm import default_provider
+    provider = default_provider(db, project.tenant_id) or provider or "gemini"
     if provider == "codex" and not user.codex_enabled:
         raise HTTPException(403, "この利用者はCodexを使用できません。")
     if payload.revision != project.revision:
@@ -400,7 +428,8 @@ async def apply_interview(project_id: UUID, payload: RevisionInput, request: Req
     project = working(db, project_id, user)
     if project.revision != current_revision:
         raise HTTPException(409, "仕様が更新されています。再読み込みしてください。")
-    for key, value in refined.model_dump().items():
+    archive_spec(db, project)
+    for key, value in refined.model_dump(exclude={"spec_markdown"}).items():
         setattr(project, key, value)
     mark_spec_edited(project)
     db.add(Audit(actor_id=user.id, action="spec.interview_applied", resource_id=project.id))
@@ -633,6 +662,12 @@ async def delete_project(project_id: UUID, request: Request, db: Session = Depen
         raise HTTPException(409, "ビルド中は削除できません。完了してからやり直してください。")
     job_ids = list(db.scalars(select(GenerationJob.id).where(GenerationJob.project_id == project.id)))
     remaining = []
+    from backend.core import app_egress
+    for environment in app_egress.environments(settings):
+        try:
+            await app_egress.configure(settings, project, environment, {"destinations": []})
+        except HTTPException:
+            remaining.append(f"通信先の許可 ({environment})")
     if settings.publication_enabled and db.scalar(select(AppBuild.id).where(AppBuild.project_id == project.id)):
         from backend.api.publication import prune
         try:

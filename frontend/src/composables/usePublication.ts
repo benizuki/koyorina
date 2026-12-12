@@ -48,6 +48,7 @@ export function usePublication(projectId: string) {
   }
   return { state, error, busy, logs, detailBuildId, dockerfile,
     logsBusy, dockerfileBusy, logsError, dockerfileError, selectDetails, readLogs, readDockerfile, refresh, perform,
+    saveName: (slug: string) => perform(() => api(`${base}/app-name`, 'PUT', { slug })),
     build: (generationId: string) => perform(() => api(`${base}/builds`, 'POST', { generation_id: generationId })),
     release: (buildId: string) => perform(() => api(`${base}/publication/release`, 'POST', { build_id: buildId })),
     cancel: (buildId: string) => perform(() => api(`${base}/builds/${buildId}/cancel`, 'POST')) }

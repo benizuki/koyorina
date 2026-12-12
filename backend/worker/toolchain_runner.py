@@ -53,7 +53,7 @@ async def _run(workspace: Path, step: Step, environment: dict, timeout: int, wri
         # 最悪2倍待つ。1つの期限で両方が終わることを要求する。
         async with asyncio.timeout(timeout):
             output, _ = await asyncio.gather(_drain(process.stdout), process.wait())
-    except asyncio.TimeoutError:
+    except (asyncio.TimeoutError, asyncio.CancelledError) as exc:
         # bwrap -> pytest と子プロセスが連なる。親だけを
         # killすると子がpipeを握ったまま残るため、グループ全体を止める。
         try:
@@ -61,6 +61,8 @@ async def _run(workspace: Path, step: Step, environment: dict, timeout: int, wri
         except ProcessLookupError:
             pass
         await process.wait()
+        if isinstance(exc, asyncio.CancelledError):
+            raise
         return 124, f"{timeout}秒を超えたため打ち切りました。"
     return process.returncode, output.decode("utf-8", "replace")
 
@@ -143,12 +145,13 @@ async def verify(workspace: Path, report=None, cache: Path | None = None) -> lis
         started = time.monotonic()
         code, output = await _run(workspace, step, environment, step.timeout)
         elapsed = time.monotonic() - started
+        key = {"vue-tsc": "types", "vite": "build", "pytest": "tests"}[Path(step.argv[0]).name]
         if code:
             problems.append(failure_detail(step, code, output))
             if report:
-                report(f"{failure_summary(step)}（経過 {elapsed:.1f}秒）", failed=True)
+                report(f"{failure_summary(step)}（経過 {elapsed:.1f}秒）", failed=True, check=key)
         elif report:
-            report(f"{step.label}が完了しました（経過 {elapsed:.1f}秒）。")
+            report(f"{step.label}が完了しました（経過 {elapsed:.1f}秒）。", check=key)
     return problems
 
 
@@ -172,3 +175,44 @@ async def sandbox_problem(workspace: Path, cache: Path | None = None) -> str:
     environment = install_environment(dict(os.environ), {}, cache)
     code, output = await _run(workspace, SANDBOX_PROBE, environment, SANDBOX_PROBE_TIMEOUT)
     return sandbox_unavailable(code, output)
+
+
+async def runtime_checks(workspace: Path, checks: dict[str, str], progress) -> list[str]:
+    """Run fresh, offline processes. Never forward app output, DB settings or browser HTML."""
+    problems = []
+    database = checks["sqlite"] != "not_applicable"
+    modes = [("sqlite" if database else "api", "APIの起動と応答")]
+    if database:
+        modes.append(("postgres", "PostgreSQLの初期化"))
+    if checks["build"] == "passed":
+        modes.append(("browser", "ブラウザの初期表示"))
+    for mode, label in modes:
+        if mode == "browser" and checks["api"] != "passed":
+            continue
+        step = Step(label, ["/usr/local/bin/python3", "-I", "/usr/local/lib/koyorina_probe.py", mode],
+                    "", True, timeout=75, probe=True)
+        progress.record("command", f"{label}を確認しています。", key=mode, state="running")
+        code, output = await _run(workspace, step, {"PATH": "/usr/local/bin:/usr/bin:/bin"}, step.timeout)
+        # The trusted entry point maps application errors to fixed codes.
+        if code == 0:
+            state, message = "passed", "合格"
+        elif code in (1, 2, 3) and not output.strip():
+            state = "failed"
+            message = {1: "初期画面が空、またはJavaScriptの実行エラーです。",
+                       2: "backend.main:app の起動と /healthz の JSON 応答を確認してください。",
+                       3: "空のDBに業務テーブルが作成されませんでした。起動時のマイグレーションを確認してください。"}[code]
+            problems.append(f"{label}（{mode}）: {message}")
+        else:
+            state, message = "unavailable", "検査環境を利用できません。"
+        if mode == "browser" and state == "unavailable":
+            fallback = step._replace(argv=[*step.argv[:-1], "dom"])
+            fallback_code, _ = await _run(workspace, fallback, {"PATH": "/usr/local/bin:/usr/bin:/bin"}, step.timeout)
+            if fallback_code == 0:
+                state, message = "simulated", "簡易描画のみ確認しました。実ブラウザは未検証です。"
+        if mode == "sqlite":
+            checks["api"] = "passed" if code == 3 and state == "failed" else state
+            checks["sqlite"] = "skipped" if code == 2 and state == "failed" else state
+        else:
+            checks[mode] = state
+        progress.record("command", f"{label}　{message}", key=mode, state="done" if state in ("passed", "simulated") else "failed")
+    return problems

@@ -501,7 +501,8 @@
         "mount",
         "umount2",
         "pivot_root",
-        "chroot"
+        "chroot",
+        "mount_setattr"
       ],
       "action": "SCMP_ACT_ALLOW"
     }

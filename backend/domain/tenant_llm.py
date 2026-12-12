@@ -1,9 +1,9 @@
-"""テナントの生成AI（生成に使う Gemini・Antigravity・OpenAI互換）。
+"""テナントの生成AIと既定のプロバイダー。
 
 値の形はシステム設定と同じで、domain/system_gemini・system_llm の関数をそのまま使う。
 行が無い種類はシステムの既定を使う。{"disabled": true} はそのテナントでは使わせない。
 
-本体の機能（PDF読取・目的の下書き・音声入力）はテナントが決まる前にも使うので、ここは関係しない。
+PDF読取・音声入力はテナントの Gemini 設定を参照する。
 生成したアプリが使う Gemini（domain/tenant_ai）とも別の設定。
 """
 from __future__ import annotations
@@ -14,9 +14,17 @@ from pydantic import BaseModel, ConfigDict, ValidationError
 from pydantic import SecretStr
 
 from backend.domain import system_gemini, system_llm, tenant_ai
+from backend.domain.generation import Provider
 from backend.domain.tenant_storage import canonical_tenant_id, tenant_hash
 
-KINDS = ("gemini", system_llm.ANTIGRAVITY, system_llm.OPENAI_COMPATIBLE, system_llm.CLAUDE)
+KINDS = ("gemini", system_llm.ANTIGRAVITY, system_llm.OPENAI_COMPATIBLE, system_llm.CLAUDE, system_llm.CODEX)
+DEFAULT_KIND = "default_provider"
+
+
+class DefaultProvider(BaseModel):
+    provider: Provider | None
+
+
 DISABLED = {"disabled": True}
 
 
@@ -86,6 +94,10 @@ def controller_payload(rows: dict[str, dict], secret_key: str) -> dict:
 def overrides(rows: dict[str, dict], secret_key: str) -> dict:
     """本体の設定（Settings）へ重ねる値。開発画面のモデルの選択肢をテナントに合わせるために使う。"""
     update: dict[str, Any] = {}
+    if preferred := rows.get(DEFAULT_KIND, {}).get("provider"):
+        update["default_generator"] = preferred
+    if rows.get("codex") == DISABLED:
+        update["codex_enabled"] = False
     gemini = rows.get("gemini")
     if gemini == DISABLED:
         update.update(gemini_api_backend="vertex", vertex_project="", gemini_api_key=SecretStr(""))

@@ -10,8 +10,10 @@ from sqlalchemy.exc import IntegrityError
 from starlette.concurrency import run_in_threadpool
 from typing import Literal
 from backend.core import cluster as cluster_reader
-from backend.core import google_grants
+from backend.core import app_egress, google_grants
+from backend.domain.app_egress import EgressSettings
 from backend.core.auth import actor, get_db
+from backend.core import generated_app_ai
 from backend.core.db import (AppBuild, Audit, Department, GenerationJob, Project, PublicationGrant, Tenant,
                              TenantAiSettings, User, UserTenant, UserTenantRole)
 from backend.core.preview_backend import backend as preview_backend
@@ -28,6 +30,39 @@ def administrator(request, db) -> User:
     if not can_manage(user):
         raise HTTPException(403, "管理者だけが利用できます。")
     return user
+
+
+@router.get("/system/app-egress")
+def egress_projects(request: Request, db: Session = Depends(get_db)):
+    administrator(request, db)
+    projects = db.execute(select(Project.id, Project.name, Tenant.name.label("tenant"))
+                          .join(Tenant, Tenant.id == Project.tenant_id)
+                          .order_by(Tenant.name, Project.name, Project.id)).mappings().all()
+    return {"projects": projects, "environments": app_egress.environments(request.app.state.settings)}
+
+
+@router.get("/system/app-egress/{project_id}/{environment}")
+async def read_egress(project_id: UUID, environment: Literal["preview", "published"],
+                      request: Request, db: Session = Depends(get_db)):
+    administrator(request, db)
+    project = db.get(Project, str(project_id))
+    if project is None:
+        raise HTTPException(404, "アプリが見つかりません。")
+    return await app_egress.configure(request.app.state.settings, project, environment)
+
+
+@router.put("/system/app-egress/{project_id}/{environment}")
+async def update_egress(project_id: UUID, environment: Literal["preview", "published"], payload: EgressSettings,
+                        request: Request, db: Session = Depends(get_db)):
+    admin = administrator(request, db)
+    project = db.get(Project, str(project_id))
+    if project is None:
+        raise HTTPException(404, "アプリが見つかりません。")
+    result = await app_egress.configure(request.app.state.settings, project, environment, payload.model_dump(mode="json"))
+    db.add(Audit(actor_id=admin.id, action="project.egress_updated", resource_id=project.id,
+                 detail=f"{environment} {payload.model_dump_json()}"))
+    db.commit()
+    return result
 
 
 def tenant_administrator(request, db, tenant_id) -> User:
@@ -364,13 +399,22 @@ def existing_tenant(db, tenant_id) -> Tenant:
     return tenant
 
 
+def app_ai_view(db, row, key):
+    default = generated_app_ai.system_default(db)
+    summary = {"backend": default.backend, "model": default.model} if default else None
+    if default and default.backend == "vertex":
+        summary["iam"] = {field: getattr(default, field) for field in
+                          ("gcp_project", "wif_project_number", "wif_pool_id", "wif_service_account")}
+    return {**tenant_ai.visible(row, key), "system_default": summary}
+
+
 @router.get("/tenants/{tenant_id}/ai-settings")
 def tenant_ai_settings(tenant_id: UUID, request: Request, db: Session = Depends(get_db)):
     """テナントの生成アプリが使うGemini。APIキーは設定済みかどうかだけ返す。"""
     tenant_administrator(request, db, tenant_id)
     tenant = existing_tenant(db, tenant_id)
     key = request.app.state.settings.tenant_secret_key.get_secret_value()
-    return tenant_ai.visible(db.get(TenantAiSettings, tenant.id), key)
+    return app_ai_view(db, db.get(TenantAiSettings, tenant.id), key)
 
 
 @router.put("/tenants/{tenant_id}/ai-settings")
@@ -387,9 +431,9 @@ def tenant_ai_settings_update(tenant_id: UUID, payload: tenant_ai.TenantAiInput,
     db.add(row)
     # 値は監査に残さない。どの方式にしたかだけでよい。
     db.add(Audit(actor_id=admin.id, action="tenant.ai_settings_updated", resource_id=tenant.id,
-                 detail=f"backend={row.backend}"))
+                 detail="source=system" if row.use_system else f"backend={row.backend}"))
     db.commit()
-    return tenant_ai.visible(row, key)
+    return app_ai_view(db, row, key)
 
 
 @router.post("/tenants/{tenant_id}/ai-settings/test")
@@ -401,7 +445,7 @@ async def tenant_ai_test(tenant_id: UUID, request: Request):
         with request.app.state.sessions() as db:
             admin = tenant_administrator(request, db, tenant_id)
             tenant = existing_tenant(db, tenant_id)
-            row = db.get(TenantAiSettings, tenant.id)
+            row = generated_app_ai.effective(db, tenant.id)
             return admin.id, tenant_ai.environment(row, settings.tenant_secret_key.get_secret_value())
 
     admin_id, (plain, secret, wif) = await run_in_threadpool(prepare)
@@ -432,7 +476,12 @@ async def tenant_workload_identity(tenant_id: UUID, request: Request):
     settings = request.app.state.settings
     if not settings.preview_enabled:
         raise HTTPException(409, "プレビュー実行環境が無効のため、Workload Identity 連携を使えません。")
-    return await preview_backend(settings).workload_identity(tenant_id)
+    info = await preview_backend(settings).workload_identity(tenant_id)
+    if settings.publication_enabled:
+        from backend.domain.gemini_identity import tenant_service_account
+        account = tenant_service_account(tenant_id, "published")
+        info["published_subject"] = f"system:serviceaccount:{settings.app_name}-published:{account}"
+    return info
 
 
 @router.get("/departments")

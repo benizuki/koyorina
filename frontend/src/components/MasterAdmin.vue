@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import SystemPostgres from '@/components/SystemPostgres.vue'
+import SystemAppEgress from '@/components/SystemAppEgress.vue'
 import SystemLoginArt from '@/components/SystemLoginArt.vue'
 import SystemRegistry from '@/components/SystemRegistry.vue'
 import SystemLlmSettings from '@/components/SystemLlmSettings.vue'
@@ -14,6 +16,30 @@ const props = defineProps<{ currentUserId: string }>()
 const { users, departments, roles, tenantRoles, tenants, usage, storage, loading, error, refresh, refreshUsage, refreshStorage, saveUser,
         saveDepartment, removeDepartment, removeUser, saveTenant, removeTenant } = useMasters()
 const tab = ref('users')
+const settingsGroups = [
+  { title: 'ユーザー管理', items: [
+    { value: 'users', title: 'ユーザー' }, { value: 'departments', title: '組織' },
+    { value: 'tenants', title: 'テナント' }, { value: 'support', title: 'サポート' },
+  ] },
+  { title: 'AI・外部連携', items: [
+    { value: 'ai-settings', title: '生成AI設定' }, { value: 'drive', title: 'Googleドライブ連携' },
+  ] },
+  { title: 'インフラ', items: [
+    { value: 'postgres', title: 'PostgreSQL' }, { value: 'egress', title: 'アプリの通信先' },
+    { value: 'registry', title: 'レジストリ設定' },
+  ] },
+  { title: '利用状況', items: [
+    { value: 'usage', title: 'AI利用状況' }, { value: 'storage', title: 'ストレージ' },
+  ] },
+  { title: '表示', items: [{ value: 'branding', title: 'ログイン画像' }] },
+]
+const settingsItems = settingsGroups.flatMap(group => group.items)
+const activeGroup = computed(() => settingsGroups.find(group => group.items.some(item => item.value === tab.value))?.title)
+const openedGroups = ref<string[]>([])
+watch(activeGroup, title => {
+  if (title && !openedGroups.value.includes(title)) openedGroups.value.push(title)
+}, { immediate: true })
+const formPages = ['ai-settings', 'drive', 'registry', 'branding', 'support']
 const dateText = (value: Date) => `${value.getFullYear()}-${String(value.getMonth() + 1).padStart(2, '0')}-${String(value.getDate()).padStart(2, '0')}`
 const usageEnd = ref(dateText(new Date()))
 const usageStart = ref(dateText(new Date(Date.now() - 29 * 24 * 60 * 60 * 1000)))
@@ -157,237 +183,245 @@ const claimText = (claim: { status: string; used_bytes: number; requested_bytes:
 <template>
   <h1 class="mb-5">システム設定</h1>
   <v-alert v-if="error" type="error" class="mb-4">{{ error }}</v-alert>
-  <v-tabs v-model="tab" density="comfortable" show-arrows class="mb-5">
-    <v-tab value="branding">ログイン画像</v-tab>
-    <v-tab value="users">ユーザー</v-tab>
-    <v-tab value="departments">組織</v-tab>
-    <v-tab value="tenants">テナント</v-tab>
-    <v-tab value="storage">ストレージ</v-tab>
-    <v-tab value="usage">AI利用状況</v-tab>
-    <v-tab value="support">サポート</v-tab>
-    <v-tab value="registry">レジストリ設定</v-tab>
-    <v-tab value="ai-settings">生成AI設定</v-tab>
-    <v-tab value="drive">Googleドライブ連携</v-tab>
-  </v-tabs>
+  <div class="admin-layout">
+    <nav aria-label="システム設定の項目">
+      <v-select class="admin-picker" label="設定項目" v-model="tab" :items="settingsItems" hide-details />
+      <v-list v-model:opened="openedGroups" open-strategy="multiple" class="admin-nav" density="compact" rounded="lg">
+        <v-list-group v-for="group in settingsGroups" :key="group.title" :value="group.title" fluid>
+          <template #activator="{ props: toggle, isOpen }">
+            <v-list-item v-bind="toggle" :title="group.title" rounded="lg" class="admin-group"
+              :aria-expanded="isOpen" :active="!isOpen && activeGroup === group.title" />
+          </template>
+          <v-list-item v-for="item in group.items" :key="item.value" :title="item.title"
+            :active="tab === item.value" :aria-current="tab === item.value ? 'page' : undefined"
+            rounded="lg" @click="tab = item.value" />
+        </v-list-group>
+      </v-list>
+    </nav>
+    <div class="admin-content" :class="{ 'admin-content--form': formPages.includes(tab) }">
+      <SystemPostgres v-if="tab === 'postgres'" />
+      <SystemAppEgress v-if="tab === 'egress'" />
 
-  <template v-if="tab === 'users'">
-    <div class="page-heading mb-4">
-      <p>Googleログインと、利用できる役割を登録します。招待メールは送信しません。</p>
-      <v-btn color="primary" prepend-icon="mdi-account-plus-outline" @click="newUser">ユーザーを追加</v-btn>
-    </div>
-    <v-card>
-      <v-table>
-        <thead><tr><th>メールアドレス</th><th>表示名</th><th>所属組織</th><th>システムロール</th>
-          <th>テナントとロール</th><th>Codex</th><th>状態</th><th>操作</th></tr></thead>
-        <tbody>
-          <tr v-for="user in users" :key="user.id">
-            <td>{{ user.email }}</td>
-            <td>{{ user.display_name || '—' }}</td>
-            <td>{{ departmentPath(user) }}</td>
-            <td>{{ roleName(user.role) }}</td>
-            <td>{{ user.role === 'admin' ? '全テナント（管理者）' : tenantSummary(user) || '—' }}</td>
-            <td><span class="chip chip--sm" :class="user.codex_enabled ? 'chip--brand' : 'chip--warn'">
-              {{ user.codex_enabled ? '利用可' : '停止' }}</span></td>
-            <td><span class="chip chip--sm" :class="user.enabled ? 'chip--brand' : 'chip--warn'">
-              {{ user.enabled ? '利用可能' : '停止中' }}</span></td>
-            <td><v-btn variant="text" size="small" prepend-icon="mdi-pencil-outline"
-              :disabled="loading" @click="editUser(user)">編集</v-btn>
-              <v-btn v-if="user.id !== props.currentUserId" variant="text" size="small" color="error"
-                prepend-icon="mdi-delete-outline" :disabled="loading"
-                @click="error = ''; removingUser = user">削除</v-btn></td>
-          </tr>
-        </tbody>
-      </v-table>
-    </v-card>
-  </template>
-
-  <template v-if="tab === 'storage'">
-    <div class="page-heading mb-4">
-      <div><h2>ストレージ利用状況</h2>
-        <p>テナント別の生成・プレビュー領域と、保存先ノード全体の空きを確認します。</p></div>
-      <v-btn color="primary" prepend-icon="mdi-database-refresh-outline" :loading="loading"
-        @click="refreshStorage(true)">再計測</v-btn>
-    </div>
-    <p class="tip usage-note mb-4"><v-icon icon="mdi-information-outline" />
-      <span>local-pathの20Giは要求サイズで、テナントごとの強制上限ではありません。
-        実際の停止リスクはノード全体の空き容量でも判断してください。</span></p>
-    <div v-if="storage" class="usage-cards storage-cards mb-4">
-      <v-card class="metric pa-4"><v-icon icon="mdi-harddisk" /><div>
-        <strong>{{ bytes(storage.node.available_bytes) }}</strong><span>ノード空き</span></div></v-card>
-      <v-card class="metric pa-4"><v-icon icon="mdi-chart-donut" /><div>
-        <strong>{{ storage.node.usage_percent }}%</strong><span>ノード使用率</span></div></v-card>
-      <v-card class="metric pa-4"><v-icon icon="mdi-folder-multiple-outline" /><div>
-        <strong>{{ bytes(storage.totals.used_bytes) }}</strong><span>テナントデータ合計</span></div></v-card>
-      <v-card class="metric pa-4"><v-icon icon="mdi-clock-outline" /><div>
-        <strong class="measured-at">{{ storage.measured_at ? new Date(storage.measured_at).toLocaleString('ja-JP') : '未計測' }}</strong>
-        <span>最終計測</span></div></v-card>
-    </div>
-    <v-progress-linear v-if="storage && storage.node.capacity_bytes" class="mb-4" height="10"
-      :model-value="storage.node.usage_percent"
-      :color="storage.node.level === 'danger' ? 'error' : storage.node.level === 'warning' ? 'warning' : 'primary'" />
-    <v-card v-if="storage">
-      <div class="card-heading"><strong>テナント別</strong><span>{{ storage.tenants.length }}件</span></div>
-      <v-table density="compact" class="storage-table"><thead><tr><th>テナント</th><th>生成領域</th>
-        <th>プレビュー領域</th><th>合計</th><th>状態</th><th>計測日時</th></tr></thead>
-        <tbody><tr v-for="row in storage.tenants" :key="row.tenant_id">
-          <td>{{ row.tenant_name }}</td><td>{{ claimText(row.generation) }}</td>
-          <td>{{ claimText(row.preview) }}</td><td>{{ bytes(row.used_bytes) }}</td>
-          <td><span class="chip chip--sm" :class="row.level === 'danger' ? 'chip--warn' : 'chip--brand'">
-            {{ storageStatus(row.level) }}</span></td>
-          <td>{{ row.generation.measured_at ? new Date(row.generation.measured_at).toLocaleString('ja-JP') : '—' }}</td>
-        </tr></tbody></v-table>
-      <p v-if="!storage.tenants.length" class="empty-usage">テナントがありません。</p>
-    </v-card>
-  </template>
-
-  <template v-if="tab === 'usage'">
-    <div class="usage-heading mb-5">
-      <div><p class="eyebrow">AI USAGE</p><h2 class="page-title">AI利用状況</h2>
-        <p class="page-lead">アプリ作成で利用したAIの回数、トークン、処理時間を集計します。</p></div>
-      <div class="date-controls">
-        <v-text-field v-model="usageStart" label="開始日" type="date" density="compact" hide-details />
-        <v-text-field v-model="usageEnd" label="終了日" type="date" density="compact" hide-details />
-        <v-btn color="primary" prepend-icon="mdi-refresh" :loading="loading" @click="loadUsage">再集計</v-btn>
-      </div>
-    </div>
-    <div v-if="usage" class="usage-cards mb-4">
-      <v-card class="metric pa-4"><v-icon icon="mdi-creation-outline" /><div><strong>{{ number(usage.totals.requests) }}</strong><span>期間内の呼び出し</span></div></v-card>
-      <v-card class="metric pa-4"><v-icon icon="mdi-text-box-outline" /><div><strong>{{ compact(usage.totals.total_tokens) }}</strong><span>合計トークン</span></div></v-card>
-      <v-card class="metric pa-4"><v-icon icon="mdi-timer-outline" /><div><strong>{{ duration(usage.totals.duration_seconds) }}</strong><span>合計処理時間</span></div></v-card>
-      <v-card class="metric pa-4"><v-icon icon="mdi-calendar-today-outline" /><div><strong>{{ number(usage.today_requests) }}</strong><span>本日の利用</span></div></v-card>
-    </div>
-    <p v-if="usage" class="tip usage-note mb-4"><v-icon icon="mdi-information-outline" />
-      <span>{{ APP_NAME }}全体の利用状況です。トークン数は実行環境から取得できた生成を集計しています。</span></p>
-    <v-card v-if="usage" class="chart-card mb-4">
-      <div class="card-heading"><strong>日別の呼び出し</strong><span>{{ usage.start }} ～ {{ usage.end }}</span></div>
-      <div v-if="activeDays.length" class="usage-chart">
-        <div v-for="day in activeDays" :key="day.date" class="bar-column">
-          <span class="bar-value">{{ day.requests }}</span>
-          <span class="bar" :style="{ height: `${Math.max(8, day.requests / dailyMax * 100)}%` }" />
-          <span class="bar-label">{{ shortDate(day.date) }}</span>
+      <template v-if="tab === 'users'">
+        <div class="page-heading mb-4">
+          <p>Googleログインと、利用できる役割を登録します。招待メールは送信しません。</p>
+          <v-btn color="primary" prepend-icon="mdi-account-plus-outline" @click="newUser">ユーザーを追加</v-btn>
         </div>
-      </div>
-      <p v-else class="empty-usage">この期間のAI利用はありません。</p>
-    </v-card>
-    <div v-if="usage" class="usage-tables">
-      <v-card>
-        <div class="card-heading"><strong>AI別</strong><span>3種類</span></div>
-        <v-table density="comfortable"><thead><tr><th>AI</th><th>回数</th><th>成功</th><th>失敗</th>
-          <th>入力</th><th>出力</th><th>合計トークン</th><th>処理時間</th></tr></thead>
-          <tbody><tr v-for="row in usage.providers" :key="row.provider">
-            <td>{{ providerLabel(row.provider) }}</td><td>{{ number(row.requests) }}</td>
-            <td>{{ number(row.succeeded) }}</td><td :class="{ 'error-count': row.failed }">{{ number(row.failed) }}</td>
-            <td>{{ row.tokenized_requests ? compact(row.input_tokens) : '未取得' }}</td>
-            <td>{{ row.tokenized_requests ? compact(row.output_tokens) : '未取得' }}</td>
-            <td>{{ row.tokenized_requests ? compact(row.total_tokens) : '未取得' }}</td>
-            <td>{{ duration(row.duration_seconds) }}</td>
-          </tr></tbody></v-table>
+        <v-card>
+          <v-table>
+            <thead><tr><th>メールアドレス</th><th>表示名</th><th>所属組織</th><th>システムロール</th>
+              <th>テナントとロール</th><th>Codex</th><th>状態</th><th>操作</th></tr></thead>
+            <tbody>
+              <tr v-for="user in users" :key="user.id">
+                <td>{{ user.email }}</td>
+                <td>{{ user.display_name || '—' }}</td>
+                <td>{{ departmentPath(user) }}</td>
+                <td>{{ roleName(user.role) }}</td>
+                <td>{{ user.role === 'admin' ? '全テナント（管理者）' : tenantSummary(user) || '—' }}</td>
+                <td><span class="chip chip--sm" :class="user.codex_enabled ? 'chip--brand' : 'chip--warn'">
+                  {{ user.codex_enabled ? '利用可' : '停止' }}</span></td>
+                <td><span class="chip chip--sm" :class="user.enabled ? 'chip--brand' : 'chip--warn'">
+                  {{ user.enabled ? '利用可能' : '停止中' }}</span></td>
+                <td><v-btn variant="text" size="small" prepend-icon="mdi-pencil-outline"
+                  :disabled="loading" @click="editUser(user)">編集</v-btn>
+                  <v-btn v-if="user.id !== props.currentUserId" variant="text" size="small" color="error"
+                    prepend-icon="mdi-delete-outline" :disabled="loading"
+                    @click="error = ''; removingUser = user">削除</v-btn></td>
+              </tr>
+            </tbody>
+          </v-table>
+        </v-card>
+      </template>
+
+      <template v-if="tab === 'storage'">
+        <div class="page-heading mb-4">
+          <div><h2>ストレージ利用状況</h2>
+            <p>テナント別の生成・プレビュー領域と、保存先ノード全体の空きを確認します。</p></div>
+          <v-btn color="primary" prepend-icon="mdi-database-refresh-outline" :loading="loading"
+            @click="refreshStorage(true)">再計測</v-btn>
+        </div>
+        <p class="tip usage-note mb-4"><v-icon icon="mdi-information-outline" />
+          <span>local-pathの20Giは要求サイズで、テナントごとの強制上限ではありません。
+            実際の停止リスクはノード全体の空き容量でも判断してください。</span></p>
+        <div v-if="storage" class="usage-cards storage-cards mb-4">
+          <v-card class="metric pa-4"><v-icon icon="mdi-harddisk" /><div>
+            <strong>{{ bytes(storage.node.available_bytes) }}</strong><span>ノード空き</span></div></v-card>
+          <v-card class="metric pa-4"><v-icon icon="mdi-chart-donut" /><div>
+            <strong>{{ storage.node.usage_percent }}%</strong><span>ノード使用率</span></div></v-card>
+          <v-card class="metric pa-4"><v-icon icon="mdi-folder-multiple-outline" /><div>
+            <strong>{{ bytes(storage.totals.used_bytes) }}</strong><span>テナントデータ合計</span></div></v-card>
+          <v-card class="metric pa-4"><v-icon icon="mdi-clock-outline" /><div>
+            <strong class="measured-at">{{ storage.measured_at ? new Date(storage.measured_at).toLocaleString('ja-JP') : '未計測' }}</strong>
+            <span>最終計測</span></div></v-card>
+        </div>
+        <v-progress-linear v-if="storage && storage.node.capacity_bytes" class="mb-4" height="10"
+          :model-value="storage.node.usage_percent"
+          :color="storage.node.level === 'danger' ? 'error' : storage.node.level === 'warning' ? 'warning' : 'primary'" />
+        <v-card v-if="storage">
+          <div class="card-heading"><strong>テナント別</strong><span>{{ storage.tenants.length }}件</span></div>
+          <v-table density="compact" class="storage-table"><thead><tr><th>テナント</th><th>生成領域</th>
+            <th>プレビュー領域</th><th>合計</th><th>状態</th><th>計測日時</th></tr></thead>
+            <tbody><tr v-for="row in storage.tenants" :key="row.tenant_id">
+              <td>{{ row.tenant_name }}</td><td>{{ claimText(row.generation) }}</td>
+              <td>{{ claimText(row.preview) }}</td><td>{{ bytes(row.used_bytes) }}</td>
+              <td><span class="chip chip--sm" :class="row.level === 'danger' ? 'chip--warn' : 'chip--brand'">
+                {{ storageStatus(row.level) }}</span></td>
+              <td>{{ row.generation.measured_at ? new Date(row.generation.measured_at).toLocaleString('ja-JP') : '—' }}</td>
+            </tr></tbody></v-table>
+          <p v-if="!storage.tenants.length" class="empty-usage">テナントがありません。</p>
+        </v-card>
+      </template>
+
+      <template v-if="tab === 'usage'">
+        <div class="usage-heading mb-5">
+          <div><p class="eyebrow">AI USAGE</p><h2 class="page-title">AI利用状況</h2>
+            <p class="page-lead">アプリ作成で利用したAIの回数、トークン、処理時間を集計します。</p></div>
+          <div class="date-controls">
+            <v-text-field v-model="usageStart" label="開始日" type="date" density="compact" hide-details />
+            <v-text-field v-model="usageEnd" label="終了日" type="date" density="compact" hide-details />
+            <v-btn color="primary" prepend-icon="mdi-refresh" :loading="loading" @click="loadUsage">再集計</v-btn>
+          </div>
+        </div>
+        <div v-if="usage" class="usage-cards mb-4">
+          <v-card class="metric pa-4"><v-icon icon="mdi-creation-outline" /><div><strong>{{ number(usage.totals.requests) }}</strong><span>期間内の呼び出し</span></div></v-card>
+          <v-card class="metric pa-4"><v-icon icon="mdi-text-box-outline" /><div><strong>{{ compact(usage.totals.total_tokens) }}</strong><span>合計トークン</span></div></v-card>
+          <v-card class="metric pa-4"><v-icon icon="mdi-timer-outline" /><div><strong>{{ duration(usage.totals.duration_seconds) }}</strong><span>合計処理時間</span></div></v-card>
+          <v-card class="metric pa-4"><v-icon icon="mdi-calendar-today-outline" /><div><strong>{{ number(usage.today_requests) }}</strong><span>本日の利用</span></div></v-card>
+        </div>
+        <p v-if="usage" class="tip usage-note mb-4"><v-icon icon="mdi-information-outline" />
+          <span>{{ APP_NAME }}全体の利用状況です。トークン数は実行環境から取得できた生成を集計しています。</span></p>
+        <v-card v-if="usage" class="chart-card mb-4">
+          <div class="card-heading"><strong>日別の呼び出し</strong><span>{{ usage.start }} ～ {{ usage.end }}</span></div>
+          <div v-if="activeDays.length" class="usage-chart">
+            <div v-for="day in activeDays" :key="day.date" class="bar-column">
+              <span class="bar-value">{{ day.requests }}</span>
+              <span class="bar" :style="{ height: `${Math.max(8, day.requests / dailyMax * 100)}%` }" />
+              <span class="bar-label">{{ shortDate(day.date) }}</span>
+            </div>
+          </div>
+          <p v-else class="empty-usage">この期間のAI利用はありません。</p>
+        </v-card>
+        <div v-if="usage" class="usage-tables">
+          <v-card>
+            <div class="card-heading"><strong>AI別</strong><span>3種類</span></div>
+            <v-table density="comfortable"><thead><tr><th>AI</th><th>回数</th><th>成功</th><th>失敗</th>
+              <th>入力</th><th>出力</th><th>合計トークン</th><th>処理時間</th></tr></thead>
+              <tbody><tr v-for="row in usage.providers" :key="row.provider">
+                <td>{{ providerLabel(row.provider) }}</td><td>{{ number(row.requests) }}</td>
+                <td>{{ number(row.succeeded) }}</td><td :class="{ 'error-count': row.failed }">{{ number(row.failed) }}</td>
+                <td>{{ row.tokenized_requests ? compact(row.input_tokens) : '未取得' }}</td>
+                <td>{{ row.tokenized_requests ? compact(row.output_tokens) : '未取得' }}</td>
+                <td>{{ row.tokenized_requests ? compact(row.total_tokens) : '未取得' }}</td>
+                <td>{{ duration(row.duration_seconds) }}</td>
+              </tr></tbody></v-table>
+          </v-card>
+          <v-card>
+            <div class="card-heading"><strong>テナント別</strong><span>{{ usage.tenants.length }}件</span></div>
+            <v-table density="comfortable"><thead><tr><th>テナント</th><th>アプリ</th><th>回数</th><th>トークン</th><th>処理時間</th></tr></thead>
+              <tbody><tr v-for="row in usage.tenants" :key="row.tenant_id ?? 'none'"><td>{{ row.tenant_name }}</td>
+                <td>{{ number(row.projects) }}</td><td>{{ number(row.requests) }}</td>
+                <td>{{ row.tokenized_requests ? compact(row.total_tokens) : '未取得' }}</td>
+                <td>{{ duration(row.duration_seconds) }}</td></tr></tbody></v-table>
+            <p v-if="!usage.tenants.length" class="empty-usage">この期間の利用はありません。</p>
+          </v-card>
+          <v-card>
+            <div class="card-heading"><strong>作成アプリ別</strong><span>{{ usage.projects.length }}件</span></div>
+            <v-table density="comfortable"><thead><tr><th>作成アプリ</th><th>回数</th><th>トークン</th><th>処理時間</th></tr></thead>
+              <tbody><tr v-for="row in usage.projects" :key="row.project_id"><td>{{ row.project_name }}</td>
+                <td>{{ number(row.requests) }}</td><td>{{ row.tokenized_requests ? compact(row.total_tokens) : '未取得' }}</td>
+                <td>{{ duration(row.duration_seconds) }}</td></tr></tbody></v-table>
+            <p v-if="!usage.projects.length" class="empty-usage">この期間の作成アプリはありません。</p>
+          </v-card>
+          <v-card>
+            <div class="card-heading"><strong>利用者別</strong><span>{{ usage.users.filter(row => row.requests).length }}名</span></div>
+            <v-table density="comfortable"><thead><tr><th>利用者</th><th>回数</th><th>入力</th><th>出力</th><th>エラー</th><th>Codex</th></tr></thead>
+              <tbody><tr v-for="row in usage.users.filter(item => item.requests)" :key="row.user_id">
+                <td>{{ row.display_name || row.email }}<br><span class="usage-email">{{ row.email }}</span></td>
+                <td>{{ number(row.requests) }}</td><td>{{ compact(row.input_tokens) }}</td><td>{{ compact(row.output_tokens) }}</td>
+                <td :class="{ 'error-count': row.failed }">{{ number(row.failed) }}</td>
+                <td>{{ row.codex_enabled ? '利用可' : '停止' }}</td></tr></tbody></v-table>
+            <p v-if="!usage.users.some(row => row.requests)" class="empty-usage">この期間の利用者はいません。</p>
+          </v-card>
+        </div>
+      </template>
+
+      <DepartmentMaster v-if="tab === 'departments'" :departments="departments" :users="users" :loading="loading"
+        :save="saveDepartment" :remove="removeDepartment" :refresh="refresh" />
+
+      <template v-if="tab === 'tenants'">
+        <div class="page-heading mb-4">
+          <p>アプリの生成・プレビュー領域を物理的に分離する事業単位です。
+            利用者と共同開発者は所属テナントの範囲でだけ設定できます。</p>
+          <v-btn color="primary" prepend-icon="mdi-domain" @click="newTenant">テナントを追加</v-btn>
+        </div>
+        <v-card>
+          <v-table>
+            <thead><tr><th>名称</th><th>備考</th><th>状態</th><th>操作</th></tr></thead>
+            <tbody>
+              <tr v-for="tenant in tenants" :key="tenant.id">
+                <td>{{ tenant.name }}</td>
+                <td>{{ tenant.note || '—' }}</td>
+                <td><span class="chip chip--sm" :class="tenant.enabled ? 'chip--brand' : 'chip--warn'">
+                  {{ tenant.enabled ? '選択できる' : '停止中' }}</span></td>
+                <td>
+                  <v-btn variant="text" size="small" prepend-icon="mdi-pencil-outline" :disabled="loading"
+                    @click="editingTenant = { ...tenant }">編集</v-btn>
+                  <v-btn variant="text" size="small" prepend-icon="mdi-creation-outline" :disabled="loading"
+                    @click="aiTenant = tenant">AI設定</v-btn>
+                  <v-btn variant="text" size="small" color="error" prepend-icon="mdi-delete-outline"
+                    :disabled="loading" @click="removingTenant = tenant">削除</v-btn>
+                </td>
+              </tr>
+            </tbody>
+          </v-table>
+        </v-card>
+        <p v-if="!tenants.length" class="tip mt-4">まだテナントがありません。「テナントを追加」から登録してください。</p>
+      </template>
+
+      <SystemLoginArt v-if="tab === 'branding'" />
+      <SystemRegistry v-if="tab === 'registry'" />
+      <SystemLlmSettings v-if="tab === 'ai-settings'" />
+      <v-card v-if="tab === 'drive'" class="pa-6" border>
+        <h2>Googleドライブ連携</h2>
+        <SystemGoogleDrive />
       </v-card>
-      <v-card>
-        <div class="card-heading"><strong>テナント別</strong><span>{{ usage.tenants.length }}件</span></div>
-        <v-table density="comfortable"><thead><tr><th>テナント</th><th>アプリ</th><th>回数</th><th>トークン</th><th>処理時間</th></tr></thead>
-          <tbody><tr v-for="row in usage.tenants" :key="row.tenant_id ?? 'none'"><td>{{ row.tenant_name }}</td>
-            <td>{{ number(row.projects) }}</td><td>{{ number(row.requests) }}</td>
-            <td>{{ row.tokenized_requests ? compact(row.total_tokens) : '未取得' }}</td>
-            <td>{{ duration(row.duration_seconds) }}</td></tr></tbody></v-table>
-        <p v-if="!usage.tenants.length" class="empty-usage">この期間の利用はありません。</p>
-      </v-card>
-      <v-card>
-        <div class="card-heading"><strong>作成アプリ別</strong><span>{{ usage.projects.length }}件</span></div>
-        <v-table density="comfortable"><thead><tr><th>作成アプリ</th><th>回数</th><th>トークン</th><th>処理時間</th></tr></thead>
-          <tbody><tr v-for="row in usage.projects" :key="row.project_id"><td>{{ row.project_name }}</td>
-            <td>{{ number(row.requests) }}</td><td>{{ row.tokenized_requests ? compact(row.total_tokens) : '未取得' }}</td>
-            <td>{{ duration(row.duration_seconds) }}</td></tr></tbody></v-table>
-        <p v-if="!usage.projects.length" class="empty-usage">この期間の作成アプリはありません。</p>
-      </v-card>
-      <v-card>
-        <div class="card-heading"><strong>利用者別</strong><span>{{ usage.users.filter(row => row.requests).length }}名</span></div>
-        <v-table density="comfortable"><thead><tr><th>利用者</th><th>回数</th><th>入力</th><th>出力</th><th>エラー</th><th>Codex</th></tr></thead>
-          <tbody><tr v-for="row in usage.users.filter(item => item.requests)" :key="row.user_id">
-            <td>{{ row.display_name || row.email }}<br><span class="usage-email">{{ row.email }}</span></td>
-            <td>{{ number(row.requests) }}</td><td>{{ compact(row.input_tokens) }}</td><td>{{ compact(row.output_tokens) }}</td>
-            <td :class="{ 'error-count': row.failed }">{{ number(row.failed) }}</td>
-            <td>{{ row.codex_enabled ? '利用可' : '停止' }}</td></tr></tbody></v-table>
-        <p v-if="!usage.users.some(row => row.requests)" class="empty-usage">この期間の利用者はいません。</p>
-      </v-card>
+
+      <template v-if="tab === 'support'">
+        <div class="page-heading mb-4">
+          <p>利用者から調査依頼を受けた場合だけ、理由と対象テナントを指定して60分間アクセスします。
+            閲覧・修正内容は監査ログへ記録されます。</p>
+        </div>
+        <v-card class="pa-5 mb-4">
+          <div class="form">
+            <v-select v-model="supportTenant" :items="supportTenantChoices" label="対象テナント" />
+            <v-select v-model="supportPermission" :items="[
+              { title: '閲覧のみ', value: 'inspect' }, { title: '調査と修正', value: 'repair' }]"
+              label="権限" />
+            <v-textarea v-model="supportReason" class="wide" label="調査理由" rows="2" maxlength="500"
+              hint="監査ログへ記録します（10文字以上）" persistent-hint />
+          </div>
+          <v-btn color="primary" prepend-icon="mdi-shield-account-outline" :loading="supportLoading"
+            :disabled="!supportTenant || supportReason.trim().length < 10" @click="startSupport">
+            60分のサポートを開始
+          </v-btn>
+        </v-card>
+        <v-card>
+          <v-table density="comfortable">
+            <thead><tr><th>テナント</th><th>権限</th><th>理由</th><th>期限</th><th>状態</th><th>操作</th></tr></thead>
+            <tbody><tr v-for="session in supportSessions" :key="session.id">
+              <td>{{ tenantName(session.tenant_id) }}</td>
+              <td>{{ session.permission === 'repair' ? '調査と修正' : '閲覧のみ' }}</td>
+              <td>{{ session.reason }}</td><td>{{ new Date(session.expires_at).toLocaleString('ja-JP') }}</td>
+              <td>{{ supportActive(session) ? '有効' : '終了' }}</td>
+              <td><v-btn v-if="supportActive(session)" variant="text" color="error" size="small"
+                :disabled="supportLoading" @click="endSupport(session.id)">終了</v-btn></td>
+            </tr></tbody>
+          </v-table>
+          <p v-if="!supportSessions.length" class="empty-usage">サポートセッションはありません。</p>
+        </v-card>
+      </template>
     </div>
-  </template>
-
-  <DepartmentMaster v-if="tab === 'departments'" :departments="departments" :users="users" :loading="loading"
-    :save="saveDepartment" :remove="removeDepartment" :refresh="refresh" />
-
-  <template v-if="tab === 'tenants'">
-    <div class="page-heading mb-4">
-      <p>アプリの生成・プレビュー領域を物理的に分離する事業単位です。
-        利用者と共同開発者は所属テナントの範囲でだけ設定できます。</p>
-      <v-btn color="primary" prepend-icon="mdi-domain" @click="newTenant">テナントを追加</v-btn>
-    </div>
-    <v-card>
-      <v-table>
-        <thead><tr><th>名称</th><th>備考</th><th>状態</th><th>操作</th></tr></thead>
-        <tbody>
-          <tr v-for="tenant in tenants" :key="tenant.id">
-            <td>{{ tenant.name }}</td>
-            <td>{{ tenant.note || '—' }}</td>
-            <td><span class="chip chip--sm" :class="tenant.enabled ? 'chip--brand' : 'chip--warn'">
-              {{ tenant.enabled ? '選択できる' : '停止中' }}</span></td>
-            <td>
-              <v-btn variant="text" size="small" prepend-icon="mdi-pencil-outline" :disabled="loading"
-                @click="editingTenant = { ...tenant }">編集</v-btn>
-              <v-btn variant="text" size="small" prepend-icon="mdi-creation-outline" :disabled="loading"
-                @click="aiTenant = tenant">AI設定</v-btn>
-              <v-btn variant="text" size="small" color="error" prepend-icon="mdi-delete-outline"
-                :disabled="loading" @click="removingTenant = tenant">削除</v-btn>
-            </td>
-          </tr>
-        </tbody>
-      </v-table>
-    </v-card>
-    <p v-if="!tenants.length" class="tip mt-4">まだテナントがありません。「テナントを追加」から登録してください。</p>
-  </template>
-
-  <SystemLoginArt v-if="tab === 'branding'" />
-  <SystemRegistry v-if="tab === 'registry'" />
-  <SystemLlmSettings v-if="tab === 'ai-settings'" />
-  <v-card v-if="tab === 'drive'" class="pa-6" border>
-    <h2>Googleドライブ連携</h2>
-    <SystemGoogleDrive />
-  </v-card>
-
-  <template v-if="tab === 'support'">
-    <div class="page-heading mb-4">
-      <p>利用者から調査依頼を受けた場合だけ、理由と対象テナントを指定して60分間アクセスします。
-        閲覧・修正内容は監査ログへ記録されます。</p>
-    </div>
-    <v-card class="pa-5 mb-4">
-      <div class="form">
-        <v-select v-model="supportTenant" :items="supportTenantChoices" label="対象テナント" />
-        <v-select v-model="supportPermission" :items="[
-          { title: '閲覧のみ', value: 'inspect' }, { title: '調査と修正', value: 'repair' }]"
-          label="権限" />
-        <v-textarea v-model="supportReason" class="wide" label="調査理由" rows="2" maxlength="500"
-          hint="監査ログへ記録します（10文字以上）" persistent-hint />
-      </div>
-      <v-btn color="primary" prepend-icon="mdi-shield-account-outline" :loading="supportLoading"
-        :disabled="!supportTenant || supportReason.trim().length < 10" @click="startSupport">
-        60分のサポートを開始
-      </v-btn>
-    </v-card>
-    <v-card>
-      <v-table density="comfortable">
-        <thead><tr><th>テナント</th><th>権限</th><th>理由</th><th>期限</th><th>状態</th><th>操作</th></tr></thead>
-        <tbody><tr v-for="session in supportSessions" :key="session.id">
-          <td>{{ tenantName(session.tenant_id) }}</td>
-          <td>{{ session.permission === 'repair' ? '調査と修正' : '閲覧のみ' }}</td>
-          <td>{{ session.reason }}</td><td>{{ new Date(session.expires_at).toLocaleString('ja-JP') }}</td>
-          <td>{{ supportActive(session) ? '有効' : '終了' }}</td>
-          <td><v-btn v-if="supportActive(session)" variant="text" color="error" size="small"
-            :disabled="supportLoading" @click="endSupport(session.id)">終了</v-btn></td>
-        </tr></tbody>
-      </v-table>
-      <p v-if="!supportSessions.length" class="empty-usage">サポートセッションはありません。</p>
-    </v-card>
-  </template>
+  </div>
 
   <v-dialog :model-value="!!editing" max-width="720"
     @update:model-value="value => { if (!value) editing = undefined }">
@@ -504,8 +538,26 @@ const claimText = (claim: { status: string; used_bytes: number; requested_bytes:
 </template>
 
 <style scoped>
+.admin-layout { display: grid; grid-template-columns: 14rem minmax(0, 1fr); gap: var(--sp-6); align-items: start; }
+.admin-nav { position: sticky; top: calc(4rem + var(--sp-4)); max-height: calc(100dvh - 6rem);
+  border: 1px solid var(--border-default); padding: var(--sp-2); }
+.admin-nav :deep(.v-list-item-title) { font-size: var(--fs-md); }
+.admin-nav :deep(.v-list-item--active) { color: var(--ink-1); background: var(--surface-accent); }
+.admin-nav .admin-group :deep(.v-list-item-title) { font-size: var(--fs-sm); font-weight: var(--fw-bold); }
+.admin-nav :deep(.v-list-group__items .v-list-item) { padding-inline-start: var(--sp-6); }
+.admin-picker { display: none; }
+.admin-content { min-width: 0; }
+.page-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--sp-4); }
+.page-heading > p { flex: 1 1 24rem; }
+.admin-content :deep(.v-table th) { white-space: nowrap; }
+.admin-content--form { max-width: var(--form-max-width); }
+@media (max-width: 68rem) {
+  .admin-layout { grid-template-columns: minmax(0, 1fr); }
+  .admin-nav { display: none; }
+  .admin-picker { display: grid; }
+}
 /* 入力の段は縦横で間隔を変える。横は隣と分かれば足り、縦は補足の文が入るぶん広く取る。 */
-.form { display: grid; grid-template-columns: 1fr 1fr; column-gap: var(--sp-5); row-gap: var(--sp-6);
+.form { display: grid; grid-template-columns: 1fr 1fr; gap: var(--form-row-gap) var(--form-column-gap);
   margin: var(--sp-5) 0 var(--sp-4); }
 .form--single { grid-template-columns: 1fr; row-gap: var(--sp-4); }
 .wide { grid-column: 1 / -1; }
@@ -546,10 +598,11 @@ const claimText = (claim: { status: string; used_bytes: number; requested_bytes:
 .bar-column { height: 100%; min-width: var(--sp-8); display: flex; flex-direction: column; align-items: center; justify-content: end; gap: var(--sp-1); }
 .bar { width: var(--sp-8); max-height: calc(100% - var(--sp-8)); background: var(--surface-accent-solid); border-radius: var(--radius-sm) var(--radius-sm) 0 0; }
 .bar-value, .bar-label { color: var(--ink-4); font-size: var(--fs-2xs); }
-.usage-tables { display: grid; grid-template-columns: 1fr 1fr; gap: var(--sp-3); }
+.usage-tables { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--sp-4); }
 .empty-usage { padding: var(--sp-6); text-align: center; color: var(--ink-4); }
 .usage-email { color: var(--ink-3); }
 .error-count { color: var(--text-danger); font-weight: var(--fw-bold); }
+@media (max-width: 80rem) { .usage-tables { grid-template-columns: minmax(0, 1fr); } }
 @media (max-width: 720px) {
   .form, .usage-cards, .usage-tables, .date-controls { grid-template-columns: 1fr; }
   .tenant-roles__row { grid-template-columns: auto 1fr; }

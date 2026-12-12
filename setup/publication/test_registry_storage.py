@@ -151,3 +151,28 @@ def test_build_and_management_images_accept_explicit_tags():
     container = deployment['spec']['template']['spec']['containers'][0]
     assert container['image'] == 'registry.example.com/koyorina:latest'
     assert container['imagePullPolicy'] == 'Always'
+
+
+def test_standalone_rbac_matches_publication_chart():
+    full = render(template='publication.yaml')
+    assert full.returncode == 0, full.stderr
+    standalone = subprocess.run([
+        'helm', 'template', 'koyorina', str(ROOT / 'setup/helm/koyorina'),
+        '--set', 'publication.rbacOnly=true', '--show-only', 'templates/publication.yaml',
+    ], capture_output=True, text=True, check=True)
+    kinds = {'ServiceAccount', 'Role', 'RoleBinding', 'ClusterRole', 'ClusterRoleBinding'}
+    expected = [doc for doc in yaml.safe_load_all(full.stdout)
+                if doc and doc['kind'] in kinds and doc['metadata']['name'] != 'koyorina-viewer']
+    docs = list(yaml.safe_load_all(standalone.stdout))
+    assert docs == expected
+    published = {d['kind']: d for d in docs if d['metadata'].get('namespace') == 'koyorina-published'}
+    binding = published['RoleBinding']
+    assert binding['subjects'] == [{'kind': 'ServiceAccount', 'name': 'publication-controller',
+                                    'namespace': 'koyorina-build'}]
+    assert binding['roleRef']['name'] == published['Role']['metadata']['name']
+    permissions = {resource: set(rule['verbs']) for rule in published['Role']['rules']
+                   for resource in rule['resources']}
+    assert permissions['networkpolicies'] == {'get', 'create', 'patch', 'delete'}
+    assert permissions['serviceaccounts'] == {'create', 'patch'}
+    reader = next(d for d in docs if d['kind'] == 'ClusterRole')
+    assert {'apiGroups': [''], 'resources': ['services'], 'verbs': ['get']} in reader['rules']

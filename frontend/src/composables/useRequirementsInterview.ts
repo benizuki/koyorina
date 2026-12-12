@@ -1,8 +1,8 @@
 import { onUnmounted, ref, type Ref } from 'vue'
 import { api } from './useApi'
-import type { Project, RequirementsInterview } from '@/types'
+import type { AIProvider, Project, RequirementsInterview } from '@/types'
 
-export function useRequirementsInterview(projectId: string, provider: Ref<'codex' | 'gemini'>) {
+export function useRequirementsInterview(projectId: string, provider: Ref<AIProvider>) {
   const state = ref<RequirementsInterview>({ status: 'idle' })
   const loading = ref(false), error = ref('')
   let timer: number | undefined

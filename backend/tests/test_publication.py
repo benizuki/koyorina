@@ -575,7 +575,8 @@ def test_independent_operator_and_user_roles(sessions, monkeypatch):
     assert [row['id'] for row in client.get('/api/publication-operations').json()] == [PROJECT]
 
 
-def test_operator_starts_only_released_version_with_saved_environment(sessions, monkeypatch):
+@pytest.mark.parametrize("tenant_gemini", [False, True])
+def test_operator_starts_only_released_version_with_saved_environment(sessions, monkeypatch, tenant_gemini):
     from backend.config.settings import Settings
     from backend.main import create_app
     import backend.main
@@ -652,8 +653,16 @@ def test_operator_starts_only_released_version_with_saved_environment(sessions, 
         {'name': 'API_KEY', 'value': 'operator-secret', 'secret': True}]}).status_code == 200
     assert client.put(environment_path, json={'entries': [
         {'name': 'API_KEY', 'value': None, 'secret': True}]}).status_code == 200
+    expected = {"API_KEY": "operator-secret"}
+    if tenant_gemini:
+        from backend.core.db import TenantAiSettings
+        from backend.core.secret_box import seal
+        with sessions.begin() as db:
+            db.add(TenantAiSettings(tenant_id=TENANT, backend="gemini_api", model="tenant-model",
+                                    api_key_encrypted=seal("e" * 40, "tenant-key")))
+        expected.update(GEMINI_MODEL="tenant-model", GOOGLE_GENAI_USE_VERTEXAI="false", GEMINI_API_KEY="tenant-key")
     assert client.post(f'/api/publication-operations/{PROJECT}/start', json={}).status_code == 202
-    assert captured[-1]['environment'] == {'API_KEY': 'operator-secret'}
+    assert captured[-1]['environment'] == expected
     assert captured[-1]['resources'] == configured
 
 
@@ -755,7 +764,7 @@ def test_migration_adds_tables_without_touching_existing_records(sessions):
     module = importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
     engine = sessions.kw['bind']
     with engine.begin() as conn:
-        for model in (PublicationGrant, AppPublication, AppBuild):
+        for model in (PublicationGrant, AppPublication, AppBuild, UserTenantRole):
             model.__table__.drop(conn)
         from backend.core.db import PublicationEvent
         # Event has no FK to builds, so it may be dropped independently.
@@ -791,6 +800,7 @@ def test_api_build_push_does_not_publish_and_manual_release_is_separate(sessions
         db.add(job); db.flush()
         uid, jid = owner.id, job.id
     monkeypatch.setattr('backend.api.publication.actor', lambda request, db: db.get(User, uid))
+    monkeypatch.setattr('backend.api.project_databases.actor', lambda request, db: db.get(User, uid))
     states = {}
     captured = []
     async def call(settings, method, path, payload=None):
@@ -809,12 +819,19 @@ def test_api_build_push_does_not_publish_and_manual_release_is_separate(sessions
     monkeypatch.setattr('backend.api.publication.call', call)
     client = TestClient(app, base_url='https://koyorina.test', headers={'Origin': 'https://koyorina.test'})
     base = '/api/projects/' + PROJECT
+    for invalid in ('quality_app', '品質', '../app', '-app', 'app-', 'a' * 33):
+        assert client.put(base + '/app-name', json={'slug': invalid}).status_code == 422
+    name = 'quality-app-' + PROJECT[:6]
+    assert client.put(base + '/app-name', json={'slug': 'Quality-App'}).json() == {
+        'app_slug': 'quality-app', 'image_name': name}
+    assert client.get(base + '/databases/preview').json()['app_slug'] == 'quality-app'
     response = client.post(base + '/builds', json={'generation_id': jid})
     assert response.status_code == 202, response.text
     bid = response.json()['id']
     assert client.post(base + '/builds', json={'generation_id': jid}).status_code == 409
     original_source = captured[0]['source']
     assert captured[0]['revision'] == 1
+    assert captured[0]['image_name'] == name
     with sessions.begin() as db:
         db.get(GenerationJob, jid).artifact = {'files': []}
     assert captured[0]['source'] == original_source
@@ -824,6 +841,8 @@ def test_api_build_push_does_not_publish_and_manual_release_is_separate(sessions
     status = client.get(base + '/publication').json()
     assert status['status'] == 'stopped'
     assert status['builds'][0]['status'] == 'succeeded'
+    assert status['builds'][0]['image'].endswith('/' + name + ':' + bid)
+    assert client.put(base + '/app-name', json={'slug': 'renamed'}).json()['image_name'] == 'renamed-' + PROJECT[:6]
     with sessions() as db:
         assert db.get(AppPublication, PROJECT) is None
     assert client.get('/api/publication-operations').json() == []
@@ -833,7 +852,7 @@ def test_api_build_push_does_not_publish_and_manual_release_is_separate(sessions
     assert client.get(base + '/publication').json()['build_id'] == bid
     assert client.get('/api/publication-operations').json()[0]['startable']
     assert client.post(f'/api/publication-operations/{PROJECT}/start', json={}).status_code == 202
-    assert captured[-1]['image'].endswith('@' + SHA)
+    assert captured[-1]['image'].endswith('/' + name + '@' + SHA)
     assert captured[-1]['environment'] == {}
     assert 'DATABASE_URL' not in captured[-1]
     states['/projects/' + PROJECT] = {'status': 'running', 'build_id': bid}
@@ -1307,3 +1326,40 @@ def test_new_builds_serve_from_the_root_and_older_images_keep_their_path():
         await publish(legacy)
         assert values()['APP_BASE_PATH'] == f'/published-apps/{PROJECT}/'
     asyncio.run(run())
+
+
+def test_named_build_uses_same_repository_for_version_and_build_tags():
+    async def run():
+        controller = FakeController()
+        name = 'quality-app-abc123'
+        await controller.submit(BUILD, source().model_copy(update={'image_name': name}))
+        state = await controller.record('build-' + BUILD)
+        assert state['image'].endswith('/' + name + ':' + BUILD)
+        assert state['version_image'].endswith('/' + name + ':rev2')
+    asyncio.run(run())
+
+
+def test_app_name_handles_suffix_collision(sessions):
+    from backend.api.app_names import assign_name, image_name
+    with sessions.begin() as db:
+        for index in range(2):
+            project = Project(id=f'abcdef01-0000-4000-8000-00000000000{index}', name='品質管理',
+                              owner_id='owner', tenant_id=TENANT, purpose='test', audience='team', fields=[])
+            db.add(project)
+            assign_name(db, project, 'quality')
+            assert (image_name(project) == 'quality-abcdef') == (index == 0)
+
+
+def test_runtime_permissions_explain_start_failure_without_raw_response(monkeypatch):
+    import httpx
+    from backend.core import publication_client
+    original = httpx.AsyncClient
+    detail = {'reason': 'permission_denied', 'resource': 'networkpolicies', 'message': 'private-data'}
+    transport = httpx.MockTransport(lambda _: httpx.Response(503, json={'detail': detail}))
+    monkeypatch.setattr(publication_client.httpx, 'AsyncClient', lambda **kw: original(transport=transport, **kw))
+    cfg = SimpleNamespace(publication_enabled=True, publication_controller_url='http://controller.test',
+                          publication_controller_token=SimpleNamespace(get_secret_value=lambda: 'token'))
+    with pytest.raises(HTTPException) as error:
+        asyncio.run(publication_client.call(cfg, 'POST', '/projects/' + PROJECT, {}))
+    assert error.value.status_code == 422
+    assert 'networkpolicies' in error.value.detail and 'private-data' not in error.value.detail

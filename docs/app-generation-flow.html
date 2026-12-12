@@ -180,7 +180,7 @@
   <section class="phase wrap" id="generate" aria-labelledby="h-generate">
     <div class="phase-head"><span class="num">STEP 5</span><h2 id="h-generate">AIがコードを書き、基盤が確かめる</h2></div>
     <p>「作成を依頼」を押すと、専用の実行環境でAI（Gemini・Codex・Claude などから選択）がコードを書きます。
-      書き終えたら、基盤が型検査とビルドを実行し、通らなければAIに直させます。どう作ったかの報告は、開発チャットに残ります。</p>
+      書き終えたら、基盤が型検査・ビルド・自動テストに加え、一時環境でAPIの応答や画面の初期表示を確認します。DBを使うアプリではSQLiteとPostgreSQLでテーブルの作成も確認します。アプリの不具合が見つかると、AIが回数の上限まで修正を試みます。</p>
     <div class="shots two">
       <figure><button type="button"><img src="images/flow/11_generation_chat.jpg" alt="開発チャット。依頼と、AIの作業報告" loading="lazy"></button>
         <figcaption><b>開発チャット</b>依頼と完了時刻、AIの作業報告。生成は依頼1回ごとにチャットへまとまります。</figcaption></figure>
@@ -189,7 +189,8 @@
     </div>
     <ul class="points">
       <li><b>閉じ込めて実行</b> — 生成は利用者・テナントごとの隔離された環境で動き、作業場所の外へは届きません。</li>
-      <li><b>検査は基盤が行う</b> — AIの「できました」ではなく、型検査・ビルドの結果で完了を判断します。</li>
+      <li><b>検査は基盤が行う</b> — 開発チャットで「検証済み」「要修正」「一部未検証」を表示します。簡易描画だけを確認できた場合は「一部未検証」となります。</li>
+      <li><b>仕様・画面の照合</b> — 開発チャットの自動検査を開くと、画面コードに見つからない項目名や対応するテスト番号がない要件、文字サイズ・余白の個別指定を確認できます。表記の違いや実際の操作はプレビューで確認してください。</li>
       <li><b>変更を記録</b> — 生成のたびにコードの変更履歴が残り、差分を確かめたり戻したりできます。</li>
     </ul>
   </section>

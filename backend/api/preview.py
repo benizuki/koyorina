@@ -15,8 +15,10 @@ from starlette.concurrency import run_in_threadpool
 from backend.api.generation import job_bundle
 from backend.api.projects import editable, operable, readable, working
 from backend.core.app_session import origin_of, url_of
+from backend.core.project_databases import runtime_url
 from backend.core.auth import actor, audit
-from backend.core.db import Audit, GenerationJob, Project, TenantAiSettings, TenantMigration
+from backend.core import generated_app_ai
+from backend.core.db import Audit, GenerationJob, Project, TenantMigration
 from backend.core.preview_backend import backend
 from backend.domain.preview import forward_secret
 from backend.domain.preview_diagnosis import diagnose
@@ -128,11 +130,14 @@ def launch_environment(request, project_id, tenant_id):
     """テナントのGeminiの既定値に、プロジェクトの環境変数を重ねる。起動のたびに最新を読む。"""
     with request.app.state.sessions() as db:
         saved = db.scalar(select(Project.preview_env).where(Project.id == str(project_id)))
-        row = db.get(TenantAiSettings, str(tenant_id)) if tenant_id else None
+        row = generated_app_ai.effective(db, tenant_id) if tenant_id else None
         tenant = tenant_ai.environment(row, request.app.state.settings.tenant_secret_key.get_secret_value())
+        database_url = runtime_url(db, project_id, "preview", request.app.state.settings.tenant_secret_key.get_secret_value())
         drive = platform_environment(request, db, tenant_id) if tenant_id else {}
     plain, secret, wif = tenant_ai.layered(tenant, preview_env.as_environment(saved))
     # プラットフォームが決める値は、プロジェクトの指定より後に置いて必ず勝たせる。
+    if database_url:
+        secret = {**secret, "DATABASE_URL": database_url}
     return {**plain, **drive}, secret, wif
 
 
@@ -148,7 +153,7 @@ def read_environment(request, project_id):
         user = actor(request, db)
         # 秘密にした項目は visible が値を返さない。共同開発者にも名前だけが見える。
         project = editable(db, project_id, user, lock=False)
-        row = db.get(TenantAiSettings, project.tenant_id)
+        row = generated_app_ai.effective(db, project.tenant_id)
         return inherited(row, project.preview_env) + preview_env.visible(project.preview_env)
 
 
@@ -182,7 +187,7 @@ def write_environment(request, project_id, entries):
         db.add(Audit(actor_id=user.id, action="preview.environment_updated",
                      resource_id=str(project_id)))
         db.commit()
-        row = db.get(TenantAiSettings, project.tenant_id)
+        row = generated_app_ai.effective(db, project.tenant_id)
         return inherited(row, merged) + preview_env.visible(merged)
 
 

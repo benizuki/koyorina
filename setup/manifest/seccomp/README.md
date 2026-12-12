@@ -8,8 +8,12 @@ worker rollout. These probes do not validate a generated application's behavior.
 `moby-default.json` is vendored from moby/profiles commit
 `61eaf32614c7c71b60bd8927d3e6a4ffc8ff1f31`; its Apache-2.0 license is in LICENSE.
 `build_profile.py` resolves Docker-specific conditionals for amd64/drop-ALL
-containers into a standard OCI seccomp JSON document. The checked-in result is
-`codex-bwrap-amd64-v1.json`. Tests assert exact reproducibility.
+containers into a standard OCI seccomp JSON document. The k3s deployment uses
+`codex-bwrap-amd64-v2.json` (reproduce with `python build_profile.py amd64 2`).
+It adds only mount_setattr to the original amd64 v1. Install v2 with the
+node-profiles role on all eligible nodes before updating the controller.
+Keep v1 installed for existing workers and rollback. The notes below describe
+the original v1 installation.
 
 Compared with that capability-free baseline, this candidate allows clone,
 unshare, setns, mount, umount2, pivot_root, and chroot so Bubblewrap can create

@@ -97,7 +97,7 @@ data:
   # 生成を実行するイメージ。apply.sh の引数で上書きできるが、既定はここ。
   # 本体と同じく make pin が差し替える。ここに書いていないと、いまクラスタに
   # 入っているものを引き継ぐだけになり、agentだけ何度applyしても更新されない。
-  CONTROLLER_AGENT_IMAGE: "${REGISTRY}/${APP_NAME}-agent@sha256:45ec041ccc213e3c758cf4d8a35c4e4479291a0bd0ddd413165b42ec458a0624"
+  CONTROLLER_AGENT_IMAGE: "${REGISTRY}/${APP_NAME}-agent@sha256:4faa5e584f6a9cc315ff67d70366c8496c9290d1e7253befca6e8325fe279407"
   # ──────────────────────────────────────────────────────────
   # CONTROLLER_CODEX_MODEL / CONTROLLER_CODEX_EFFORT は未指定。Codexの既定に任せる。
   CONTROLLER_VERTEX_PROJECT: "${GCP_PROJECT}"
@@ -145,7 +145,7 @@ spec:
           # 適用前に検証済みの管理イメージdigestへ差し替える。
           # 生成規約(AGENTS.md)はエージェント側のイメージに入るため、規約を更新したら
           # ${APP_NAME}-agent も必ず作り直し、CONTROLLER_AGENT_IMAGE を更新する。
-          image: "${REGISTRY}/${APP_NAME}@sha256:f7c4b23c69c706e2b77cdbbd6ad2bb9205a3ea70bd1dd8ea4edb9d0a6206bee1"
+          image: "${REGISTRY}/${APP_NAME}@sha256:7b0bdefb40bee16011607de8d8c43147d0ca5bb41e3cc9bc365ea0a730da152d"
           command: [python, -m, uvicorn, "backend.worker.controller:create_controller", --factory, --host, "0.0.0.0", --port, "8080", --no-access-log, --no-proxy-headers]
           securityContext:
             readOnlyRootFilesystem: true

@@ -68,8 +68,8 @@ watch(() => props.generating, (now, before) => { if (before && !now && props.act
     <v-alert v-if="error" type="warning" class="mb-3" density="compact">{{ error }}</v-alert>
     <p v-if="!files.length" class="tip">まだファイルがありません。作成を依頼すると、ここに表示します。</p>
     <div v-else class="panes">
-      <nav class="tree">
-        <button v-for="row in rows" :key="row.path" class="row"
+      <nav class="tree" aria-label="ファイル一覧">
+        <button v-for="row in rows" :key="row.path" class="row" :title="row.path" :aria-expanded="row.folder ? !closed.has(row.path) : undefined"
           :class="{ 'row--on': !row.folder && row.path === selected }"
           :style="{ paddingLeft: `calc(var(--sp-2) + ${row.depth} * var(--sp-4))` }"
           @click="row.folder ? toggle(row.path) : open(row.path)">
@@ -80,7 +80,7 @@ watch(() => props.generating, (now, before) => { if (before && !now && props.act
         </button>
       </nav>
       <div class="view">
-        <p v-if="!selected" class="tip">左の一覧からファイルを選ぶと、中身を表示します。</p>
+        <p v-if="!selected" class="tip">一覧からファイルを選ぶと、中身を表示します。</p>
         <template v-else>
           <div class="head">
             <p class="path">{{ selected }}</p>
@@ -103,9 +103,9 @@ watch(() => props.generating, (now, before) => { if (before && !now && props.act
 </template>
 
 <style scoped>
-.browser { display: flex; flex-direction: column; height: 100%; min-height: 0; }
-.bar { display: flex; gap: var(--sp-4); align-items: center; margin-bottom: var(--sp-2); }
-.panes { display: grid; grid-template-columns: minmax(180px, 1fr) 3fr; gap: var(--sp-4);
+.browser { container: files / inline-size; display: flex; flex-direction: column; height: 100%; min-height: 0; }
+.bar { flex-wrap: wrap; display: flex; gap: var(--sp-4); align-items: center; margin-bottom: var(--sp-2); }
+.panes { display: grid; grid-template-columns: minmax(13rem, 1fr) minmax(0, 3fr); gap: var(--sp-4);
   flex: 1; min-height: 0; }
 .tree { overflow-y: auto; min-height: 0; border-right: 1px solid var(--border-default);
   padding-right: var(--sp-2); }
@@ -115,8 +115,13 @@ watch(() => props.generating, (now, before) => { if (before && !now && props.act
 .row:hover { background: var(--surface-subtle); }
 .row--on { background: var(--surface-accent); color: var(--ink-1); font-weight: var(--fw-medium); }
 .view { display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
-.head { display: flex; gap: var(--sp-3); align-items: center; margin-bottom: var(--sp-2); }
-.path { font-size: var(--fs-xs); color: var(--ink-4); }
+.head { flex-wrap: wrap; display: flex; gap: var(--sp-3); align-items: center; margin-bottom: var(--sp-2); }
+.row span { min-width: 0; white-space: normal; overflow-wrap: anywhere; }
+@container files (max-width: 42rem) {
+  .panes { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
+  .tree { max-height: min(12rem, 23dvh); border-right: 0; border-bottom: 1px solid var(--border-default); }
+}
+.path { overflow-wrap: anywhere; font-size: var(--fs-xs); color: var(--ink-4); }
 /* Markdownは文章として読む場所。行間と見出しの間隔だけ整える。 */
 .markdown { flex: 1; min-height: 0; overflow: auto; padding: var(--sp-4);
   background: var(--surface-subtle); border-radius: var(--radius-md); font-size: var(--fs-sm);

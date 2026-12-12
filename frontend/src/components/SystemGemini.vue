@@ -140,47 +140,50 @@ const stepLabels: Record<string, string> = {
 </script>
 
 <template>
-  <div>
-    <p v-if="tenant" class="lead">このテナントのアプリを Gemini で生成するとき（ヒアリングを含む）に使う接続先です。
+  <div class="settings-flow">
+    <p v-if="tenant" class="lead">このテナントで Gemini を使う仕様作成・アプリ生成と、PDF読取・音声入力の接続先です。
       設定しなければシステムの既定を使います。</p>
     <p v-else class="lead">PDF読取・目的の下書き・音声入力と、Gemini での生成・ヒアリングが使う Gemini です。
       Gemini API（APIキー）か Vertex AI（Workload Identity 連携）を選びます。テナントごとに別の接続先を使うときは、
       テナントの「AI設定」で設定します。</p>
-    <v-alert v-if="system.error.value" type="error" density="compact" class="my-3">{{ system.error.value }}</v-alert>
-    <v-progress-linear v-if="system.loading.value" indeterminate color="primary" class="my-3" />
+    <v-alert v-if="system.error.value" type="error" density="compact">{{ system.error.value }}</v-alert>
+    <v-progress-linear v-if="system.loading.value" indeterminate color="primary" />
     <template v-else-if="system.gemini.value">
-      <v-radio-group v-if="tenant" v-model="mode" inline hide-details class="my-2" aria-label="このテナントでの扱い">
+      <v-radio-group v-if="tenant" v-model="mode" inline hide-details aria-label="このテナントでの扱い">
         <v-radio label="システムの既定を使う" value="system" />
         <v-radio label="このテナントの設定を使う" value="tenant" />
         <v-radio label="使わせない" value="disabled" />
       </v-radio-group>
-      <p v-if="tenant && mode === 'system'" class="tip my-3">
+      <p v-if="tenant && mode === 'system'" class="tip">
         <v-icon icon="mdi-information-outline" /><span>システムの既定：{{ systemSummary }}</span></p>
-      <p v-if="tenant && mode === 'disabled'" class="tip tip--warn my-3">
-        <v-icon icon="mdi-cancel" /><span>このテナントでは Gemini での生成とヒアリングを選べなくなります。</span></p>
+      <p v-if="tenant && mode === 'disabled'" class="tip tip--warn">
+        <v-icon icon="mdi-cancel" /><span>このテナントでは Gemini を使う仕様作成・アプリ生成、PDF読取、音声入力が無効になります。</span></p>
       <template v-if="editable">
-      <v-radio-group v-model="form.backend" inline hide-details class="my-2" aria-label="使う Gemini">
+      <v-radio-group v-model="form.backend" inline hide-details aria-label="使う Gemini">
         <v-radio label="Gemini API（APIキー）" value="gemini_api" />
         <v-radio label="Vertex AI（Workload Identity 連携）" value="vertex" />
       </v-radio-group>
-      <p v-if="unsaved" class="tip my-3">
+      <v-switch v-if="!tenant" v-model="form.share_with_apps" color="primary"
+        label="生成したアプリのシステム既定としても使う"
+        hint="この設定を選んだテナントのアプリに、モデルと認証設定を渡します。Gemini API の場合はアプリに同じAPIキーが渡ります。" persistent-hint />
+      <p v-if="unsaved" class="tip">
         <v-icon icon="mdi-information-outline" />
         <span>まだ保存していないため、環境の設定を使っています：{{ environmentSummary }}</span></p>
 
-      <div class="form">
+      <div class="settings-fields">
         <v-combobox v-model="form.model" :items="defaultModelChoices" label="モデル"
           @update:menu="openModels" />
         <v-select v-model="form.thinking_level" :items="thinkingChoices" label="思考レベル" />
       </div>
 
-      <h3 class="section">生成で選べるモデル</h3>
+      <h3 class="section-title">生成で選べるモデル</h3>
       <p class="meta">開発画面のモデルの選択肢に出す Gemini のモデルです。空のときは環境の設定（{{ defaultModels }}）を使います。
         思考レベルを選べるのは、{{ APP_NAME }} で確かめたモデルだけです。</p>
       <!-- 候補は保存済みの接続先から取る。開いたときに取得し、一覧から選ぶ。手入力でも足せる。
            hide-no-data を切る。既定のままだと、候補が0件（取得前）の間は開けず矢印も出ないため、
            「開いたら取得する」が一度も起きない。 -->
       <v-combobox v-model="form.generation_models" :items="generationChoices" item-title="title"
-        item-value="value" :return-object="false" multiple chips closable-chips class="my-2"
+        item-value="value" :return-object="false" multiple chips closable-chips
         :loading="listing" :hide-no-data="false" label="選択肢に出すモデル"
         :hint="candidates ? '一覧から選びます。一覧に無いモデルIDは入力して Enter で追加できます。'
           : '開くと、保存済みの接続先から使えるモデルを取得します。'" persistent-hint
@@ -195,25 +198,25 @@ const stepLabels: Record<string, string> = {
       </v-combobox>
       <v-btn variant="text" prepend-icon="mdi-refresh" :loading="listing" @click="loadCandidates">
         使えるモデルを取り直す（保存済みの接続先で問い合わせます）</v-btn>
-      <v-alert v-if="listError" type="warning" density="compact" class="my-2">{{ listError }}</v-alert>
+      <v-alert v-if="listError" type="warning" density="compact">{{ listError }}</v-alert>
 
       <template v-if="geminiApi">
-        <p v-if="keyBlocked" class="tip tip--warn my-3">
+        <p v-if="keyBlocked" class="tip tip--warn">
           <v-icon icon="mdi-alert-outline" />
           <span>APIキーを暗号化する鍵（TENANT_SECRET_KEY）が設定されていないため、保存できません。
             運用担当者に設定を依頼するか、Vertex AI を選んでください。</span></p>
         <v-text-field v-model="apiKey" type="password" autocomplete="off" label="Gemini API のAPIキー"
           :placeholder="system.gemini.value.api_key_configured ? '設定済み（入れ替えるときだけ入力）' : ''"
-          :disabled="keyBlocked" persistent-placeholder class="my-3" />
+          :disabled="keyBlocked" persistent-placeholder />
       </template>
 
       <template v-if="vertex">
-        <div class="form">
+        <div class="settings-fields">
           <v-text-field v-model="form.gcp_project" label="Vertex AI を使うGCPプロジェクトID" />
           <v-combobox v-model="form.location" :items="locationChoices" label="リージョン" />
         </div>
-        <h3 class="section">Workload Identity 連携（鍵ファイルを使わずに認証します）</h3>
-        <div class="form">
+        <h3 class="section-title">Workload Identity 連携（鍵ファイルを使わずに認証します）</h3>
+        <div class="settings-fields settings-fields--three">
           <v-text-field v-model="form.wif_project_number" label="プールのプロジェクト番号" />
           <v-text-field v-model="form.wif_pool_id" label="プールID" />
           <v-text-field v-model="form.wif_provider_id" label="プロバイダーID" />
@@ -221,7 +224,7 @@ const stepLabels: Record<string, string> = {
             label="なりすまし先のサービスアカウント（任意）" placeholder="koyorina-vertex@project.iam.gserviceaccount.com"
             persistent-placeholder />
         </div>
-        <v-btn variant="text" :prepend-icon="showGuide ? 'mdi-chevron-up' : 'mdi-chevron-down'" class="mt-3"
+        <v-btn variant="text" :prepend-icon="showGuide ? 'mdi-chevron-up' : 'mdi-chevron-down'"
           @click="openGuide">GCP側の設定手順</v-btn>
         <div v-if="showGuide" class="guide">
           <v-alert v-if="system.identityError.value" type="error" density="compact">{{ system.identityError.value }}</v-alert>
@@ -241,13 +244,13 @@ const stepLabels: Record<string, string> = {
 
       </template>
 
-      <p class="meta mt-4"><template v-if="!tenant">本体は保存した直後から新しい設定を使います。</template>生成の実行環境は、使っていないものはすぐに、
+      <p class="meta"><template v-if="!tenant">本体は保存した直後から新しい設定を使います。</template>生成の実行環境は、使っていないものはすぐに、
         生成中のものは終わりしだい入れ替わります（入れ替えた直後の最初の依頼は、起動を待つぶん少し時間がかかります）。</p>
-      <p v-if="synced === false" class="tip tip--warn mt-3">
+      <p v-if="synced === false" class="tip tip--warn">
         <v-icon icon="mdi-alert-outline" /><span>設定は保存しましたが、生成エージェントの管理（codex-controller）へ
           届きませんでした。少し待ってからもう一度保存してください。</span></p>
 
-      <div v-if="system.probe.value" class="tip my-4" :class="system.probe.value.ok ? 'tip--brand' : 'tip--danger'"
+      <div v-if="system.probe.value" class="tip" :class="system.probe.value.ok ? 'tip--brand' : 'tip--danger'"
         role="status">
         <v-icon :icon="system.probe.value.ok ? 'mdi-check-circle-outline' : 'mdi-alert-circle-outline'" />
         <span v-if="system.probe.value.ok">使えます。{{ system.probe.value.model }} が「{{ system.probe.value.text || '（空の応答）' }}」と答えました。</span>
@@ -267,11 +270,7 @@ const stepLabels: Record<string, string> = {
 
 <style scoped>
 .lead { color: var(--ink-3); }
-.section { margin-top: var(--sp-5); font-size: var(--fs-sm); font-weight: var(--fw-medium); color: var(--ink-2); }
-.form { display: grid; grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr)); gap: var(--sp-3);
-  margin-top: var(--sp-3); align-items: start; }
-.form .wide { grid-column: 1 / -1; }
-.guide { margin-top: var(--sp-3); padding: var(--sp-4); background: var(--surface-subtle);
+.guide { padding: var(--sp-4); background: var(--surface-subtle);
   border: 1px solid var(--border-default); border-radius: var(--radius-md); }
 .guide dl { display: grid; grid-template-columns: max-content 1fr; gap: var(--sp-1) var(--sp-3); font-size: var(--fs-sm); }
 .guide dt { color: var(--ink-3); }
@@ -280,5 +279,5 @@ const stepLabels: Record<string, string> = {
   border: 1px solid var(--border-subtle); border-radius: var(--radius-md); font-size: var(--fs-xs);
   white-space: pre-wrap; overflow-wrap: anywhere; }
 .meta { color: var(--ink-4); font-size: var(--fs-xs); }
-.actions { display: flex; justify-content: flex-end; gap: var(--sp-2); margin-top: var(--sp-4); }
+.actions { display: flex; justify-content: flex-end; gap: var(--sp-2); flex-wrap: wrap; }
 </style>

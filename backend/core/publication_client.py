@@ -13,11 +13,20 @@ async def call(settings, method, path, payload=None, *, timeout=45):
                 json=payload)
     except httpx.HTTPError:
         raise HTTPException(503, '公開基盤へ接続できません。状態を更新して確認してください。') from None
+    if response.status_code == 503:
+        try:
+            detail = response.json().get('detail')
+        except (ValueError, AttributeError):
+            detail = None
+        if isinstance(detail, dict) and detail.get('reason') == 'permission_denied':
+            resource = detail.get('resource')
+            if resource in ('networkpolicies', 'serviceaccounts', 'services'):
+                raise HTTPException(422, f'公開基盤で {resource} の操作が拒否されました。公開コントローラーの権限を確認してください。')
     if response.status_code == 422:
         detail = response.json().get('detail', '')
         # Only known operator guidance is propagated; arbitrary upstream exception text is hidden.
         prefixes = ('ノードのPull設定', 'Registryのノード同期基盤', '内部RegistryのHTTP/TLS設定',
-                    '公開PVC')
+                    '公開PVC', 'DBのService、Podセレクター、TCPポート')
         if isinstance(detail, str) and detail.startswith(prefixes):
             raise HTTPException(422, detail[:300])
     if response.status_code == 409:

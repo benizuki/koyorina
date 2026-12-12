@@ -50,6 +50,12 @@ body {
 button, input:not(.v-field__input), textarea, select { font: inherit; }
 button { cursor: pointer; }
 
+/* ポインターで操作する広い画面では、入力値と欄内ラベルを本文と同じサイズにする。 */
+@media (min-width: 701px) and (pointer: fine) {
+  .v-field__input,
+  .v-field-label:not(.v-field-label--floating) { font-size: var(--fs-md); }
+}
+
 /* キーボード操作のフォーカスを示す。Vuetify の選択欄は欄全体に枠を描く。 */
 :focus-visible:not(:where(.v-field input[role="combobox"])) {
   outline: 2px solid var(--border-brand);
@@ -60,11 +66,58 @@ button { cursor: pointer; }
  * 見出しと本文
  * 画面ごとに h2 のサイズが違う、を防ぐためにここで決めておく。
  * ------------------------------------------------------------------ */
+h1 { font-size: var(--fs-2xl); }
+h2, h2.page-title, .v-card-title { font-size: var(--fs-card); }
+h3 { font-size: var(--fs-lg); }
+h1, h2, h3 { line-height: var(--lh-tight); overflow-wrap: anywhere; }
+.v-table { font-size: var(--fs-sm); }
+
+/* タブ・アイコンは個別の操作領域を維持する。 */
+.v-btn:not(.v-tab, .v-btn--icon, .v-btn--stacked) {
+  font-size: var(--fs-md);
+  line-height: var(--lh-tight);
+}
+.v-btn--size-default { --v-btn-height: var(--button-height); }
+.v-btn--size-small, .v-btn--size-x-small { --v-btn-height: var(--control-sm); }
+.v-btn--size-large { --v-btn-height: var(--control-md); }
+.v-btn-toggle .v-btn--active.v-btn--variant-outlined,
+.v-tabs .v-tab[aria-selected="true"] {
+  color: var(--ink-1) !important;
+  background-color: var(--surface-accent);
+  font-weight: var(--fw-bold);
+}
+.v-tabs .v-tab[aria-selected="true"] .v-tab__slider { color: var(--text-brand); }
+
 .page-title    { margin: 0; color: var(--ink-1); font-size: var(--fs-xl); font-weight: var(--fw-bold); line-height: var(--lh-tight); }
 .section-title { margin: 0; color: var(--ink-1); font-size: var(--fs-lg); font-weight: var(--fw-bold); line-height: var(--lh-tight); }
 .page-lead     { margin: 0; color: var(--ink-3); font-size: var(--fs-md); line-height: var(--lh-normal); }
 .field-label   { color: var(--ink-4); font-size: var(--fs-sm); font-weight: var(--fw-medium); }
 .meta-text     { color: var(--ink-4); font-size: var(--fs-xs); }
+
+/* 設定フォーム。セクション境界、入力欄、補足の順に余白を小さくする。 */
+.settings-flow {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  gap: var(--sp-4);
+  container-type: inline-size;
+}
+.settings-flow > .section-title { margin-block-start: var(--sp-4); }
+.settings-flow > .v-btn { justify-self: start; max-width: 100%; height: auto; min-height: var(--control-md); }
+.settings-flow > .v-btn .v-btn__content { white-space: normal; }
+.settings-fields {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--form-row-gap) var(--form-column-gap);
+  align-items: start;
+}
+.settings-fields > .wide { grid-column: 1 / -1; }
+@container (min-width: 34rem) {
+  .settings-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@container (min-width: 52rem) {
+  .settings-fields--three { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
 
 /* ------------------------------------------------------------------
  * チップ（状態や分類を示す小さなラベル）

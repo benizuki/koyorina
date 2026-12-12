@@ -87,11 +87,14 @@ def build_config(workspace: Path, model: str, tools: list, state_dir: str, think
         app_data_dir=state_dir, save_dir=state_dir)
 
 
-def attached(workspace: Path) -> list:
+def attached(workspace: Path, job_id=None) -> list:
     """依頼に添えた画像・PDF。テキストの添付は依頼文に入っている（attachments.prompt_section）。"""
+    documents = attachments.documents(workspace, job_id)
+    if not documents:
+        return []
     from google.antigravity import from_bytes
     return [from_bytes(path.read_bytes(), attachments.media_type(path))
-            for path in attachments.documents(workspace)[:attachments.MAX_ATTACHMENTS]]
+            for path in documents]
 
 
 async def run(workspace: Path, *, prompt, model: str, progress, thinking_level: str = "",
@@ -131,11 +134,11 @@ async def run(workspace: Path, *, prompt, model: str, progress, thinking_level: 
 
 
 async def gemini_turn(workspace: Path, model: str, specification, instruction, progress,
-                      thinking_level="", notes="", text=None, installer=None, **sdk) -> dict:
+                      thinking_level="", notes="", text=None, installer=None, *, job_id=None, **sdk) -> dict:
     """生成エージェントから呼ぶ入口。text を渡すと、その依頼文でそのまま回す（検査の失敗を戻す修正）。"""
     prompt = text if text is not None else (
         (instruction_prompt(instruction, specification) if instruction else generation_prompt(specification)) + notes)
-    files = attached(workspace) if attachments.documents(workspace) else []
+    files = attached(workspace, job_id)
     return await run(workspace, prompt=[prompt, *files] if files else prompt, model=model,
                      progress=progress, thinking_level=thinking_level, installer=installer, **sdk)
 

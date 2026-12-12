@@ -120,7 +120,7 @@ for (const name of ['light', 'dark']) {
 
   // ink-1〜4 は「読ませる面」すべての上で AA。solid と inverse は白文字用なので除く
   const surfaces = Object.entries(t).filter(
-    ([k]) => k.startsWith('--surface-') && !k.includes('solid') && !k.includes('inverse'),
+    ([k]) => k.startsWith('--surface-') && !k.includes('solid') && !k.includes('inverse') && k !== '--surface-login',
   )
   for (const ink of ['--ink-1', '--ink-2', '--ink-3', '--ink-4']) {
     const worst = surfaces.reduce(
@@ -149,6 +149,11 @@ for (const name of ['light', 'dark']) {
     check(`on-solid / ${state}`, contrast(t['--text-on-solid'], t[`--surface-${state}-solid`]))
   }
 
+  // LoginPanel はライトでは明るいグラデーション、ダークでは専用の濃色面を使う。
+  const loginSurfaces = name === 'light' ? ['--login-light-start', '--login-light-end'] : ['--surface-login']
+  const loginInk = name === 'light' ? '--ink-1' : '--text-on-inverse'
+  check(loginInk + ' on login', Math.min(...loginSurfaces.map(key => contrast(t[loginInk], t[key]))))
+  check('login warning', contrast(t['--text-warn'], t['--surface-warn']))
   check('on-inverse', contrast(t['--text-on-inverse'], t['--surface-inverse']))
 
   // 状態どうしが見分けられること。赤系はブランドが赤なので、危険色と衝突しうる。

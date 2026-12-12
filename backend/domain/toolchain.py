@@ -58,6 +58,7 @@ class Step(NamedTuple):
     confined: bool      # True ならサンドボックスの中で走らせる。
     network: bool = False  # 通信を許すのは取得のときだけ。
     timeout: int = VERIFY_TIMEOUT
+    probe: bool = False
 
 
 def install_steps(workspace: Path) -> list[Step]:
@@ -80,6 +81,9 @@ def install_steps(workspace: Path) -> list[Step]:
     return steps
 
 
+SCHEMA_TEST = "backend/tests/test_koyorina_database.py"
+
+
 def verification_steps(workspace: Path) -> list[Step]:
     """入ったものを使って、本当に通るかを見る。道具がある場合だけ走らせる。"""
     steps = []
@@ -96,9 +100,10 @@ def verification_steps(workspace: Path) -> list[Step]:
         steps.append(Step("画面を組み立てて確かめています。",
                           ["node_modules/.bin/vite", "build"], FRONTEND, True))
     if (workspace / VENV / "bin" / "pytest").exists() and _has_tests(workspace):
+        options = ["-o", "pythonpath=."] if (workspace / SCHEMA_TEST).is_file() else []
         steps.append(Step("アプリの試験を実行しています。",
                           [f"{VENV}/bin/pytest", "-q", "-x", "--no-header",
-                           "-p", "no:cacheprovider"],
+                           "-p", "no:cacheprovider", *options],
                           "", True, False, PYTEST_TIMEOUT))
     return steps
 
@@ -138,6 +143,8 @@ def missing_tooling(workspace: Path) -> list[str]:
     走らせられなかったことは、通ったことと違う。
     """
     problems = []
+    if (workspace / SCHEMA_TEST).is_file() and not (workspace / VENV / "bin" / "pytest").exists():
+        problems.append("DB初期化を検査できません。pyproject.toml の dependencies に pytest を追加してください。")
     frontend = workspace / FRONTEND
     if (frontend / "package.json").is_file():
         binaries = frontend / "node_modules" / ".bin"
@@ -194,7 +201,7 @@ def argv_for(workspace: Path, step: Step, writable=(), readable=()) -> list[str]
     if not step.confined:
         return list(step.argv)
     workspace = workspace.resolve(strict=True)
-    selected = [(workspace, "--bind")]
+    selected = [(workspace, "--ro-bind" if step.probe else "--bind")]
     selected.extend((Path(item).resolve(), "--bind") for item in writable if item)
     selected.extend((Path(item).resolve(), "--ro-bind") for item in readable if item)
 
@@ -221,7 +228,15 @@ def argv_for(workspace: Path, step: Step, writable=(), readable=()) -> list[str]
                         made.add(item)
                 break
         argv.extend((mode, str(target), str(target)))
-    if not step.network:
+    if step.probe:
+        # プローブが起動したサーバーも終了時に破棄する。/tmp は上で空の tmpfs にした。
+        argv.extend(("--unshare-pid", "--unshare-ipc"))
+        if step.argv[-1] == "browser":
+            # Chromium needs procfs for its own PID namespace. If the mount is
+            # denied, leave this sandbox and retry only the DOM probe without it.
+            argv[0] = "/usr/bin/bwrap"
+            argv.extend(("--proc", "/proc"))
+    if not step.network or step.probe:
         argv.append("--unshare-net")
     return [*argv, "--chdir", str(directory), "--", *step.argv]
 

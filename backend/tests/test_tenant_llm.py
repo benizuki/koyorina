@@ -150,3 +150,96 @@ def test_tenant_keys_go_to_their_own_secrets():
     assert len(secrets) == 1 and next(iter(secrets)).endswith("-openai-compatible")
     config = next(body for (kind, _), body in written.items() if kind == "configmaps")
     assert "sk-compatible" not in json.dumps(config)
+
+
+def test_tenant_default_routes_generation_and_specification(context, monkeypatch):
+    from backend.tests.test_projects import INPUT
+    from backend.tests.test_purpose_draft import payload
+    client, sessions = context
+    first, second, _ = two_tenants(sessions)
+    with_controller(client, monkeypatch)
+    login(client)
+    path = f"/api/tenants/{first}/llm"
+    key = "sk-" + "example" * 4
+    saved = client.put(path + "/codex", json={"mode": "tenant", "settings": {"enabled": True, "api_key": key}})
+    assert saved.status_code == 200 and key not in saved.text
+    assert client.put(path + "/default", json={"provider": "codex"}).status_code == 200
+    assert client.get(path).json()["default_provider"] == "codex"
+    assert client.get(f"/api/tenants/{second}/llm").json()["default_provider"] is None
+    calls = []
+
+    async def relay(settings, user_id, method, endpoint, body=None, *, tenant_id, **kwargs):
+        assert str(tenant_id) == first
+        calls.append(endpoint)
+        if endpoint == "/account":
+            return {"status": "connected"}
+        if endpoint.startswith("/purpose-draft"):
+            return {"purpose": "品質を記録して確認します。"}
+        if endpoint == "/jobs/start":
+            assert body["generator"] == "codex"
+            return {"status": "starting"}
+        return {"status": "idle"}
+
+    monkeypatch.setattr("backend.api.generation.controller", relay)
+    monkeypatch.setattr("backend.api.projects.controller", relay)
+    project = client.post("/api/projects", params={"tenant_id": first}, json=INPUT).json()
+    assert project["default_provider"] == "codex"
+    base = "/api/projects/" + project["id"]
+    assert client.post("/api/projects/purpose-draft", params={"tenant_id": first}, json=payload()).status_code == 200
+    assert client.post(base + "/interview", json={}).status_code == 202
+    assert client.post(base + "/approve", json={"revision": 1}).status_code == 200
+    assert client.post(base + "/generate", json={"provider": "gemini"}).status_code == 409
+    assert client.post(base + "/generate", json={}).status_code == 202
+    assert calls == ["/purpose-draft?provider=codex", f"/projects/{project['id']}/interview?provider=codex",
+                     "/account", f"/projects/{project['id']}/attachments", "/jobs/start"]
+    client.put(path + "/codex", json={"mode": "disabled"})
+    assert client.post(base + "/interview", json={}).status_code == 403
+    assert client.put(path + "/default", json={"provider": None}).status_code == 200
+
+
+def test_codex_secret_is_tenant_specific_and_rotation_changes_worker_fingerprint():
+    from backend.worker.controller import llm_fingerprint, worker_route
+    from fastapi import HTTPException
+    key = "sk-" + "sample" * 4
+    value = tenant_llm.apply("codex", None, tenant_llm.parse("codex", {"enabled": True, "api_key": key}), KEY)
+    def effective():
+        objects = controller_data({"codex": value})
+        config = next(body["data"] for (kind, _), body in objects.items() if kind == "configmaps")
+        secret = next(body for (kind, _), body in objects.items() if kind == "secrets")
+        settings, wif = run_effective(tenant=config)
+        assert secret["metadata"]["name"] == settings.codex_api_key_secret
+        assert secret["stringData"]["OPENAI_API_KEY"] == key
+        return llm_fingerprint(settings, wif)
+    assert effective() != effective()
+    settings, _ = run_effective(tenant={"codex.enabled": "false", "codex.disabled": "true"})
+    with pytest.raises(HTTPException):
+        worker_route(settings, "codex")
+
+
+def test_gemini_only_features_use_the_authorized_tenant_worker(context, monkeypatch):
+    from backend.tests.test_pdf_fields import HEADERS, PDF
+    from backend.tests.test_voice import WAV
+    client, sessions = context
+    first, _, _ = two_tenants(sessions)
+    with_controller(client, monkeypatch)
+    login(client)
+    client.app.state.settings.pdf_extraction_enabled = True
+    path = f"/api/tenants/{first}/llm"
+    assert client.put(path + "/gemini", json={"mode": "tenant", "settings": TENANT_VERTEX}).status_code == 200
+    assert client.put(path + "/default", json={"provider": "claude"}).status_code == 200
+    calls = []
+
+    async def relay(settings, user_id, method, endpoint, body, *, tenant_id, timeout):
+        assert tenant_id == first
+        calls.append(endpoint)
+        if endpoint.endswith("/voice"):
+            return {"text": "入力の確認"}
+        return {"fields": [{"name": "数量", "kind": "number", "required": False}]}
+
+    monkeypatch.setattr("backend.core.generation_client.controller", relay)
+    query = {"tenant_id": first}
+    assert client.post("/api/pdf-fields", params=query, content=PDF, headers=HEADERS).status_code == 200
+    assert client.post("/api/voice", params=query, content=WAV, headers={"Content-Type": "audio/wav"}).status_code == 200
+    client.put(path + "/gemini", json={"mode": "disabled"})
+    assert client.post("/api/pdf-fields", params=query, content=PDF, headers=HEADERS).status_code == 403
+    assert calls == ["/gemini-media/pdf", "/gemini-media/voice"]

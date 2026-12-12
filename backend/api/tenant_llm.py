@@ -36,15 +36,67 @@ def tenant_rows(db, tenant_id) -> dict:
         select(TenantLlmSetting).where(TenantLlmSetting.tenant_id == str(tenant_id)))}
 
 
-def generation_settings(request: Request, tenant_id=None):
+def generation_settings(request: Request, tenant_id=None, *, db=None):
     """生成の選択肢を出すための設定。システム設定を重ね、テナントがあればさらに重ねる。"""
     settings = gemini_client.effective(request.app.state.settings)
     if tenant_id is None:
         return settings
-    with request.app.state.sessions() as db:
+    if db is None:
+        with request.app.state.sessions() as session:
+            rows = tenant_rows(session, tenant_id)
+    else:
         rows = tenant_rows(db, tenant_id)
     update = tenant_llm.overrides(rows, secret_key(request.app.state.settings))
     return settings.model_copy(update=update) if update else settings
+
+
+def media_tenant(db, user, requested):
+    from backend.api.projects import chosen_tenant
+    tenant = chosen_tenant(db, user, requested)
+    row = db.get(TenantLlmSetting, (tenant, "gemini"))
+    if row and row.value == tenant_llm.DISABLED:
+        raise HTTPException(403, "このテナントではGeminiを利用できません。")
+    return tenant if row else None
+
+
+async def tenant_media(settings, user, tenant, kind, documents):
+    import base64
+    from backend.core.generation_client import controller
+    return await controller(settings, user.id, "POST", f"/gemini-media/{kind}",
+                            {"files": [base64.b64encode(data).decode("ascii") for data in documents]},
+                            tenant_id=tenant, timeout=125)
+
+
+def default_provider(db, tenant_id):
+    row = db.get(TenantLlmSetting, (str(tenant_id), tenant_llm.DEFAULT_KIND))
+    return row.value["provider"] if row else None
+
+
+def require_provider(db, tenant_id, provider, user, settings):
+    row = db.get(TenantLlmSetting, (str(tenant_id), provider))
+    if row and (row.value == tenant_llm.DISABLED or
+                (provider != "codex" and row.value.get("enabled") is False)):
+        raise HTTPException(403, "このテナントでは選択したAIを利用できません。")
+    if provider == "codex" and not (settings.codex_enabled and user.codex_enabled):
+        raise HTTPException(403, "この利用者はCodexを使用できません。")
+
+
+@router.put("/{tenant_id}/llm/default")
+def save_default(tenant_id: UUID, payload: tenant_llm.DefaultProvider, request: Request):
+    with request.app.state.sessions() as db:
+        user = tenant_administrator(request, db, tenant_id)
+        existing_tenant(db, tenant_id)
+        row = db.get(TenantLlmSetting, (str(tenant_id), tenant_llm.DEFAULT_KIND))
+        if payload.provider:
+            row = row or TenantLlmSetting(tenant_id=str(tenant_id), kind=tenant_llm.DEFAULT_KIND)
+            row.value = {"provider": payload.provider}
+            db.add(row)
+        elif row:
+            db.delete(row)
+        db.add(Audit(actor_id=user.id, action="tenant.llm_default_updated", resource_id=str(tenant_id),
+                     detail=payload.provider or "system"))
+        db.commit()
+        return payload
 
 
 @router.get("/{tenant_id}/llm")
@@ -54,8 +106,9 @@ def llm_settings(tenant_id: UUID, request: Request):
         tenant_administrator(request, db, tenant_id)
         existing_tenant(db, tenant_id)
         rows, defaults = tenant_rows(db, tenant_id), system_values(db)
-        return {kind: tenant_llm.visible(kind, rows.get(kind), defaults[kind], settings, secret_key(settings))
-                for kind in tenant_llm.KINDS}
+        return {"default_provider": rows.get(tenant_llm.DEFAULT_KIND, {}).get("provider"),
+                **{kind: tenant_llm.visible(kind, rows.get(kind), defaults[kind], settings, secret_key(settings))
+                for kind in tenant_llm.KINDS}}
 
 
 @router.put("/{tenant_id}/llm/{kind}")

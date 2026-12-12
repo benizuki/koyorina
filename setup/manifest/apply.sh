@@ -49,7 +49,13 @@ set -eu
 SETUP=/opt/koyorina-setup
 KUBECTL="k3s kubectl"
 VALUES="$(mktemp)"
-trap 'rm -f "$VALUES"' EXIT
+RBAC="$(mktemp)"
+trap 'rm -f "$VALUES" "$RBAC"' EXIT
+PUBLICATION_DEPLOYMENT="$($KUBECTL -n "$APP_NAME-build" get deployment "$APP_NAME-publish-controller" --ignore-not-found -o name)"
+if [ -n "$PUBLICATION_DEPLOYMENT" ]; then
+  helm template "$APP_NAME" "$SETUP/helm/koyorina" --set publication.rbacOnly=true --show-only templates/publication.yaml > "$RBAC"
+fi
+
 # 元のvaluesは書き換えない。imageTagだけを差し替えた写しを当てる。
 if grep -q '^imageTag:' "$SETUP/helm/koyorina-values.gce.yaml"; then
   sed "s/^imageTag:.*/imageTag: $IMAGE_TAG/" "$SETUP/helm/koyorina-values.gce.yaml" > "$VALUES"
@@ -65,8 +71,8 @@ python3 "$SETUP/gcp/k8s/deploy-preview-gce.py" deploy --environment ansible --va
 
 # 公開基盤もオンプレの単独実行と同じく、管理アプリと同じイメージへ揃える。
 APP="$($KUBECTL -n "$APP_NAME" get deployment "$APP_NAME" -o jsonpath='{.spec.template.spec.containers[0].image}')"
-PUBLICATION_DEPLOYMENT="$($KUBECTL -n "$APP_NAME-build" get deployment "$APP_NAME-publish-controller" --ignore-not-found -o name)"
 if [ -n "$PUBLICATION_DEPLOYMENT" ]; then
+  $KUBECTL apply -f "$RBAC"
   $KUBECTL -n "$APP_NAME-build" set image "$PUBLICATION_DEPLOYMENT" "controller=$APP"
   $KUBECTL -n "$APP_NAME-build" rollout status "$PUBLICATION_DEPLOYMENT" --timeout=300s
 fi
@@ -121,6 +127,13 @@ if [ -n "$TAG" ]; then
   esac
 fi
 
+if [ "${PUBLICATION_MANAGED_BY_ANSIBLE:-}" != 1 ]; then
+  PUBLICATION_DEPLOYMENT="$($KUBECTL -n "$APP_NAME-build" get deployment "$APP_NAME-publish-controller" --ignore-not-found -o name)"
+  if [ -n "$PUBLICATION_DEPLOYMENT" ]; then
+    helm template "$APP_NAME" "setup/helm/koyorina" --set publication.rbacOnly=true --show-only templates/publication.yaml > "$RENDERED/publication-rbac.yaml"
+  fi
+fi
+
 # app.yamlにはpreview/codex namespaceのRoleもあるため、先に各namespaceと
 # サービス間トークンを用意する。新規クラスタでも途中まで適用されない順序にする。
 $KUBECTL apply -f "$RENDERED/namespace.yaml"
@@ -163,8 +176,8 @@ if [ "${PUBLICATION_MANAGED_BY_ANSIBLE:-}" = 1 ]; then
     APP_REGISTRY_KIND=unconfigured APP_REGISTRY_HOST=
 else
   # 単独実行時は既存の公開基盤も管理アプリと同じ版に揃える。
-  PUBLICATION_DEPLOYMENT="$($KUBECTL -n "$APP_NAME-build" get deployment "$APP_NAME-publish-controller" --ignore-not-found -o name)"
   if [ -n "$PUBLICATION_DEPLOYMENT" ]; then
+    $KUBECTL apply -f "$RENDERED/publication-rbac.yaml"
     $KUBECTL -n "$APP_NAME-build" set image "$PUBLICATION_DEPLOYMENT" "controller=$APP"
     $KUBECTL -n "$APP_NAME-build" rollout status "$PUBLICATION_DEPLOYMENT" --timeout=300s
   fi

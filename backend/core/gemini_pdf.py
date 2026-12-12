@@ -10,15 +10,20 @@ async def extract_pdf(data, settings):
 
 
 async def extract_pdfs(documents, settings):
+    return await extract_pdfs_with(documents, lambda: client(settings, timeout=60_000, attempts=3),
+                                   model(settings), thinking_config(settings))
+
+
+async def extract_pdfs_with(documents, client_factory, model_id, thinking=None):
     if not 1 <= len(documents) <= MAX_PDF_FILES:
         raise ValueError(f"PDFは{MAX_PDF_FILES}件まで選べます。")
     if sum(len(data) for data in documents) > MAX_PDF_TOTAL_BYTES:
         raise ValueError("PDFの合計は15MiB以下にしてください。")
     for data in documents:
         validate_pdf(data)
-    async with client(settings, timeout=60_000, attempts=3).aio as api:
+    async with client_factory().aio as api:
         response = await api.models.generate_content(
-            model=model(settings),
+            model=model_id,
             contents=[types.Part.from_bytes(data=data, mime_type="application/pdf")
                       for data in documents],
             config=types.GenerateContentConfig(
@@ -26,7 +31,7 @@ async def extract_pdfs(documents, settings):
                 # 形だけを送る（gemini_purpose と同じ理由）。制約は受け取ってから検査する。
                 response_mime_type="application/json",
                 response_schema=gemini_response_schema(ExtractedFields),
-                temperature=0, max_output_tokens=4096, thinking_config=thinking_config(settings),
+                temperature=0, max_output_tokens=4096, thinking_config=thinking,
                 automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
             ),
         )

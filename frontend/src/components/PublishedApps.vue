@@ -45,7 +45,7 @@ onMounted(refresh)
   </section>
 </template>
 <style scoped>
-.app-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, var(--forge-list-card-width)), var(--forge-list-card-width)));
+.app-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, var(--forge-list-card-width)), 1fr));
   justify-content: space-between; gap: var(--sp-4); }
 .app-card { display: flex; flex-direction: column; }
 .app-card p { color: var(--ink-3); }

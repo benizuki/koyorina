@@ -164,6 +164,7 @@ class ProjectInput(BaseModel):
     tables: list[TableSpec] = Field(default_factory=list, max_length=12)
     # ヒアリングで確定した、テーブル定義以外の業務要件。
     requirements: list[str] = Field(default_factory=list, max_length=40)
+    spec_markdown: str | None = Field(default=None, max_length=30000, exclude_if=lambda value: value is None)
     # 空なら仕様から利用者向けの依頼文を自動生成する。保存後はこの文章を生成AIへ渡す。
     generation_prompt: str = Field(default="", max_length=10000,
                                    exclude_if=lambda value: not value)

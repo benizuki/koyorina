@@ -130,6 +130,13 @@ def test_project_values_win_over_the_tenant_defaults():
     assert secret == {} and wif is None and extra["GEMINI_API_KEY"] == "own"
 
 
+def test_explicit_managed_credential_path_keeps_the_projected_volume():
+    tenant = tenant_ai.environment(row(**VERTEX), KEY)
+    path = tenant[0][tenant_ai.CREDENTIALS]
+    plain, _, wif = tenant_ai.layered(tenant, {tenant_ai.CREDENTIALS: path})
+    assert plain[tenant_ai.CREDENTIALS] == path and wif == tenant[2] and wif is not None
+
+
 def test_the_guide_names_every_variable_the_tenant_provides():
     guide = (Path(tenant_ai.__file__).resolve().parents[1] / "conventions" / "AGENTS.md").read_text()
     for name in tenant_ai.NAMES:
@@ -197,3 +204,50 @@ def test_controller_refuses_a_credential_config_that_points_elsewhere(change):
     config = {**json.loads(wif["config"]), **change}
     with pytest.raises(ValidationError):
         WorkloadIdentity(audience=wif["audience"], config=json.dumps(config))
+
+
+def test_published_vertex_pod_uses_its_tenant_identity():
+    import asyncio
+    from backend.tests.test_publication import FakeController, BUILD, PROJECT, SHA, TENANT, source
+    from backend.worker.publication_controller import PublishInput
+    from backend.domain.gemini_identity import tenant_service_account
+
+    async def run():
+        controller = FakeController()
+        build = await controller.submit(BUILD, source())
+        build.update(status="succeeded", digest=SHA)
+        await controller.record("build-" + BUILD, build)
+        env, _, wif = tenant_ai.environment(row(**VERTEX), KEY)
+        await controller.publish(PROJECT, PublishInput(tenant_id=TENANT, build_id=BUILD,
+            image=build["image"].rsplit(":", 1)[0] + "@" + SHA, app_origin="https://example.test",
+            forward_secret="s" * 40, environment=env, wif=wif))
+        template = controller.store[True, "deployments", "published-" + PROJECT]["spec"]["template"]
+        pod = template["spec"]
+        account = tenant_service_account(TENANT, "published")
+        assert pod["serviceAccountName"] == account and (True, "serviceaccounts", account) in controller.store
+        assert pod["automountServiceAccountToken"] is False
+        sources = next(v for v in pod["volumes"] if v["name"] == "gcp")["projected"]["sources"]
+        assert sources[0]["serviceAccountToken"]["audience"] == wif["audience"]
+        assert sources[1]["downwardAPI"]["items"][0]["path"] == tenant_ai.CONFIG_FILE
+        assert wif["config"] in template["metadata"]["annotations"].values()
+    asyncio.run(run())
+
+
+def test_generated_apps_resolve_shared_settings_without_replacing_tenant_credentials():
+    from unittest.mock import Mock
+    from backend.core import generated_app_ai
+    from backend.core.db import SystemSetting, TenantAiSettings
+    from backend.domain import system_gemini
+
+    tenant = row(backend="gemini_api", model="local", api_key_encrypted=secret_box.seal(KEY, "tenant-key"))
+    system = SystemSetting(value=system_gemini.apply(None, system_gemini.SystemGeminiInput(
+        backend="gemini_api", model="shared", api_key="system-key", share_with_apps=True), KEY))
+    db = Mock()
+    db.get.side_effect = lambda model, key: tenant if model is TenantAiSettings else system
+    tenant_ai.apply(tenant, tenant_ai.TenantAiInput(use_system=True), KEY)
+    plain, secrets, _ = tenant_ai.environment(generated_app_ai.effective(db, TENANT), KEY)
+    assert plain["GEMINI_MODEL"] == "shared" and secrets["GEMINI_API_KEY"] == "system-key"
+    system.value = {**system.value, "share_with_apps": False}
+    assert generated_app_ai.effective(db, TENANT) is None
+    tenant_ai.apply(tenant, tenant_ai.TenantAiInput(backend="gemini_api", model="local"), KEY)
+    assert tenant_ai.environment(generated_app_ai.effective(db, TENANT), KEY)[1]["GEMINI_API_KEY"] == "tenant-key"

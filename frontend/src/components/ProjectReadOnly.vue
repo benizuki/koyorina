@@ -2,6 +2,7 @@
 import { dayHoursLabel, periodLabels } from '@/profileLabels'
 import { onMounted, ref } from 'vue'
 import { api } from '@/composables/useApi'
+import SpecMarkdown from './SpecMarkdown.vue'
 import SourceBrowser from '@/components/SourceBrowser.vue'
 import PublicationPanel from '@/components/PublicationPanel.vue'
 import ProjectSharing from '@/components/ProjectSharing.vue'
@@ -47,6 +48,7 @@ onMounted(() => { refresh(); preview.refresh() })
   <v-card class="pa-5 mb-4">
     <h2>仕様（第{{ project.spec_revision }}版）</h2>
     <p class="my-3">{{ project.purpose }}</p>
+    <SpecMarkdown v-if="project.spec_markdown" :text="project.spec_markdown" />
     <p>{{ project.status === 'approved' ? '仕様承認済み' : '仕様確認中' }}</p>
     <template v-if="project.creation_profile">
       <h3 class="mt-4 mb-2">作るもの</h3>

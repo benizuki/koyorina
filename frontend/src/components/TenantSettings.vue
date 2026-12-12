@@ -7,7 +7,6 @@ import { useTenantLlm } from '@/composables/useTenantLlm'
 import type { Tenant } from '@/types'
 
 // テナントの AI 設定。システム管理者と、そのテナントのテナント管理者が開く。
-// 「生成に使うAI」は無ければシステムの既定を使う。「生成アプリが使う Gemini」はテナントだけの設定。
 const props = defineProps<{ tenant: Tenant }>()
 const emit = defineEmits<{ close: [] }>()
 const llm = useTenantLlm(props.tenant.id)
@@ -18,7 +17,7 @@ onMounted(llm.refresh)
 <template>
   <v-card class="pa-6">
     <div class="head">
-      <h2>{{ tenant.name }} の AI 設定</h2>
+      <h2 class="page-title">{{ tenant.name }} の AI 設定</h2>
       <v-btn icon="mdi-close" variant="text" aria-label="閉じる" @click="emit('close')" />
     </div>
     <v-tabs v-model="tab" color="primary" density="comfortable" class="my-2 outer-tabs">

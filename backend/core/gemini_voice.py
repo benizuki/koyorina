@@ -20,14 +20,19 @@ def validate_audio(data: bytes) -> None:
 
 
 async def transcribe(data: bytes, settings) -> str:
+    return await transcribe_with(data, lambda: client(settings, timeout=60_000, attempts=1),
+                                 model(settings), thinking_config(settings))
+
+
+async def transcribe_with(data, client_factory, model_id, thinking=None):
     validate_audio(data)
-    async with client(settings, timeout=60_000, attempts=1).aio as api:
+    async with client_factory().aio as api:
         response = await api.models.generate_content(
-            model=model(settings),
+            model=model_id,
             contents=[types.Part.from_bytes(data=bytes(data), mime_type="audio/wav")],
             config=types.GenerateContentConfig(
                 system_instruction=TRANSCRIPTION_INSTRUCTION, temperature=0,
-                max_output_tokens=2048, thinking_config=thinking_config(settings),
+                max_output_tokens=2048, thinking_config=thinking,
                 automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
             ),
         )

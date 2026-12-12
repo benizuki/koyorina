@@ -33,10 +33,17 @@ def runtime_access(request: Request, tenant_id: UUID) -> str:
         return user.id
 
 
-@router.get("/status")
-async def status(request: Request):
-    user_id, allowed = await run_in_threadpool(access, request)
+def codex_access(request, tenant_id):
+    user_id, allowed = access(request)
+    if tenant_id:
+        runtime_access(request, tenant_id)
+        allowed = allowed and generation_settings(request, tenant_id).codex_enabled
+    return user_id, allowed
 
+
+@router.get("/status")
+async def status(request: Request, tenant_id: UUID | None = None):
+    user_id, allowed = await run_in_threadpool(codex_access, request, tenant_id)
     if not allowed:
         return {"status": "unavailable", "email": None, "plan": None, "login": None,
                 "error": None, "busy": False, "codex_allowed": False}
@@ -44,7 +51,7 @@ async def status(request: Request):
     if not request.app.state.settings.codex_controller_url:
         return {"status": "unavailable", "email": None, "plan": None, "login": None, "error": None, "busy": False}
 
-    return await controller(request.app.state.settings, user_id, "GET", "/account")
+    return await controller(request.app.state.settings, user_id, "GET", "/account", **({"tenant_id": tenant_id} if tenant_id else {}))
 
 
 @router.get("/runtimes")
@@ -54,6 +61,8 @@ async def runtimes(request: Request, tenant_id: UUID | None = None):
 
     # テナントを渡されたら、そのテナントの生成AIの設定（無ければシステムの既定）で出す。
     settings = await run_in_threadpool(generation_settings, request, tenant_id)
+    if tenant_id:
+        await run_in_threadpool(runtime_access, request, tenant_id)
     empty = {name: {"state": "stopped", "pods": 0, "running": 0,
                     "starting": 0, "errors": 0}
              for name in ("codex", "gemini", "antigravity", "openai_compatible", "claude")}
@@ -63,7 +72,7 @@ async def runtimes(request: Request, tenant_id: UUID | None = None):
     if settings.codex_controller_url:
         empty = await controller(settings, user_id, "GET", "/runtimes")
 
-    if not codex_allowed:
+    if not codex_allowed or not settings.codex_enabled:
         empty["codex"] = {**empty["codex"], "state": "unavailable"}
 
     if not gemini_client.available_in(settings):
@@ -108,15 +117,22 @@ async def models(request: Request, tenant_id: UUID | None = None):
 
     テナントを渡されたら、そのテナントの生成AIの設定（無ければシステムの既定）で出す。
     """
-    settings = await run_in_threadpool(generation_settings, request, tenant_id)
     user_id, allowed = await run_in_threadpool(access, request)
+    if tenant_id:
+        await run_in_threadpool(runtime_access, request, tenant_id)
+    settings = await run_in_threadpool(generation_settings, request, tenant_id)
+    preferred = None
+    if tenant_id:
+        from backend.api.tenant_llm import default_provider
+        with request.app.state.sessions() as db:
+            preferred = default_provider(db, tenant_id)
     options = []
     # Codexの選択肢の状態。preparing は実行環境の起動中で、画面は少し待って取り直す。
     codex_status = None
 
-    if allowed and settings.codex_enabled and settings.codex_controller_url:
+    if preferred in (None, "codex") and allowed and settings.codex_enabled and settings.codex_controller_url:
         try:
-            listed = await controller(settings, user_id, "GET", "/models")
+            listed = await controller(settings, user_id, "GET", "/models", **({"tenant_id": tenant_id} if tenant_id else {}))
             options += listed.get("models", [])
             codex_status = listed.get("status") or "ready"
         except HTTPException:
@@ -158,17 +174,19 @@ async def models(request: Request, tenant_id: UUID | None = None):
                 option["is_default"] = True
                 break
 
+    if preferred:
+        options = [option for option in options if option["provider"] == preferred]
     return {"models": options, "codex_status": codex_status}
 
 
 @router.post("/login")
-async def login(request: Request):
-    user_id, allowed = await run_in_threadpool(access, request)
+async def login(request: Request, tenant_id: UUID | None = None):
+    user_id, allowed = await run_in_threadpool(codex_access, request, tenant_id)
 
     if not allowed:
         raise HTTPException(403, "この利用者はCodexを使用できません。管理者に確認してください。")
 
-    result = await controller(request.app.state.settings, user_id, "POST", "/login")
+    result = await controller(request.app.state.settings, user_id, "POST", "/login", **({"tenant_id": tenant_id} if tenant_id else {}))
 
     await run_in_threadpool(audit, request, user_id, "codex.login_started")
 
@@ -176,12 +194,12 @@ async def login(request: Request):
 
 
 @router.post("/logout")
-async def logout(request: Request):
-    user_id, allowed = await run_in_threadpool(access, request)
+async def logout(request: Request, tenant_id: UUID | None = None):
+    user_id, allowed = await run_in_threadpool(codex_access, request, tenant_id)
 
     if not allowed:
         raise HTTPException(403, "この利用者はCodexを使用できません。管理者に確認してください。")
-    result = await controller(request.app.state.settings, user_id, "POST", "/logout")
+    result = await controller(request.app.state.settings, user_id, "POST", "/logout", **({"tenant_id": tenant_id} if tenant_id else {}))
 
     await run_in_threadpool(audit, request, user_id, "codex.disconnected")
 

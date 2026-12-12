@@ -91,7 +91,7 @@ export interface CreationProfile {
   default_period?: 'latest_day' | 'last_3_days' | 'last_7_days' | 'last_30_days' | 'all' | null
   sample_data: SampleDataProfile | null; column_mappings: ColumnMapping[]
 }
-export interface ProjectInput { name: string; purpose: string; audience?: 'self' | 'team'; fields: FieldSpec[]; tables: TableSpec[]; requirements?: string[]; generation_prompt?: string; creation_profile?: CreationProfile | null }
+export interface ProjectInput { spec_markdown?: string; name: string; purpose: string; audience?: 'self' | 'team'; fields: FieldSpec[]; tables: TableSpec[]; requirements?: string[]; generation_prompt?: string; creation_profile?: CreationProfile | null }
 export interface PurposeDraft { purpose: string }
 export interface DevelopmentSession {
   holder_id: string | null; holder_name: string | null
@@ -104,6 +104,9 @@ export interface CodeHistoryDiff {
 export interface Tenant { id: string; name: string; note: string; enabled: boolean }
 /** テナントの生成アプリが使うGemini。APIキーは値を返さず、設定済みかだけ分かる。 */
 export interface TenantAiSettings {
+  use_system: boolean
+  system_default?: { backend: 'gemini_api' | 'vertex'; model: string
+    iam?: Pick<TenantAiSettings, 'gcp_project' | 'wif_project_number' | 'wif_pool_id' | 'wif_service_account'> } | null
   backend: 'none' | 'gemini_api' | 'vertex'
   api_key_configured: boolean; secrets_available: boolean
   gcp_project: string; location: string; model: string
@@ -118,6 +121,7 @@ export interface GeminiProbeResult {
 /** Koyorina 自身が使う Gemini（システム設定）。Gemini API か Vertex AI（WIF）の2択。
  *  backend=env はまだ保存していない状態で、環境の設定を使っている。 */
 export interface SystemGemini {
+  share_with_apps?: boolean
   backend: 'env' | 'gemini_api' | 'vertex'
   api_key_configured: boolean; secrets_available: boolean
   gcp_project: string; location: string; model: string
@@ -150,17 +154,19 @@ export interface SystemLlm {
 export type TenantLlmMode = 'system' | 'tenant' | 'disabled'
 export interface TenantLlmState<T> { kind: string; mode: TenantLlmMode; settings: T | null; system: T
   agents_synced?: boolean | null }
-export interface TenantLlmSettings { gemini: TenantLlmState<SystemGemini>
+export type AIProvider = 'codex' | 'gemini' | 'antigravity' | 'openai_compatible' | 'claude'
+export interface TenantLlmSettings { default_provider: AIProvider | null; gemini: TenantLlmState<SystemGemini>
   antigravity: TenantLlmState<SystemLlm>; openai_compatible: TenantLlmState<SystemLlm>
-  claude: TenantLlmState<SystemLlm> }
+  claude: TenantLlmState<SystemLlm>; codex: TenantLlmState<SystemLlm> }
 export interface SystemWorkloadIdentity { app_subject: string; agent_subject: string; issuer: string; jwks: unknown }
 /** GCP側で信頼を登録するための値。秘密ではない。 */
 export interface WorkloadIdentityInfo {
-  namespace: string; service_account: string; subject: string; issuer: string; jwks: unknown
+  namespace: string; service_account: string; subject: string; published_subject?: string; issuer: string; jwks: unknown
 }
 export interface Collaborator { user_id: string; name: string; email: string; role?: string; added_at?: string }
 export interface CollaboratorView { owner_id: string; can_administer: boolean; collaborators: Collaborator[] }
 export interface Project extends ProjectInput {
+  default_provider?: AIProvider | null
   owner_id: string; owner_name?: string; owner_email?: string
   // 画面が出し分けるための可否。押せるのにエラーになる操作を見せない。
   is_owner?: boolean; can_edit?: boolean; can_administer?: boolean; collaborator_count?: number
@@ -198,14 +204,24 @@ export interface InterviewQuestionOption { label: string; description: string }
 export interface InterviewQuestion { id: string; header: string; question: string; options: InterviewQuestionOption[]; is_other?: boolean }
 export interface RequirementsInterview {
   status: 'idle' | 'starting' | 'thinking' | 'waiting' | 'completed' | 'failed' | 'cancelled'
-  provider?: 'codex' | 'gemini' | 'antigravity'; question?: InterviewQuestion | null; questions?: InterviewQuestion[]; result?: ProjectInput | null; error?: string | null
+  provider?: AIProvider; question?: InterviewQuestion | null; questions?: InterviewQuestion[]; result?: ProjectInput | null; error?: string | null
   // 何回目のやり取りか。何問で終わるか分からないと、答える側が見通せない。
   round?: number; rounds?: number
 }
+export interface GenerationReview {
+  fields: number; missing: number[]
+  requirements: number; unlinked: number[]
+  style: ('shared' | 'font' | 'spacing')[]
+}
+export type GenerationChecks = Record<
+  'sources' | 'dependencies' | 'types' | 'build' | 'tests' | 'api' | 'sqlite' | 'postgres' | 'browser',
+  'passed' | 'failed' | 'skipped' | 'unavailable' | 'not_applicable' | 'simulated'
+> & { review?: GenerationReview }
 export interface GenerationJob {
+  checks?: GenerationChecks | null
   id: string; project_id: string; chat_id: string; revision: number; status: 'starting' | 'generating' | 'generated' | 'failed'
   instruction: string | null; attachments: string[]
-  error: string | null; created_at: string; updated_at: string; source_type: 'managed_codex' | 'local_codex'
+  error: string | null; created_at: string; updated_at: string; source_type: 'managed_codex' | 'local_codex' | 'imported_archive'
   // 生成AIの最後の報告（Markdown、伏せ字済み）と、今回見送った機能。
   summary?: string | null; next_steps?: string[]
   provider: 'codex' | 'gemini' | 'antigravity' | 'openai_compatible' | 'claude' | null; model: string | null; effort: string | null
@@ -254,6 +270,7 @@ export interface AppBuild {
   error: string | null; created_at: string; updated_at: string
 }
 export interface AppPublication {
+  app_slug: string | null; image_name: string | null
   enabled: boolean; registry_kind: string; registry_host: string; scanning_enabled: boolean
   status: string; build_id: string | null; error: string | null; url: string
   builds: AppBuild[]; history: { action: string; build_id: string | null; at: string }[]

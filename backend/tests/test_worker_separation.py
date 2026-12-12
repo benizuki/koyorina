@@ -4,6 +4,7 @@ import inspect
 import base64
 import json
 from threading import Event
+from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import httpx
@@ -11,6 +12,7 @@ import pytest
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
+from backend.domain import attachments
 from backend.worker.agent import Agent, AgentSettings, GenerationInput, create_agent
 from backend.worker.controller import (ControllerSettings, LEGACY_ROUTES, Provisioner,
                                        create_controller, resources, worker_route)
@@ -217,6 +219,7 @@ def test_controller_dispatches_and_preserves_default_provider():
         return {"status": "generating"}
 
     app.state.provisioner.relay = relay
+    app.state.provisioner.kube = AsyncMock(return_value=None)
     app.state.provisioner.wait_and_start = wait_and_start
     user, tenant = uuid4(), uuid4()
     with TestClient(app, headers={"Authorization": "Bearer " + TOKEN}) as client:
@@ -242,6 +245,7 @@ def test_controller_can_cancel_while_worker_pod_is_starting():
     async def relay(*args, **kwargs):
         raise HTTPException(503, "not ready")
 
+    app.state.provisioner.kube = AsyncMock(return_value=None)
     app.state.provisioner.wait_and_start = wait_and_start
     app.state.provisioner.relay = relay
     user, tenant, job = uuid4(), uuid4(), uuid4()
@@ -352,6 +356,31 @@ def test_an_unknown_job_is_reported_as_unknown_not_as_unreachable(monkeypatch):
     assert raised.value.status_code == 404
 
 
+@pytest.mark.parametrize("status,detail,expected_status,expected_detail", [
+    (422, {"input": "private file content"}, 422, attachments.UPLOAD_REJECTED),
+    (503, attachments.UPLOAD_STORAGE_UNAVAILABLE, 503, attachments.UPLOAD_STORAGE_UNAVAILABLE),
+    (503, "private filesystem error", 503, attachments.UPLOAD_UNAVAILABLE),
+    (409, attachments.UPLOAD_LIMIT_REACHED, 409, attachments.UPLOAD_LIMIT_REACHED),
+])
+def test_attachment_relay_reports_only_safe_errors(monkeypatch, status, detail, expected_status, expected_detail):
+    provisioner = Provisioner(config())
+
+    async def kube(verb, resource, name="", body=None):
+        if resource == "pods":
+            return {"status": {"podIP": "10.42.0.11",
+                               "conditions": [{"type": "Ready", "status": "True"}]}}
+        return {"data": {"token": base64.b64encode(TOKEN.encode()).decode()}}
+
+    original = httpx.AsyncClient
+    transport = httpx.MockTransport(lambda request: httpx.Response(status, json={"detail": detail}))
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: original(transport=transport, **kw))
+    provisioner.kube = kube
+    with pytest.raises(HTTPException) as raised:
+        asyncio.run(provisioner.relay(uuid4(), "POST", f"/projects/{uuid4()}/attachments"))
+    assert raised.value.status_code == expected_status
+    assert raised.value.detail == expected_detail
+
+
 def test_shared_worker_accepts_provider_switch_and_never_repeats_a_lost_job(tmp_path):
     worker = Agent(AgentSettings(_env_file=None, token=TOKEN, user_id=uuid4(),
                                  root=tmp_path, generator="gemini"))
@@ -377,9 +406,14 @@ def test_shared_worker_accepts_provider_switch_and_never_repeats_a_lost_job(tmp_
 
 
 def test_gemini_start_needs_no_codex_login_and_releases_shared_lock(tmp_path):
+    from backend.domain import attachments
     from backend.tests.test_resumption import SPEC
     agent = Agent(AgentSettings(_env_file=None, token=TOKEN, user_id=uuid4(), root=tmp_path, generator="gemini"))
     payload = GenerationInput(job_id=uuid4(), project_id=uuid4(), specification=SPEC)
+    workspace = agent.workspace_path(payload.project_id)
+    draft = attachments.folder(workspace)
+    draft.mkdir(parents=True)
+    (draft / "note.txt").write_text("reference", encoding="utf-8")
     async def account(*args, **kwargs):
         raise AssertionError("Gemini must not invoke Codex")
     agent.account = account
@@ -392,6 +426,8 @@ def test_gemini_start_needs_no_codex_login_and_releases_shared_lock(tmp_path):
     agent.generate = turn
     async def run():
         assert (await agent.start_generation(payload))["status"] == "generating"
+        assert attachments.listing(workspace) == []
+        assert "reference" in attachments.prompt_section(workspace, payload.job_id)
         await agent.task
         assert (await agent.start_generation(payload))["status"] == "generated"
         with agent.acquire_storage_lock(payload.project_id):
@@ -561,6 +597,24 @@ def test_work_in_progress_is_never_taken_back():
         provisioner, deleted = reaper({"gemini": state}, pods=[agent_pod(user, "gemini")])
         assert asyncio.run(provisioner.reap_idle()) == []
         assert not deleted
+
+
+@pytest.mark.parametrize("busy", [False, True])
+@pytest.mark.parametrize("old_config", [
+    {"securityContext": {"seccompProfile": {
+        "type": "Localhost", "localhostProfile": "koyorina/codex-bwrap-amd64-v1.json"}}},
+    {"containers": [{"name": "agent", "image": "registry.example.com/koyorina-agent@sha256:" + "b" * 64}]},
+])
+def test_old_worker_spec_is_replaced_only_when_idle(busy, old_config):
+    user = uuid4()
+    pod = agent_pod(user, "gemini")
+    pod["spec"] = old_config
+    provisioner, deleted = reaper(
+        {"gemini": {"busy": busy, "idle_seconds": 0}},
+        settings=config_with(idle_minutes=0), pods=[pod])
+    expected = [] if busy else [pod["metadata"]["name"]]
+    assert asyncio.run(provisioner.reap_idle()) == expected
+    assert deleted == expected
 
 
 def test_a_pod_whose_state_is_unknown_is_left_alone():

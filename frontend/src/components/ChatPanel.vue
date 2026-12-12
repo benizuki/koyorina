@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import GenerationProgress from './GenerationProgress.vue'
+import GenerationChecks from './GenerationChecks.vue'
 import { useAttachments } from '@/composables/useAttachments'
 import { renderMarkdown } from '@/composables/useMarkdown'
 import { useModels } from '@/composables/useModels'
@@ -10,10 +11,23 @@ import type { CodexStatus, GenerationJob, Project } from '@/types'
 const props = defineProps<{
   project: Project; jobs: GenerationJob[]; loading: boolean; enabled: boolean
   status?: CodexStatus; active: boolean
+  importPhase?: 'uploading' | 'analyzing' | 'saving' | 'failed'
+  importError?: string
+  importChatId?: string
+  importCanSaveCode?: boolean
 }>()
+const importMessages = {
+  uploading: 'ZIPを送信し、ソースと実行構成を検査しています。',
+  analyzing: 'AIでソースを読み、機能と業務ルールを仕様にまとめています。',
+  saving: '分析結果と取り込んだコードを保存しています。',
+  failed: 'ZIPの取り込みに失敗しました。',
+}
+const aiImport = (job: GenerationJob) => job.source_type === 'local_codex' && !!job.provider
+const zipImport = (job: GenerationJob) => aiImport(job)
+  || (job.source_type === 'local_codex' && job.instruction === '既存WebアプリをZIPから取り込み')
 type Choice = { model: string; effort: string; provider: string; chat_id: string }
 const emit = defineEmits<{ generate: [choice: Choice]; instruct: [text: string, choice: Choice];
-  cancel: [jobId: string]; revalidate: [jobId: string]; connect: [] }>()
+  cancel: [jobId: string]; revalidate: [jobId: string]; connect: []; saveImportCode: [] }>()
 const text = ref('')
 const newChatId = () => crypto.randomUUID()
 const currentChat = ref('')
@@ -41,7 +55,7 @@ watch([model, efforts], () => {
 })
 // 添付と音声。どちらも依頼を送る前の入力を助けるもので、送信自体は変えない。
 const files = useAttachments(props.project.id)
-const voice = useVoice()
+const voice = useVoice(() => props.project.tenant_id)
 const picker = ref<HTMLInputElement>()
 const pasteNotice = ref('')
 const imagePreviews = ref<Record<string, string>>({})
@@ -88,14 +102,14 @@ async function pasteImages(event: ClipboardEvent) {
   const pasted = images.length ? '' : event.clipboardData?.getData('text/plain') ?? ''
   if (pasted && isLongText(pasted)) {
     event.preventDefault()
-    if (props.active || files.loading.value) return
+    if (props.active || props.loading || files.loading.value) return
     await pasteLongText(pasted)
     return
   }
   if (!images.length) return
   event.preventDefault()
+  if (props.active || props.loading || files.loading.value) return
   pasteNotice.value = '画像を添付しています。生成Podの起動中は少し時間がかかります。'
-  if (props.active || files.loading.value) return
   let added = 0
   for (const [index, image] of images.entries()) {
     const suffix = imageSuffix[image.type]
@@ -107,7 +121,7 @@ async function pasteImages(event: ClipboardEvent) {
     const named = new File([image], name, { type: image.type, lastModified: Date.now() })
     if (await addFile(named)) added += 1
   }
-  if (added) pasteNotice.value = `${added}件の画像を添付しました。この依頼と一緒に送信されます。`
+  pasteNotice.value = added ? `${added}件の画像を添付しました。この依頼と一緒に送信されます。` : ''
 }
 async function removeAttachment(name: string) {
   await files.remove(name)
@@ -146,8 +160,9 @@ const generated = computed(() => props.jobs.some(j => j.status === 'generated'))
 const provider = computed(() => chosen.value?.provider || props.status?.generator || 'codex')
 const needsCodex = computed(() => provider.value === 'codex')
 const ready = computed(() => props.enabled && props.project.status === 'approved'
+  && (!props.project.default_provider || !!chosen.value)
   && (!needsCodex.value || props.status?.status === 'connected'))
-const labels = { starting: '環境を準備中', generating: '作成中', generated: '完了', failed: '失敗' }
+const labels = { starting: '環境を準備中', generating: '作成中', generated: '作成完了', failed: '失敗' }
 const running = computed(() => props.jobs.find(j => ['starting', 'generating'].includes(j.status)))
 // 失敗・停止した最新の生成は、作り直さずに作業場所の検査をやり直せる。
 // 作業場所には最新の生成の中身しか無いので、古い生成は対象にしない。
@@ -164,7 +179,7 @@ function submitKey(event: KeyboardEvent) {
   send()
 }
 function send() {
-  if (props.active || files.loading.value || !ready.value) return
+  if (props.active || props.loading || files.loading.value || !ready.value) return
   const requestModel = chosen.value?.provider === 'antigravity'
     ? chosen.value.id.replace(/^antigravity-/, '') : model.value
   const choice: Choice = { model: requestModel, effort: efforts.value.length ? effort.value : '',
@@ -181,7 +196,11 @@ watch(() => props.jobs, jobs => {
   if (active) currentChat.value = active.chat_id
   else if (!currentChat.value) currentChat.value = jobs[0]?.chat_id ?? newChatId()
 }, { immediate: true, deep: true })
-watch(() => props.active, (now, before) => { if (before && !now) files.refresh() })
+watch(() => props.active, (now) => {
+  files.items.value = []
+  pasteNotice.value = ''
+  if (!now) files.refresh()
+})
 watch(() => files.items.value.map(file => file.name), names => {
   const present = new Set(names)
   const remaining: Record<string, string> = {}
@@ -191,7 +210,8 @@ watch(() => files.items.value.map(file => file.name), names => {
   }
   imagePreviews.value = remaining
 })
-watch(() => props.jobs.length, async () => {
+watch(() => props.importChatId, id => { if (id) currentChat.value = id })
+watch([() => props.jobs.length, () => props.importPhase, () => props.importChatId], async () => {
   await nextTick()
   thread.value?.scrollTo({ top: thread.value.scrollHeight, behavior: 'smooth' })
 })
@@ -208,7 +228,7 @@ onUnmounted(() => Object.values(imagePreviews.value).forEach(url => URL.revokeOb
         :disabled="active" @click="startNewChat">新しいチャット</v-btn>
     </div>
     <div ref="thread" class="thread">
-      <p v-if="!exchanges.length" class="tip">
+      <p v-if="!exchanges.length && !importPhase" class="tip">
         {{ generated ? '新しい改良内容を入力してください。このチャット内に依頼と結果をまとめます。'
           : '承認した仕様からアプリを作ります。下の「作成を依頼」で始めてください。' }}
       </p>
@@ -229,16 +249,22 @@ onUnmounted(() => Object.values(imagePreviews.value).forEach(url => URL.revokeOb
             {{ labels[job.status] }}
           </span>
           <span class="meta">{{ new Date(job.created_at).toLocaleString('ja-JP') }}</span>
-          <span class="meta">{{ job.source_type === 'local_codex' ? '手元のCodexアプリ' : 'AppGen' }}</span>
+          <span class="meta">{{ job.source_type === 'imported_archive' ? 'ZIPから取り込み'
+            : aiImport(job) ? 'ZIP取り込み・AI仕様化'
+            : zipImport(job) ? 'ZIPから取り込み'
+            : job.source_type === 'local_codex' ? '手元のCodexアプリ' : 'AppGen' }}</span>
         </div>
+        <GenerationChecks v-if="job.checks || job.status === 'generated'" :checks="job.checks"
+          :spec="project.spec_revision === job.revision ? project : undefined" />
         <!-- 生成AIの最後の報告。Codex や Claude の画面と同じく、作業の締めくくりとして読める形で出す。
              本文は実行環境で伏せ字にしてあり、Markdownは HTML を通さない描画器で組み立てる。 -->
         <template v-if="job.summary || job.next_steps?.length">
-          <p class="who who--ai"><v-icon size="14" icon="mdi-robot-outline" /><span>AppGenの報告</span></p>
+          <p class="who who--ai"><v-icon size="14" icon="mdi-robot-outline" />
+            <span>{{ zipImport(job) ? 'ZIP取り込み結果' : 'AppGenの報告' }}</span></p>
           <div class="bubble bubble--ai">
             <div v-if="job.summary" class="report" v-html="renderMarkdown(job.summary)" />
             <template v-if="job.next_steps?.length">
-              <p class="next-title">次に頼めること</p>
+              <p class="next-title">{{ aiImport(job) ? '確認が必要な点' : '次に頼めること' }}</p>
               <ul class="next"><li v-for="step in job.next_steps" :key="step">{{ step }}</li></ul>
             </template>
           </div>
@@ -252,6 +278,16 @@ onUnmounted(() => Object.values(imagePreviews.value).forEach(url => URL.revokeOb
         </div>
         <GenerationProgress :project-id="project.id"
           :job-id="job.id" :active="['starting', 'generating'].includes(job.status)" />
+      </div>
+      <div v-if="importPhase" class="exchange">
+        <p class="who who--ai"><v-icon size="14" icon="mdi-robot-outline" /><span>ZIP取り込み・AI仕様化</span></p>
+        <div class="bubble bubble--ai" role="status">
+          <v-progress-circular v-if="importPhase !== 'failed'" indeterminate size="16" width="2" class="mr-2" />
+          {{ importMessages[importPhase] }}
+          <p v-if="importPhase === 'failed'" class="tip tip--warn">{{ importError }}</p>
+          <v-btn v-if="importPhase === 'failed' && importCanSaveCode" variant="tonal" size="small"
+            :disabled="loading || active" class="mt-2" @click="emit('saveImportCode')">AI分析を省略してコードだけ登録</v-btn>
+        </div>
       </div>
     </div>
     <div class="composer" @paste.capture="pasteImages">
@@ -281,27 +317,27 @@ onUnmounted(() => Object.values(imagePreviews.value).forEach(url => URL.revokeOb
         @click:close="pasteNotice = ''">{{ pasteNotice }}</v-alert>
       <v-alert v-if="files.error.value || voice.error.value" type="warning" density="compact"
         class="my-2">{{ files.error.value || voice.error.value }}</v-alert>
-      <div v-if="Object.keys(imagePreviews).length" class="image-previews" aria-label="貼り付けた画像">
+      <div v-if="!active && Object.keys(imagePreviews).length" class="image-previews" aria-label="貼り付けた画像">
         <figure v-for="(url, name) in imagePreviews" :key="name" class="image-preview">
           <img :src="url" :alt="`${name} のプレビュー`" />
           <figcaption>{{ name }}</figcaption>
         </figure>
       </div>
-      <div v-if="files.items.value.length" class="attached">
+      <div v-if="!active && files.items.value.length" class="attached">
         <span v-for="file in files.items.value" :key="file.name" class="chip chip--sm">
           <v-icon v-if="/\.(png|jpe?g|gif|webp)$/i.test(file.name)" size="12" icon="mdi-image-outline" />
           {{ file.name }}（{{ size(file.bytes) }}）
-          <v-btn variant="text" size="x-small" icon="mdi-close" :disabled="files.loading.value || active"
+          <v-btn variant="text" size="x-small" icon="mdi-close" :disabled="files.loading.value || active || loading"
             :aria-label="`${file.name} を外す`" @click="removeAttachment(file.name)" />
         </span>
       </div>
       <div class="input-row">
         <div class="tools">
-          <input ref="picker" type="file" class="hidden-input" multiple :disabled="active || files.loading.value"
-            accept="image/png,image/jpeg,image/gif,image/webp,application/pdf,.txt,.md,.csv,.tsv,.json"
+          <input ref="picker" type="file" class="hidden-input" multiple :disabled="active || loading || files.loading.value"
+            accept="image/png,image/jpeg,image/gif,image/webp,.pdf,.xlsx,.docx,.pptx,.txt,.md,.csv,.tsv,.json"
             @change="attach" />
           <v-btn variant="text" size="small" icon="mdi-paperclip" title="資料を添える"
-            aria-label="資料を添える" :loading="files.loading.value" :disabled="active || files.loading.value"
+            aria-label="資料を添える" :loading="files.loading.value" :disabled="active || loading || files.loading.value"
             @click="picker?.click()" />
           <v-btn variant="text" size="small" :color="voice.recording.value ? 'error' : undefined"
             :icon="voice.recording.value ? 'mdi-stop-circle-outline' : 'mdi-microphone-outline'"
@@ -318,6 +354,9 @@ onUnmounted(() => Object.values(imagePreviews.value).forEach(url => URL.revokeOb
             :items="efforts.map(e => ({ title: e, value: e }))" density="compact" hide-details
             class="effort" aria-label="考える深さ" :disabled="loading || active" />
           <span v-if="codexStatus === 'preparing'" class="meta" role="status">Codexを準備しています…</span>
+          <span v-else-if="project.default_provider && modelsLoaded && !choices.length" class="meta" role="status">
+            テナントの既定AIを利用できません。接続と利用権限を確認してください。
+          </span>
         </div>
         <div class="send">
           <v-btn v-if="running" color="error" variant="outlined" :loading="loading"
@@ -334,15 +373,15 @@ onUnmounted(() => Object.values(imagePreviews.value).forEach(url => URL.revokeOb
 </template>
 
 <style scoped>
-.chat { display: flex; flex-direction: column; height: 100%; min-height: 0; }
+.chat { container: chat / inline-size; display: flex; flex-direction: column; height: 100%; min-height: 0; }
 .chat-toolbar { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-3);
   padding-bottom: var(--sp-3); }
-.chat-picker { max-width: 320px; }
+.chat-picker { min-width: 0; max-width: 20rem; }
 .thread { flex: 1; overflow-y: auto; min-height: 0; padding-right: var(--sp-2); }
 .exchange { margin-bottom: var(--sp-6); }
 .who { display: flex; gap: var(--sp-1); align-items: center; margin-bottom: var(--sp-1);
   color: var(--text-brand); font-size: var(--fs-xs); font-weight: var(--fw-bold); }
-.bubble { border-radius: var(--radius-md); padding: var(--sp-3) var(--sp-4); white-space: pre-wrap;
+.bubble { overflow-wrap: anywhere; border-radius: var(--radius-md); padding: var(--sp-3) var(--sp-4); white-space: pre-wrap;
   font-size: var(--fs-sm); }
 /* 依頼は、色の濃さだけでなく枠と左の帯でも示す。淡い面だけだと地に沈んで、
    どこからどこまでが自分の依頼か読み取れない。 */
@@ -377,22 +416,22 @@ onUnmounted(() => Object.values(imagePreviews.value).forEach(url => URL.revokeOb
   font-size: var(--fs-2xs); text-overflow: ellipsis; white-space: nowrap; }
 /* 依頼文は本文より一段小さく。会話の吹き出しと大きさを揃える。 */
 .composer :deep(textarea) { font-size: var(--fs-sm); }
-/* 添付・音声・モデル・依頼を1行に置く。モデルは中央、依頼は右端。 */
-.input-row { display: grid; grid-template-columns: 1fr auto 1fr; gap: var(--sp-2);
+.input-row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: var(--sp-3);
   align-items: center; margin-top: var(--sp-3); }
-.tools { display: flex; gap: var(--sp-2); align-items: center; }
-.center { display: flex; gap: var(--sp-2); justify-content: center; }
-.send { display: flex; justify-content: flex-end; }
-.model { min-width: 190px; max-width: 260px; }
-.effort { min-width: 110px; max-width: 150px; }
-/* モデル名は操作の主役ではない。依頼文より小さくして、目立たせない。 */
-.model :deep(.v-field__input), .effort :deep(.v-field__input),
-.model :deep(.v-select__selection-text), .effort :deep(.v-select__selection-text) {
-  font-size: var(--fs-2xs); }
-.model :deep(.v-field__input), .effort :deep(.v-field__input) { min-height: var(--control-sm); }
-@media (max-width: 720px) {
-  .input-row { grid-template-columns: 1fr; }
-  .center, .send { justify-content: flex-start; }
+.tools, .center, .send { display: flex; align-items: center; gap: var(--sp-2); flex-wrap: wrap; }
+.center { justify-content: center; }
+.send { justify-content: flex-end; }
+.model { flex: 2 1 13rem; min-width: 0; }
+.effort { flex: 1 1 8rem; min-width: 0; }
+.center .meta { flex-basis: 100%; }
+.center :deep(.v-field__input), .center :deep(.v-select__selection-text) { font-size: var(--fs-sm); }
+@container chat (max-width: 40rem) {
+  .input-row { grid-template-columns: minmax(0, 1fr) auto; }
+  .center { grid-row: 1; grid-column: 1 / -1; }
+}
+@container chat (max-width: 20rem) {
+  .chat-toolbar { flex-wrap: wrap; }
+  .input-row { grid-template-columns: minmax(0, 1fr); }
 }
 .attached { display: flex; gap: var(--sp-2); flex-wrap: wrap; margin-top: var(--sp-2); }
 .hidden-input { display: none; }

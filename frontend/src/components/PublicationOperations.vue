@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ProjectDatabaseDialog from './ProjectDatabaseDialog.vue'
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { api } from '@/composables/useApi'
 import type { PublicationEnvironment, PublicationGrants } from '@/types'
@@ -181,9 +182,9 @@ onUnmounted(() => { if (timer) clearInterval(timer) })
   <h1 class="mb-3">公開アプリ運用</h1>
   <p class="tip mb-5">公開アプリの稼働状態、環境変数、利用許可を管理します。停止しても保存データとイメージは保持されます。</p>
   <v-alert v-if="error" type="error" variant="tonal" class="mb-4">{{ error }}</v-alert>
-  <div class="d-flex align-center ga-3 mb-4">
+  <div class="filters mb-4">
     <v-select v-model="tenant" :items="[{ title: 'すべてのテナント', value: '' }, ...tenants]"
-      label="テナント" hide-details style="max-width: 22rem" />
+      label="テナント" hide-details />
     <v-btn variant="outlined" :loading="loading" @click="refresh">状態を更新</v-btn>
   </div>
   <v-card>
@@ -197,7 +198,7 @@ onUnmounted(() => { if (timer) clearInterval(timer) })
           <td>{{ row.revision ? `生成版 ${row.revision}` : row.candidate_revision ? `未公開・生成版 ${row.candidate_revision}` : '—' }}</td>
           <td>{{ row.revision ? `rev${row.revision}` : '—' }}</td>
           <td>{{ row.build_created_at ? new Date(row.build_created_at).toLocaleString('ja-JP') : '—' }}</td>
-          <td>
+          <td><div class="row-actions">
             <v-btn size="small" variant="text" :disabled="busy" @click="choose(row)">詳細・設定</v-btn>
             <v-btn v-if="row.startable" size="small" variant="outlined"
               :disabled="busy" @click="act(row, 'start')">起動</v-btn>
@@ -205,7 +206,7 @@ onUnmounted(() => { if (timer) clearInterval(timer) })
               :disabled="busy" @click="stopping = row">停止</v-btn>
             <v-btn v-if="['stopped', 'deleting'].includes(row.status)" size="small" variant="text" color="error"
               :disabled="busy" @click="deleting = row">削除</v-btn>
-          </td>
+          </div></td>
         </tr>
         <tr v-if="!visible.length"><td colspan="7">管理できる公開アプリはありません。</td></tr>
       </tbody>
@@ -218,12 +219,12 @@ onUnmounted(() => { if (timer) clearInterval(timer) })
         <span id="publication-details-title">{{ selected.name }}の詳細・設定</span>
         <v-btn icon="mdi-close" variant="text" aria-label="閉じる" @click="closeDetails" />
       </v-card-title>
-      <v-card-text>
-        <v-progress-linear v-if="detailsLoading" indeterminate color="primary" class="mb-4" />
-        <v-alert v-if="error" type="error" variant="tonal" class="mb-4">{{ error }}</v-alert>
-        <v-card v-if="grants" class="pa-5">
-          <h2 class="mb-2">{{ selected.name }}の利用許可</h2>
-          <p class="tip mb-4">個人または組織を選びます。上位の組織を選ぶと、配下の組織に所属する利用者も使えます。
+      <v-card-text class="details-sections">
+        <v-progress-linear v-if="detailsLoading" indeterminate color="primary" />
+        <v-alert v-if="error" type="error" variant="tonal">{{ error }}</v-alert>
+        <v-card v-if="grants" class="settings-section">
+          <h2>{{ selected.name }}の利用許可</h2>
+          <p class="tip">個人または組織を選びます。上位の組織を選ぶと、配下の組織に所属する利用者も使えます。
             テナントの利用者ロールも必要です。</p>
           <div class="grant-columns">
             <v-autocomplete v-model="grants.users" :items="grants.available_users" item-title="name" item-value="id"
@@ -237,25 +238,25 @@ onUnmounted(() => { if (timer) clearInterval(timer) })
               </template>
             </v-autocomplete>
           </div>
-          <v-btn class="mt-4" color="primary" :loading="busy" @click="saveGrants">利用許可を保存</v-btn>
+          <v-btn color="primary" :loading="busy" @click="saveGrants">利用許可を保存</v-btn>
         </v-card>
-        <v-card class="pa-5 mt-5">
-          <h2 class="mb-2">{{ selected.name }}の公開版</h2>
-          <p class="tip mb-3">公開タブで登録した版から選びます。過去版への切り替えもできます。更新中は一時停止します。</p>
-          <div class="d-flex align-center ga-3">
+        <v-card class="settings-section">
+          <h2>{{ selected.name }}の公開版</h2>
+          <p class="tip">公開タブで登録した版から選びます。過去版への切り替えもできます。更新中は一時停止します。</p>
+          <div class="version-actions">
             <v-select v-model="versionId" :items="versionChoices" label="適用する版" hide-details
-              style="max-width: 34rem" :disabled="busy" />
+              :disabled="busy" />
             <v-btn color="primary" :disabled="busy || !versionId || ['starting', 'updating'].includes(selected.status)"
               @click="applying = true">この版を適用</v-btn>
           </div>
         </v-card>
-        <v-card v-if="resources" class="pa-5 mt-5">
-          <h2 class="mb-2">{{ selected.name }}の実行リソース</h2>
-          <p class="tip mb-4">CPU・メモリは次の起動・版の適用で反映します。PVCは縮小できません。
+        <v-card v-if="resources" class="settings-section">
+          <h2>{{ selected.name }}の実行リソース</h2>
+          <p class="tip">CPU・メモリは次の起動・版の適用で反映します。PVCは縮小できません。
             <span v-if="resources.pvc_size">現在のPVC：{{ resources.pvc_size }}{{ resources.expandable ? '（拡張可能）' : '（拡張不可）' }}</span>
             <span v-else>初回起動時に指定容量のPVCを作成します。最小 {{ Math.max(5, resources.min_storage_gi) }} GiB。</span></p>
-          <v-alert v-if="resourceNotice" type="success" variant="tonal" class="mb-4">{{ resourceNotice }}</v-alert>
-          <div class="resource-fields mb-4">
+          <v-alert v-if="resourceNotice" type="success" variant="tonal">{{ resourceNotice }}</v-alert>
+          <div class="resource-fields">
             <v-text-field v-model.number="resources.values.cpu_request_m" type="number" min="50" max="4000" step="50"
               label="CPU要求量 (m)" :disabled="busy" />
             <v-text-field v-model.number="resources.values.cpu_limit_m" type="number" min="100" max="8000"
@@ -269,35 +270,40 @@ onUnmounted(() => { if (timer) clearInterval(timer) })
           </div>
           <v-btn color="primary" :loading="busy" @click="saveResources">実行リソースを保存</v-btn>
         </v-card>
-        <v-alert v-else-if="resourceError" type="warning" variant="tonal" class="mt-5">
+        <v-alert v-else-if="resourceError" type="warning" variant="tonal">
           実行リソースを取得できません。{{ resourceError }}
         </v-alert>
-        <v-card v-if="environment" class="pa-5 mt-5">
-          <h2 class="mb-2">{{ selected.name }}の公開環境変数</h2>
-          <p class="tip mb-4">プレビューとは別の設定です。秘密の値は表示しません。
-            保存した値は次の起動・版の適用で反映されます。稼働中は同じ版を再適用してください。</p>
-          <v-alert v-if="environmentNotice" type="success" variant="tonal" class="mb-4">{{ environmentNotice }}</v-alert>
-          <v-card v-for="(entry, index) in environment" :key="index" variant="outlined" class="pa-3 mb-3">
-            <div class="environment-entry">
-              <v-text-field v-model="entry.name" label="名前" :disabled="busy" hide-details />
-              <v-text-field v-model="entry.value" :type="entry.secret ? 'password' : 'text'" label="値"
-                :placeholder="entry.configured && entry.secret ? '設定済み（空欄で保持）' : ''"
-                :disabled="busy" hide-details />
-              <v-checkbox v-model="entry.secret" label="秘密として保存" :disabled="busy" hide-details />
-              <v-btn variant="text" :disabled="busy" @click="environment.splice(index, 1)">削除</v-btn>
-            </div>
-          </v-card>
-          <div class="d-flex ga-3 flex-wrap">
-            <v-btn variant="text" :disabled="busy || environment.length >= 50"
-              @click="environment.push({ name: '', value: '', secret: false })">項目を追加</v-btn>
-            <v-btn color="primary" :loading="busy" @click="saveEnvironment">環境変数を保存</v-btn>
+        <v-card class="settings-section">
+          <div class="d-flex align-center ga-3 flex-wrap">
+            <h2>{{ selected.name }}の公開環境変数</h2>
+            <ProjectDatabaseDialog :key="selected.id" :project-id="selected.id" environment="published" :disabled="busy" />
           </div>
+          <template v-if="environment">
+            <p class="tip">プレビューとは別の設定です。秘密の値は表示しません。
+              保存した値は次の起動・版の適用で反映されます。稼働中は同じ版を再適用してください。</p>
+            <v-alert v-if="environmentNotice" type="success" variant="tonal">{{ environmentNotice }}</v-alert>
+            <v-card v-for="(entry, index) in environment" :key="index" variant="outlined" class="pa-4">
+              <div class="environment-entry">
+                <v-text-field v-model="entry.name" label="名前" :disabled="busy" hide-details />
+                <v-text-field v-model="entry.value" :type="entry.secret ? 'password' : 'text'" label="値"
+                  :placeholder="entry.configured && entry.secret ? '設定済み（空欄で保持）' : ''"
+                  :disabled="busy" hide-details />
+                <v-checkbox v-model="entry.secret" label="秘密として保存" :disabled="busy" hide-details />
+                <v-btn variant="text" :disabled="busy" @click="environment.splice(index, 1)">削除</v-btn>
+              </div>
+            </v-card>
+            <div class="d-flex ga-3 flex-wrap">
+              <v-btn variant="text" :disabled="busy || environment.length >= 50"
+                @click="environment.push({ name: '', value: '', secret: false })">項目を追加</v-btn>
+              <v-btn color="primary" :loading="busy" @click="saveEnvironment">環境変数を保存</v-btn>
+            </div>
+          </template>
         </v-card>
-        <v-card v-if="runtime" class="pa-5 mt-5">
-          <div class="d-flex align-center ga-3 mb-3"><h2>{{ selected.name }}の稼働状態</h2>
+        <v-card v-if="runtime" class="settings-section">
+          <div class="d-flex align-center ga-3 flex-wrap"><h2>{{ selected.name }}の稼働状態</h2>
             <v-btn variant="text" size="small" @click="refreshRuntime">更新</v-btn></div>
           <p v-if="!runtime.available" class="tip">Podの状態はKubernetes環境で確認できます。</p>
-          <p v-else class="runtime-summary mb-3">{{ runtime.kind === 'docker' ? 'コンテナ' : 'Deployment' }}：{{ runtime.deployment?.ready ?? 0 }}/{{ runtime.deployment?.desired ?? 0 }} Ready</p>
+          <p v-else class="runtime-summary">{{ runtime.kind === 'docker' ? 'コンテナ' : 'Deployment' }}：{{ runtime.deployment?.ready ?? 0 }}/{{ runtime.deployment?.desired ?? 0 }} Ready</p>
           <v-table v-if="runtime.available" class="runtime-table"><thead><tr><th>Pod</th><th>状態</th><th>Ready</th><th>再起動</th><th>ノード</th><th>ログ</th></tr></thead>
             <tbody><tr v-for="pod in runtime.pods" :key="pod.name">
               <td>{{ pod.name }}</td><td>{{ pod.reason || pod.phase }}<div v-if="pod.message" class="meta">{{ pod.message }}</div></td>
@@ -352,16 +358,38 @@ onUnmounted(() => { if (timer) clearInterval(timer) })
 </template>
 
 <style scoped>
-.grant-columns { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--sp-4); }
-.resource-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--sp-4); }
-.environment-entry { display: grid; grid-template-columns: minmax(10rem, 1fr) minmax(14rem, 2fr) auto auto;
-  align-items: center; gap: var(--sp-3); }
+.filters, .row-actions { display: flex; align-items: center; gap: var(--sp-3); }
+.filters { flex-wrap: wrap; margin-block: var(--sp-5); }
+.filters > .v-input { flex: 1 1 14rem; max-width: 22rem; }
+.row-actions { gap: var(--sp-2); }
+/* スクロール領域では各カードを通常フローに置き、入力欄まで含む高さを保つ。 */
+.details-sections { display: block; }
+.details-sections > * + * { margin-block-start: var(--sp-6); }
+.settings-section {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  gap: var(--sp-5);
+  padding: var(--sp-6);
+}
+.settings-section > .v-btn { justify-self: start; }
+.grant-columns, .resource-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--form-row-gap) var(--form-column-gap);
+}
+.version-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-4); }
+.version-actions > .v-input { flex: 1 1 18rem; min-width: 0; max-width: 34rem; }
+.environment-entry { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr) auto auto;
+  align-items: center; gap: var(--sp-5) var(--sp-4); }
 .runtime-summary { font-size: var(--fs-sm); }
 .runtime-table :deep(th), .runtime-table :deep(td) { font-size: var(--fs-sm); }
 .operation-logs { max-height: 60vh; overflow: auto; padding: var(--sp-4); white-space: pre-wrap;
   background: var(--surface-sunken); border: 1px solid var(--border-subtle); border-radius: var(--radius-md);
   font-size: var(--fs-xs); line-height: var(--lh-normal); }
 @media (max-width: 700px) {
-  .grant-columns, .resource-fields, .environment-entry { grid-template-columns: 1fr; }
+  .settings-section { padding: var(--sp-4); }
+  .grant-columns, .resource-fields, .environment-entry { grid-template-columns: minmax(0, 1fr); }
+  .environment-entry > .v-btn { justify-self: start; }
 }
 </style>

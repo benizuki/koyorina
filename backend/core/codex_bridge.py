@@ -72,6 +72,14 @@ def workspaces_root(root: Path) -> Path:
 CODEX_DIRS = ("codex", "codex-shared")
 
 
+def codex_home_path(home, codex_dir):
+    if codex_dir not in CODEX_DIRS:
+        raise ValueError("認証の置き場が不正です。")
+    if codex_dir == "codex-shared" and Path("/run/codex-auth").is_dir():
+        return Path("/run/codex-auth") / codex_dir
+    return home / codex_dir
+
+
 def isolated_environment(root: Path, user_id: str, skills_root: Path | None = None,
                          codex_dir: str = "codex"):
     # 実行ユーザーに紐づくUUID以外をパスへ受け入れない。
@@ -81,10 +89,8 @@ def isolated_environment(root: Path, user_id: str, skills_root: Path | None = No
     home.chmod(0o700)
     # APIキー・既存Codexセッション・クラウド認証を子プロセスへ継承しない。
     env = {key: os.environ[key] for key in ("PATH", "SYSTEMROOT", "LANG", "TMPDIR") if key in os.environ}
-    if codex_dir not in CODEX_DIRS:
-        raise ValueError("認証の置き場が不正です。")
-    env.update({"HOME": str(home), "CODEX_HOME": str(home / codex_dir)})
-    codex_home = home / codex_dir
+    codex_home = codex_home_path(home, codex_dir)
+    env.update({"HOME": str(home), "CODEX_HOME": str(codex_home)})
     codex_home.mkdir(exist_ok=True, mode=0o700)
     # Codexがスキルを見つけるのはこの場所。ここから出すと、読めるようにはなっても
     # モデルへ提示されなくなる。提示用はここに置き、サンドボックスへは許可を出さない
@@ -156,6 +162,11 @@ class CodexBridge:
                                str(working_directory), str(self.root.resolve() / "history"))
                            if self.working_directory is not None
                            else ["-c", 'default_permissions=":read-only"'])
+        if self.allow_generation and self.working_directory is None:
+            # 仕様作成のターンは渡された文章だけを使う。資格情報やプロジェクトへの読取権限は不要。
+            permission_args = ["-c", 'default_permissions="specification"',
+                               "-c", 'permissions.specification={filesystem={":root"="deny",":minimal"="read"},network={enabled=false}}',
+                               "-c", "features.shell_tool=false"]
         self.process = await asyncio.create_subprocess_exec(
             self.binary, "app-server", "--listen", "stdio://", "-c", 'cli_auth_credentials_store="file"',
             *permission_args,

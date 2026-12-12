@@ -66,6 +66,8 @@ class DockerBackend:
                                               self.settings.preview_npm_registry,
                                               self.settings.preview_npm_min_release_age,
                                               self.settings.preview_pypi_index))
+        if database_url := (context.get("secret_env") or {}).get("DATABASE_URL"):
+            environment["DATABASE_URL"] = database_url
         if proxy := self.settings.preview_package_proxy.get_secret_value():
             environment["KOYORINA_PACKAGE_PROXY"] = proxy
         network = self.settings.preview_docker_network

@@ -12,6 +12,9 @@ RUN npm install --global --no-audit --no-fund --allow-scripts=@anthropic-ai/clau
     @openai/codex@0.174.0 @anthropic-ai/claude-code@2.1.310 \
  && npm cache clean --force
 
+COPY docker/agent/dom/package*.json /opt/koyorina-dom/
+RUN npm ci --prefix /opt/koyorina-dom --omit=dev --ignore-scripts --no-audit --no-fund
+
 # ---
 # uv の版は固定する。本体の Dockerfile と揃える。
 FROM ghcr.io/astral-sh/uv:0.13.4 AS uv
@@ -49,7 +52,10 @@ ENV USE_BUILTIN_RIPGREP=0 \
 
 # 生成コードの変更履歴を残すために使う。リポジトリは作業場所の外に置くので、
 # 生成モデルからは触れない。ネットワークは使わない（ローカルのリポジトリのみ）。
-RUN apk add --no-cache bubblewrap git bash libstdc++ ripgrep
+RUN apk add --no-cache bubblewrap git bash libstdc++ ripgrep chromium postgresql postgresql-client
+COPY --from=cli /opt/koyorina-dom /opt/koyorina-dom
+COPY docker/agent/dom/probe.mjs /opt/koyorina-dom/probe.mjs
+COPY docker/agent/app_probe.py /usr/local/lib/koyorina_probe.py
 
 WORKDIR /app
 

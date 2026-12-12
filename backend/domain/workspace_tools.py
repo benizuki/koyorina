@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 from backend.domain.generation import (PLATFORM_FILES, REQUIRED_FILES, is_generated_leftover,
+                                       artifact_bytes, artifact_content, artifact_is_binary,
                                        artifact_path_is_allowed, parse_json_source,
                                        runtime_contract_problems)
 
@@ -34,11 +35,12 @@ def write_source(root: Path, path: str, text: str) -> dict:
         return {"status": "rejected", "reason": "1ファイルの上限を超えています。"}
     try:
         target = resolved(root, path)
+        data = artifact_bytes(path, text)
     except ValueError as exc:
         return {"status": "rejected", "reason": str(exc)}
     target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    target.write_text(text, encoding="utf-8")
-    return {"status": "written", "path": path, "bytes": len(text.encode())}
+    target.write_bytes(data)
+    return {"status": "written", "path": path, "bytes": len(data)}
 
 
 def read_source(root: Path, path: str) -> dict:
@@ -48,6 +50,8 @@ def read_source(root: Path, path: str) -> dict:
         return {"status": "rejected", "reason": str(exc)}
     if not target.is_file():
         return {"status": "missing", "path": path}
+    if artifact_is_binary(path):
+        return {"status": "read", "path": path, "text": "このファイルはZIPで取得できます。"}
     data = target.read_bytes()[:MAX_FILE_BYTES]
     try:
         return {"status": "read", "path": path, "text": data.decode("utf-8")}
@@ -90,10 +94,11 @@ def collect_sources(root: Path) -> dict:
                     or not artifact_path_is_allowed(relative) or path.is_symlink() or not path.is_file()):
                 continue
             try:
-                text = path.read_bytes().decode("utf-8")
+                data = path.read_bytes()
+                text = artifact_content(relative, data)
             except (OSError, UnicodeDecodeError):
                 continue
-            total += len(text.encode())
+            total += len(data)
             if total > MAX_COLLECTED_BYTES:
                 return {"status": "collected", "files": found, "truncated": True}
             found.append({"path": relative, "content": text})
@@ -126,12 +131,13 @@ def check_sources(root: Path) -> dict:
                 problems.append(f"{relative}: 通常のファイルではありません。")
                 continue
             try:
-                text = target.read_text(encoding="utf-8")
+                data = target.read_bytes()
+                text = artifact_content(relative, data)
             except (UnicodeDecodeError, OSError):
                 problems.append(f"{relative}: UTF-8のテキストとして読めません。")
                 continue
             sources[relative.casefold()] = text
-            if len(text.encode()) > MAX_FILE_BYTES:
+            if len(data) > MAX_FILE_BYTES:
                 problems.append(f"{relative}: 1ファイルの上限（{MAX_FILE_BYTES}バイト）を超えています。分割してください。")
             if relative.endswith(".py"):
                 try:

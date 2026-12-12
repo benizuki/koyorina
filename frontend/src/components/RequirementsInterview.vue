@@ -1,11 +1,13 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRequirementsInterview } from '@/composables/useRequirementsInterview'
-import type { Project, TableSpec } from '@/types'
+import type { AIProvider, Project, TableSpec } from '@/types'
 
 const props = defineProps<{ project: Project; canUseCodex: boolean; geminiAvailable: boolean }>()
 const emit = defineEmits<{ applied: [project: Project] }>()
-const provider = ref<'codex' | 'gemini'>(props.canUseCodex ? 'codex' : 'gemini')
+const provider = ref<AIProvider>(props.project.default_provider ?? (props.canUseCodex ? 'codex' : 'gemini'))
+const providerNames = { codex: 'Codex', gemini: 'Gemini', antigravity: 'Antigravity', claude: 'Claude', openai_compatible: 'OpenAI互換API' }
+watch(() => props.project.default_provider, value => { provider.value = value ?? (props.canUseCodex ? 'codex' : 'gemini') })
 const interview = useRequirementsInterview(props.project.id, provider)
 const appliedOnce = ref(false)
 const choices = reactive<Record<string, string>>({})
@@ -84,7 +86,7 @@ watch(provider, async () => {
         prepend-icon="mdi-comment-question-outline"
         :loading="interview.loading.value" @click="interview.start">ヒアリングを始める</v-btn>
     </div>
-    <div v-if="props.canUseCodex && props.geminiAvailable" class="provider mt-4">
+    <div v-if="!project.default_provider && props.canUseCodex && props.geminiAvailable" class="provider mt-4">
       <span class="option-note">確認に使うAI</span>
       <!-- 選択中を塗り分ける。outlined 同士だと、どちらが選ばれているか分からない。 -->
       <v-btn-toggle v-model="provider" mandatory color="primary" variant="flat" divided
@@ -93,7 +95,7 @@ watch(provider, async () => {
         <v-btn value="codex">Codex</v-btn><v-btn value="gemini">Gemini</v-btn>
       </v-btn-toggle>
     </div>
-    <p v-else class="option-note mt-3">{{ provider === 'gemini' ? 'Geminiで確認します。' : 'Codexで確認します。' }}</p>
+    <p v-else class="option-note mt-3">{{ providerNames[provider] }}で確認します。</p>
     <v-alert v-if="interview.error.value || interview.state.value.error" type="warning" variant="tonal" class="mt-4">
       {{ interview.error.value || interview.state.value.error }}
     </v-alert>

@@ -109,6 +109,8 @@ localCodexEnabled: false
 
 # Generated image builds and published applications (k3s only).
 publication:
+  # apply.sh で既存の公開基盤の権限だけを更新する（enabled が優先）。
+  rbacOnly: false
   ciliumEnabled: false
   enabled: false
   registryHttp: false # HTTP only for an explicitly configured private registry
