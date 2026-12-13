@@ -39,7 +39,7 @@ from backend.domain.generation import validation_problems as bundle_validation_p
 from backend.domain.project_archive import WorkspaceSources
 from backend.domain.projects import ProjectInput
 from backend.domain.source_specification import (SourceAnalysisFormatError, SourceAnalysisInput, SourceSpecification, SOURCE_SPECIFICATION_INSTRUCTION,
-    SOURCE_ANALYSIS_TIMEOUT, source_analysis_batches, parse_source_specification, merge_source_specifications)
+    SOURCE_ANALYSIS_TIMEOUT, SPEC_REVIEW_TIMEOUT, source_analysis_batches, parse_source_specification, merge_source_specifications)
 from backend.domain.pdf_fields import GeminiMediaInput
 from backend.domain.purpose_draft import PurposeDraft, PurposeDraftInput, purpose_context, PURPOSE_DRAFT_INSTRUCTION
 from backend.domain.generation import Provider
@@ -2050,7 +2050,7 @@ def create_agent(settings=None):
             if payload.review:
                 from backend.domain.spec_review import INSTRUCTION, ReviewResult
                 review_model = payload.model or getattr(settings, f"{payload.provider}_model")
-                async with asyncio.timeout(SOURCE_ANALYSIS_TIMEOUT):
+                async with asyncio.timeout(SPEC_REVIEW_TIMEOUT):
                     try:
                         result = await structured_reply(agent, payload.provider, ReviewResult, INSTRUCTION, payload.context,
                                                         model=review_model)

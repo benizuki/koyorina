@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import type { AIProvider, Project, ProjectInput, TableSpec } from '@/types'
-import { api } from '@/composables/useApi'
+import { api, ApiError } from '@/composables/useApi'
 import { documentText, tableSummary } from '@/composables/specDocument'
 import SpecMarkdown from './SpecMarkdown.vue'
 
@@ -9,6 +9,15 @@ type Change = { label: string; kind: string; before: string | TableSpec | null; 
   sources: string[]; destructive: boolean }
 type Review = { id: string; status: 'pending' | 'partial' | 'applied' | 'checked'; provider: AIProvider; model?: string | null
   hash: string; changes: Change[]; notes: string[] }
+const stages = {
+  model: 'モデルを確認中', sources: '最新コードを取得中', prepare: '解析対象を整理中',
+  ai: 'AIでコードを解析中', compare: '現在の仕様と比較中',
+}
+type Analysis = { id: string; stage: keyof typeof stages; status: 'running' | 'done' | 'failed'
+  provider: AIProvider; model: string; files?: number; elapsed?: number; error?: string; review?: Review }
+const analysis = ref<Analysis>()
+const reconnecting = ref(false)
+const elapsed = ref(0)
 type Version = { revision: number; spec_revision: number; saved_at: string }
 const props = defineProps<{ project: Project; busy: boolean; codeVersion: string }>()
 const emit = defineEmits<{ saved: [project: Project] }>()
@@ -63,6 +72,7 @@ const selected = ref<number[]>([]), previous = ref<ProjectInput>(), versionId = 
 const confirmRestore = ref(false), discard = ref(false)
 const sourceState = ref<'checking' | 'changed' | 'same' | 'unknown'>('unknown')
 const status = computed(() => {
+  if (analysis.value) return '解析中'
   if (!review.value) return '未解析'
   if (sourceState.value === 'changed') return '解析後にコードの変更あり'
   if (sourceState.value === 'checking') return 'コードを確認中'
@@ -71,7 +81,7 @@ const status = computed(() => {
 })
 const dirty = computed(() => draft.value !== (props.project.spec_markdown || ''))
 const text = computed(() => documentText(props.project, draft.value))
-const blocked = computed(() => props.busy || !!progress.value)
+const blocked = computed(() => props.busy || !!progress.value || !!analysis.value)
 const readable = (v: Change['after']) => typeof v === 'string' ? v || '（未設定）' : v ? tableSummary(v) : '—'
 let sequence = 0
 async function checkCode() {
@@ -86,18 +96,26 @@ async function checkCode() {
 async function refresh() {
   const token = ++sequence
   try {
-    const data = await api<{ review: Review | null; versions: Version[]; providers: AIProvider[]; default_provider: AIProvider }>(path)
+    const data = await api<{ analysis: Analysis | null; review: Review | null; versions: Version[]; providers: AIProvider[]; default_provider: AIProvider }>(path)
     if (token !== sequence) return
     versions.value = data.versions
     providers.value = data.providers
     preferred.value = data.default_provider
     provider.value = providers.value.find(p => p === preferred.value)
+    if (data.analysis?.status === 'running') {
+      analysis.value = data.analysis
+      provider.value = data.analysis.provider
+    } else if (data.analysis?.status === 'failed') {
+      error.value = data.analysis.error || '前回の解析に失敗しました。'
+    }
     review.value = data.review
     selected.value = []
-    await checkCode()
+    if (!analysis.value) await checkCode()
   } catch (e) { if (token === sequence) error.value = (e as Error).message }
 }
 watch(() => props.project.revision, () => {
+  analysis.value = undefined
+  error.value = ''
   draft.value = props.project.spec_markdown || ''
   editing.value = false
   previous.value = undefined
@@ -109,7 +127,7 @@ watch(() => props.codeVersion, () => { if (review.value) void checkCode() })
 
 function show(section: string) {
   tab.value = section
-  if (review.value) void checkCode()
+  if (review.value && !analysis.value) void checkCode()
   open.value = true
   notice.value = ''
 }
@@ -124,13 +142,75 @@ async function run(label: string, action: () => Promise<void>) {
   try { await action() } catch (e) { error.value = (e as Error).message }
   finally { progress.value = '' }
 }
-function analyze() {
-  if (!provider.value || loadingModels.value) return
-  return run('コードを解析しています。数分かかる場合があります。', async () => {
-    const result = await api<Review>(path + '/analyze', 'POST', { revision: props.project.revision, provider: provider.value, model: model.value })
-    review.value = result
+watch(() => analysis.value?.id, (id, _, onCleanup) => {
+  if (!id) return
+  elapsed.value = analysis.value?.elapsed ?? 0
+  reconnecting.value = false
+  let stopped = false, timer: number | undefined, failures = 0
+  const clock = window.setInterval(() => elapsed.value++, 1000)
+  onCleanup(() => {
+    stopped = true
+    window.clearTimeout(timer)
+    window.clearInterval(clock)
+  })
+  async function poll() {
+    let data: Analysis
+    try {
+      data = await api<Analysis>(path + '/analysis')
+    } catch (e) {
+      if (stopped) return
+      if (++failures < 5 && (!(e instanceof ApiError) || e.status >= 500)) {
+        reconnecting.value = true
+        timer = window.setTimeout(poll, 3000)
+        return
+      }
+      error.value = e instanceof ApiError && e.status < 500 ? e.message
+        : '進捗を取得できません。解析が続いている場合があります。画面を再読み込みしてください。'
+      analysis.value = undefined
+      return
+    }
+    if (stopped) return
+    failures = 0
+    reconnecting.value = false
+    if (data.id !== id) {
+      analysis.value = undefined
+      await refresh()
+      return
+    }
+    if (data.status === 'running') {
+      analysis.value = data
+      elapsed.value = data.elapsed ?? elapsed.value
+      timer = window.setTimeout(poll, 2000)
+      return
+    }
+    analysis.value = undefined
+    if (data.status === 'failed' || !data.review) {
+      error.value = stages[data.stage].replace(/中$/, '') + 'でエラーが発生しました。' + (data.error || '')
+      if (review.value) error.value += ' 表示中の候補は前回の解析結果です。'
+      return
+    }
+    review.value = data.review
     selected.value = []
+    notice.value = `解析が完了しました。変更候補は${data.review.changes.length}件です。`
     await checkCode()
+  }
+  void poll()
+})
+function analyze() {
+  if (!provider.value || loadingModels.value || blocked.value) return
+  const revision = props.project.revision
+  return run('解析を開始しています。', async () => {
+    try {
+      const data = await api<Analysis>(path + '/analysis', 'POST', { revision, provider: provider.value, model: model.value })
+      if (revision === props.project.revision) analysis.value = data
+    } catch (e) {
+      // 開始応答が届かない場合も、解析が受理済みなら二重送信せず進捗に戻る。
+      if (!(e instanceof ApiError) || e.status === 409 || e.status >= 500) {
+        await refresh()
+        if (analysis.value) return
+      }
+      throw e
+    }
   })
 }
 function save(operation: 'document' | 'apply' | 'restore') {
@@ -166,7 +246,7 @@ function download() {
 <template>
   <v-btn variant="outlined" prepend-icon="mdi-file-document-outline" @click="show('view')">仕様書</v-btn>
   <v-btn variant="outlined" prepend-icon="mdi-source-branch-sync" @click="show('review')">
-    {{ review?.status === 'pending' ? '変更候補を確認' : 'コードから仕様を更新' }}
+    {{ analysis ? '解析の進捗を確認' : review?.status === 'pending' ? '変更候補を確認' : 'コードから仕様を更新' }}
   </v-btn>
   <v-dialog :model-value="open" scrollable :fullscreen="editingDocument"
     :max-width="editingDocument ? undefined : 1240" :persistent="!!progress || dirty"
@@ -187,6 +267,24 @@ function download() {
         <v-alert v-if="error" type="error">{{ error }}</v-alert>
         <p v-if="notice" class="tip tip--brand">{{ notice }}</p>
         <p v-if="progress" role="status" class="tip">{{ progress }}</p>
+        <div v-if="analysis" class="analysis-progress">
+          <div class="actions">
+            <strong role="status">{{ reconnecting ? '進捗を再取得中' : stages[analysis.stage] }}</strong>
+            <span>{{ providerNames[analysis.provider] }} {{ analysis.model }}</span>
+            <span v-if="analysis.files">対象 {{ analysis.files }} ファイル</span>
+            <v-spacer />
+            <span>経過 {{ Math.floor(elapsed / 60) }}分{{ elapsed % 60 }}秒</span>
+          </div>
+          <v-progress-linear class="my-3" indeterminate color="primary" aria-label="仕様書を解析中" />
+          <div class="actions">
+            <span v-for="(label, key, index) in stages" :key="key" class="chip"
+              :class="{ 'chip--brand': key === analysis.stage }">
+              <v-icon v-if="index < Object.keys(stages).indexOf(analysis.stage)" icon="mdi-check" size="small" />
+              {{ label.replace(/中$/, '') }}
+            </span>
+          </div>
+          <p class="mt-2">この画面を閉じても解析は続きます。</p>
+        </div>
         <p v-if="busy" class="tip">生成中、閲覧中、または他の仕様項目を編集中のため、変更できません。</p>
         <p v-if="dirty && tab !== 'view'" class="tip">仕様書タブの編集内容を保存または取り消してください。</p>
         <template v-if="tab === 'view'">
@@ -212,16 +310,16 @@ flowchart LR
             <v-select v-if="providers.length" v-model="provider" class="analysis-provider" :items="providerItems"
               label="解析に使うAI" placeholder="AIを選択してください" density="compact" hide-details :disabled="blocked" />
             <span v-else-if="preferred" class="tip tip--warn">利用できるAIがありません。テナントのAI設定を確認してください。</span>
-            <v-select v-if="provider" v-model="model" class="analysis-model" :items="modelItems"
+            <v-select v-if="provider && !analysis" v-model="model" class="analysis-model" :items="modelItems"
               label="使用するモデル" density="compact" hide-details :loading="loadingModels" :disabled="blocked || loadingModels" />
             <v-btn color="primary" :disabled="blocked || dirty || !provider || loadingModels" @click="analyze">{{ review ? 'もう一度解析' : 'コードを解析' }}</v-btn>
-            <v-btn v-if="review" variant="text" :disabled="!!progress" @click="checkCode">同期状態を確認</v-btn>
+            <v-btn v-if="review" variant="text" :disabled="!!progress || !!analysis" @click="checkCode">同期状態を確認</v-btn>
           </div>
           <div v-if="provider && modelWarning" class="actions">
             <span class="tip tip--warn">{{ modelWarning }}</span>
             <v-btn variant="text" :disabled="blocked" @click="reloadModels++">モデル一覧を再取得</v-btn>
           </div>
-          <template v-if="review">
+          <template v-if="review && !analysis">
             <p>前回の解析　{{ providerNames[review.provider] }}{{ review.model ? ' ／ ' + review.model : '' }}</p>
             <p v-if="review.status === 'checked'" class="tip">今回の解析で反映できる変更候補はありませんでした。</p>
             <p v-if="sourceState === 'changed'" class="tip tip--warn">最新のコードでもう一度解析してください。</p>

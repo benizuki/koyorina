@@ -16,6 +16,7 @@ MAX_CONTEXT_CHARS = 120_000
 MAX_BATCH_SOURCE_CHARS = 36_000
 MAX_BATCH_REQUIREMENTS = 12
 SOURCE_ANALYSIS_TIMEOUT = 135
+SPEC_REVIEW_TIMEOUT = 300
 SOURCE_ANALYSIS_ERRORS = {
     "timeout": "AppGenエージェントはAIの分析結果を時間内に受け取れませんでした。",
     "relay_timeout": "AppGenコントローラーがエージェントの応答を時間内に受け取れませんでした。コントローラーとエージェントのログを確認してください。",

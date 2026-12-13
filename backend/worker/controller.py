@@ -29,7 +29,7 @@ from backend.domain.projects import ProjectInput
 from backend.domain.pdf_fields import GeminiMediaInput
 from backend.domain.purpose_draft import PurposeDraftInput
 from backend.domain.generation import Provider
-from backend.domain.source_specification import SOURCE_ANALYSIS_ERRORS, SOURCE_ANALYSIS_TIMEOUT, SourceAnalysisInput
+from backend.domain.source_specification import SOURCE_ANALYSIS_ERRORS, SOURCE_ANALYSIS_TIMEOUT, SPEC_REVIEW_TIMEOUT, SourceAnalysisInput
 from backend.domain.tenant_copy import copy_script
 from backend.worker.storage_resize import expand_claim
 from backend.domain.tenant_storage import StorageIncrease
@@ -1413,7 +1413,7 @@ class Provisioner:
             logger.info("source_analysis_relay_started pod=%s path=%s", name, path)
         timeout = 40
         if source_analysis:
-            timeout = SOURCE_ANALYSIS_TIMEOUT + 5
+            timeout = (SPEC_REVIEW_TIMEOUT if (body or {}).get("review") else SOURCE_ANALYSIS_TIMEOUT) + 5
         elif path.startswith(("/purpose-draft?", "/gemini-media/")):
             timeout = 70
         try:

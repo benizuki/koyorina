@@ -200,3 +200,27 @@ def test_archive_rejects_invalid_paths_before_creating_project(context):
     assert client.post("/api/projects/import-archive", headers={"Content-Type": "application/zip"},
                        content=buf.getvalue()).status_code == 422
     assert len(client.get("/api/projects").json()) == count
+
+
+def test_project_zip_transfers_current_document_without_review_history(context):
+    client, _ = context
+    login(client, "owner@example.com")
+    original = client.post("/api/projects", json=INPUT).json()
+    url = "/api/projects/" + original["id"]
+    markdown = "## 検査仕様\n\n- 合格数を集計する"
+    saved = client.put(url + "/spec/document", json={"revision": original["revision"], "markdown": markdown})
+    assert saved.status_code == 200
+    assert client.post(url + "/approve", json={"revision": saved.json()["revision"]}).status_code == 200
+    assert client.get(url + "/spec").json()["versions"]
+    with client.app.state.sessions.begin() as db:
+        source = db.get(Project, original["id"])
+        source.spec_review = {"tenant": source.tenant_id, "revision": source.revision, "status": "pending"}
+    archive = client.get(url + "/project-archive")
+    assert unpack(archive.content)[0].specification.spec_markdown == markdown
+    dest = "/api/projects/import-archive?tenant_id=" + original["tenant_id"]
+    imported = client.post(dest, headers={"Content-Type": "application/zip"}, content=archive.content)
+    assert imported.status_code == 201
+    project = imported.json()
+    assert project["spec_markdown"] == markdown and project["status"] == "approved"
+    state = client.get("/api/projects/" + project["id"] + "/spec").json()
+    assert state["versions"] == [] and state["review"] is None and state["analysis"] is None

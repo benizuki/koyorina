@@ -760,7 +760,7 @@ onMounted(async () => {
       <v-dialog v-model="importing" max-width="520" :persistent="loading">
         <v-card title="プロジェクトZIPをインポート">
           <v-card-text>
-            <p class="mb-4">仕様とソースを新しいプロジェクトに取り込みます。仕様を確認・承認して開発を再開できます。</p>
+            <p class="mb-4">現在の仕様書とソースを新しいプロジェクトに取り込みます。仕様書の変更履歴と未反映の解析候補は含まれません。</p>
             <p v-if="!config?.local_codex_enabled" class="mb-4">この環境では仕様のみ取り込めます。ソースを含むZIPには管理者によるコード取り込みの有効化が必要です。</p>
             <v-select v-model="importTenant" :items="tenantChoices" label="取り込み先テナント" />
             <v-file-input v-model="importFile" accept=".zip" label="プロジェクトZIP" />

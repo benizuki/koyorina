@@ -118,6 +118,10 @@ def test_spec_migration_preserves_project():
             module.upgrade()
             assert "spec_versions" in inspect(conn).get_table_names()
             assert conn.exec_driver_sql("SELECT id, spec_markdown, spec_review FROM projects").one() == ("original", None, None)
+            progress = import_module("backend.migrations.versions.0015_spec_analysis")
+            progress.upgrade()
+            assert conn.exec_driver_sql("SELECT id, spec_analysis FROM projects").one() == ("original", None)
+            progress.downgrade()
             module.downgrade()
             assert conn.exec_driver_sql("SELECT * FROM projects").one() == ("original",)
 
@@ -186,3 +190,79 @@ def test_codex_review_models(context, monkeypatch):
     monkeypatch.setattr("backend.api.spec_review.controller", catalog)
     assert client.get(base + "/models?provider=codex").json()["models"] == ["gpt-test"]
     assert client.post(base + "/analyze", json={"revision": 1, "provider": "codex", "model": "gpt-other"}).status_code == 422
+
+
+def test_codex_analysis_progress_and_failure(context, monkeypatch):
+    import asyncio
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+    from fastapi import HTTPException
+
+    client, (pid, _, _, _) = context
+    login(client, "owner@example.com")
+    base = f"/api/projects/{pid}/spec"
+    url = base + "/analysis"
+    payload = {"revision": 1, "provider": "codex", "model": "gpt-test"}
+    entered, resume, response_sent = Event(), Event(), Event()
+
+    # TestClient waits for background tasks. Observe the actual end of the HTTP body.
+    from fastapi.testclient import TestClient
+
+    async def observe(scope, receive, send):
+        async def capture(message):
+            await send(message)
+            if message["type"] == "http.response.body" and not message.get("more_body"):
+                response_sent.set()
+        await client.app(scope, receive, capture)
+
+    source = "backend/main.py"
+
+    async def current(*args):
+        return [(source, "print(1)")]
+
+    async def relay(settings, uid, method, path, body=None, **kwargs):
+        if path == "/models":
+            return {"models": [{"id": "gpt-test", "provider": "codex"}]}
+        assert body["model"] == "gpt-test" and kwargs["timeout"] > 300
+        entered.set()
+        assert await asyncio.to_thread(resume.wait, 10)
+        blank = dict(text="", sources=[])
+        return dict(purpose=blank, prompt=blank, markdown=dict(text="## 仕様", sources=[source]),
+                    tables=[], requirements=[], removed_tables=[], notes=[])
+
+    monkeypatch.setattr("backend.api.spec_review.current_code", current)
+    monkeypatch.setattr("backend.api.spec_review.controller", relay)
+    with ThreadPoolExecutor(max_workers=1) as pool, TestClient(
+        observe, base_url="https://forge.test", headers={"Origin": "https://forge.test"}, cookies=client.cookies
+    ) as starter:
+        started = pool.submit(starter.post, url, json=payload)
+        try:
+            assert entered.wait(5) and response_sent.is_set()
+            job = client.get(url).json()
+            assert job["stage"] == "ai" and job["files"] == 1 and job["status"] == "running"
+            assert client.get(base).json()["analysis"]["id"] == job["id"]
+            assert client.post(url, json=payload).status_code == 409
+        finally:
+            resume.set()
+        assert started.result().status_code == 202
+    result = client.get(url).json()
+    assert result["status"] == "done" and result["review"]["id"] == job["id"]
+    assert result["review"]["changes"][0]["after"] == "## 仕様"
+
+    async def failure(*args):
+        raise HTTPException(503, "ソースを取得できません。")
+
+    monkeypatch.setattr("backend.api.spec_review.current_code", failure)
+    assert client.post(url, json=payload).status_code == 202
+    failed = client.get(url).json()
+    assert failed["status"] == "failed" and failed["stage"] == "sources"
+    assert failed["error"] == "ソースを取得できません。"
+    assert client.get(base).json()["review"]["id"] == job["id"]
+    with client.app.state.sessions.begin() as db:
+        p = db.get(Project, pid)
+        p.spec_analysis = dict(p.spec_analysis, started=0, status="running")
+    assert client.get(url).json()["status"] == "failed"
+    assert client.post(url, json=payload).status_code == 202
+    login(client, "other@example.com")
+    assert client.get(url).status_code == 404
+    assert client.post(url, json=payload).status_code == 404
