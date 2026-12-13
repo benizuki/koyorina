@@ -31,6 +31,8 @@ from backend.domain.purpose_draft import PurposeDraftInput
 from backend.domain.generation import Provider
 from backend.domain.source_specification import SOURCE_ANALYSIS_ERRORS, SOURCE_ANALYSIS_TIMEOUT, SourceAnalysisInput
 from backend.domain.tenant_copy import copy_script
+from backend.worker.storage_resize import expand_claim
+from backend.domain.tenant_storage import StorageIncrease
 from backend.domain.tenant_storage import (auth_worker, canonical_tenant_id,
                                            generation_claim, generation_worker,
                                            legacy_generation_worker,
@@ -816,7 +818,10 @@ class Provisioner:
             url += "/" + name
         url += query
         async with httpx.AsyncClient(verify=context, timeout=15, trust_env=False) as client:
-            response = await client.request(method, url, headers={"Authorization": "Bearer " + token}, json=body)
+            headers = {"Authorization": "Bearer " + token}
+            if method == "PATCH":
+                headers["Content-Type"] = "application/merge-patch+json"
+            response = await client.request(method, url, headers=headers, json=body)
         if response.status_code == 404:
             return None
         if response.status_code == 409 and method == "POST":
@@ -838,6 +843,7 @@ class Provisioner:
         if pvc is None:
             return {**base, "status": "missing", "used_bytes": 0,
                     "capacity_bytes": 0, "available_bytes": 0}
+        base["storage_class"] = (pvc.get("spec") or {}).get("storageClassName")
         requested = (((pvc.get("spec") or {}).get("resources") or {}).get("requests") or {}).get("storage")
         if requested:
             base["requested_bytes"] = quantity_bytes(requested)
@@ -1716,6 +1722,13 @@ def create_controller(settings=None):
     async def delete_legacy_claim():
         async with mutation_lock:
             return await provisioner.delete_legacy_claim()
+
+    @app.put("/tenants/{tenant_id}/storage")
+    async def increase_storage(tenant_id: UUID, payload: StorageIncrease):
+        if settings.backend == "compose":
+            raise HTTPException(409, "Compose環境では拡張できません。")
+        async with mutation_lock:
+            return await expand_claim(provisioner.kube, generation_claim(tenant_id), payload)
 
     @app.get("/tenants/{tenant_id}/storage")
     async def storage(tenant_id: UUID):

@@ -31,9 +31,6 @@
 
 :root {
   --forge-content-width: 1120px;
-  /* 一覧が主体の画面（マスター管理）。文章主体の幅だと列が横に詰まるので、
-     広い画面ほど広く使う。狭い画面で今より狭くならないよう、下限は文章の幅に揃える。 */
-  --forge-table-width: max(var(--forge-content-width), 80vw);
   --forge-card-min: 240px;
   --forge-list-card-width: 280px;
   /* 開発画面の左右2ペイン。段を決めておかないと画面ごとに高さがばらつく。 */
@@ -201,7 +198,6 @@
   --button-height: 36px;
   --form-row-gap: var(--sp-6);
   --form-column-gap: var(--sp-4);
-  --form-max-width: 72rem;
   --control-md: 40px;   /* 既定 */
   --control-lg: 48px;
 

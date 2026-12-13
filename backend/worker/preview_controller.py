@@ -32,6 +32,8 @@ from backend.domain.preview import (PreviewPaths, dependency_digest, materialize
 from backend.domain.preview_env import (CONTROL as CONTROL_CHARS, MAX_ENTRIES as MAX_EXTRA_ENV,
                                         MAX_VALUE_BYTES as MAX_ENV_VALUE, NAME as ENV_NAME,
                                         RESERVED as RESERVED_ENV, without_platform)
+from backend.worker.storage_resize import expand_claim
+from backend.domain.tenant_storage import StorageIncrease
 from backend.domain.tenant_storage import (canonical_tenant_id, preview_claim, quantity_bytes,
                                            storage_measurement_pod, tenant_hash)
 from backend.domain import gemini_probe
@@ -312,7 +314,9 @@ class Provisioner:
         if name:
             url += "/" + name
         headers = {"Authorization": "Bearer " + token}
-        if method == "PATCH":
+        if method == "PATCH" and resource == "persistentvolumeclaims":
+            headers["Content-Type"] = "application/merge-patch+json"
+        elif method == "PATCH":
             headers["Content-Type"] = "application/apply-patch+yaml"
             query = query or "?fieldManager=koyorina-preview&force=true"
         async with httpx.AsyncClient(verify=context, timeout=20, trust_env=False) as client:
@@ -350,6 +354,7 @@ class Provisioner:
         if pvc is None:
             return {**base, "status": "missing", "used_bytes": 0,
                     "capacity_bytes": 0, "available_bytes": 0}
+        base["storage_class"] = (pvc.get("spec") or {}).get("storageClassName")
         requested = (((pvc.get("spec") or {}).get("resources") or {}).get("requests") or {}).get("storage")
         if requested:
             base["requested_bytes"] = quantity_bytes(requested)
@@ -936,6 +941,11 @@ def create_controller(settings=None):
     @app.delete("/migrations/legacy-claim")
     async def delete_legacy_claim():
         return await provisioner.delete_legacy_claim()
+
+    @app.put("/tenants/{tenant_id}/storage")
+    async def increase_storage(tenant_id: UUID, payload: StorageIncrease):
+        async with provisioner.lock:
+            return await expand_claim(provisioner.kube, preview_claim(tenant_id), payload)
 
     @app.get("/tenants/{tenant_id}/storage")
     async def storage(tenant_id: UUID):

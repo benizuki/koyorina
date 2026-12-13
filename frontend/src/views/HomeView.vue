@@ -103,17 +103,15 @@ const tab = ref('projects'), search = ref(''), step = ref(0)
 watch(tab, (value, previous) => {
   if (previous === 'publication-operations' && value !== 'publication-operations') publicationOperationProjectId.value = undefined
 })
-// 幅を使い切るのは、横に並べる開発画面と、表が主役のクラスタ状態。
+// 開発画面や表の多い管理画面ではウィンドウ幅を使い切る。
 // 文章が主体の画面まで広げると、1行が長くなって読みにくい。
 const editing = ref<Project>(), selected = ref<Project>()
 // プロンプトから作る画面。修正するときは対象のアプリを持つ。
 const prompting = ref(false), promptProject = ref<Project>()
 const wide = computed(() =>
   (tab.value === 'projects' && !step.value && !prompting.value) ||
-  tab.value === 'published' ||
+  tab.value === 'published' || tab.value === 'masters' ||
   tab.value === 'connections' || tab.value === 'network-audit' || tab.value === 'publication-operations')
-// 一覧が主体の画面は、文章主体の幅では列が詰まる。画面幅に追従させる。
-const broad = computed(() => tab.value === 'masters')
 const name = ref(''), purpose = ref('')
 const purposeDrafting = ref(false), purposeDraftError = ref('')
 const blankProfile = (): CreationProfile => ({ app_pattern: 'data_management', work_category: 'indirect', app_type: 'records', goals: [],
@@ -478,7 +476,7 @@ onMounted(async () => {
   </v-app-bar>
   <v-main>
     <v-container class="forge-container"
-      :class="{ 'forge-container--wide': wide, 'forge-container--broad': broad,
+      :class="{ 'forge-container--wide': wide,
         'forge-container--workspace': tab === 'projects' && !!selected && !step }">
       <p v-if="config?.auth_mode === 'dev-bypass'" class="tip tip--warn mb-5">ローカル検証：Googleログインを省略しています。この状態では外部公開できません。</p>
       <v-progress-linear v-if="!loaded || (canDevelop && loading)" indeterminate color="primary" />
@@ -795,10 +793,8 @@ onMounted(async () => {
 <style scoped>
 .connection-tenant { flex: 0 1 20rem; min-width: 0; max-width: 100%; }
 .forge-container { max-width: var(--forge-content-width); padding-top: var(--sp-8); padding-bottom: var(--sp-10); }
-/* 開発画面は左右に並べるため、ウィンドウ幅をそのまま使う。 */
 .forge-container--wide { max-width: none; }
 .forge-container--workspace { padding-bottom: var(--sp-4); }
-.forge-container--broad { max-width: var(--forge-table-width); }
 /* アプリケーションバーへ入れたタブ。銘板と操作の間で伸び縮みさせる。 */
 .brand { flex: 0 0 auto; margin-inline-end: var(--sp-6); }
 /* 銘は記号と文字で一組。間が開くと、別々の部品に見える。 */

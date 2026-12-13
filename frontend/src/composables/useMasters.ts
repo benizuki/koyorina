@@ -31,6 +31,15 @@ export function useMasters() {
     })
   }
 
+  function increaseStorage(tenantId: string, kind: 'generation' | 'preview', storageClass: string,
+                           currentBytes: number, sizeGiB: number) {
+    return perform(async () => {
+      storage.value = await api<StorageUsageSummary>(`/api/admin/storage-usage/${tenantId}/${kind}`, 'PUT',
+        { storage_class: storageClass, current_bytes: currentBytes, size_gib: sizeGiB })
+      return true
+    })
+  }
+
   async function refresh() {
     await perform(async () => {
       const [list, master, kinds, units] = await Promise.all([
@@ -90,6 +99,6 @@ export function useMasters() {
   })
 
   return { users, departments, roles, tenantRoles, tenants, usage, storage, loading, error, refresh, refreshUsage,
-           refreshStorage,
+           refreshStorage, increaseStorage,
            saveUser, removeUser, saveDepartment, removeDepartment, saveTenant, removeTenant }
 }

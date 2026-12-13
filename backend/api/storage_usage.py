@@ -1,7 +1,10 @@
 """Platform administrator view of tenant PVC and backing-node capacity."""
 import asyncio
 from datetime import datetime, timezone
+from typing import Literal
+from uuid import UUID
 
+import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -11,6 +14,7 @@ from backend.core.db import Audit, StorageUsageSnapshot, Tenant
 from backend.core.generation_client import tenant_storage
 from backend.core.preview_backend import backend as preview_backend
 from backend.domain.roles import can_manage
+from backend.domain.tenant_storage import StorageIncrease
 
 router = APIRouter(prefix="/api/admin/storage-usage")
 
@@ -34,11 +38,15 @@ def snapshot_view(row):
         return {"status": "not_measured", "claim_name": "", "requested_bytes": 0,
                 "used_bytes": 0, "capacity_bytes": 0, "available_bytes": 0,
                 "usage_percent": 0, "level": "unknown", "measured_at": None, "error": None}
-    percent = round(row.used_bytes / row.requested_bytes * 100, 1) if row.requested_bytes else 0
-    return {"status": row.status, "claim_name": row.claim_name,
+    basis = row.requested_bytes
+    if row.storage_class == "local-path":
+        basis = max(basis, row.budget_bytes or 0)
+    percent = round(row.used_bytes / basis * 100, 1) if basis else 0
+    return {"storage_class": row.storage_class, "basis_bytes": basis,
+            "status": row.status, "claim_name": row.claim_name,
             "requested_bytes": row.requested_bytes, "used_bytes": row.used_bytes,
             "capacity_bytes": row.capacity_bytes, "available_bytes": row.available_bytes,
-            "usage_percent": percent, "level": level(row.used_bytes, row.requested_bytes),
+            "usage_percent": percent, "level": level(row.used_bytes, basis),
             "measured_at": row.measured_at.isoformat(), "error": row.error}
 
 
@@ -112,6 +120,7 @@ async def refresh_usage(request: Request, db: Session = Depends(get_db)):
             if row is None:
                 row = StorageUsageSnapshot(tenant_id=tenant_id, kind=kind, claim_name="")
                 db.add(row)
+            row.storage_class = value.get("storage_class")
             row.claim_name = str(value.get("claim_name") or "")[:253]
             for field in ("requested_bytes", "used_bytes", "capacity_bytes", "available_bytes"):
                 setattr(row, field, max(0, int(value.get(field) or 0)))
@@ -122,5 +131,48 @@ async def refresh_usage(request: Request, db: Session = Depends(get_db)):
             except (TypeError, ValueError):
                 row.measured_at = datetime.now(timezone.utc)
     db.add(Audit(actor_id=admin.id, action="storage_usage.refreshed"))
+    db.commit()
+    return summary(db)
+
+
+async def request_expansion(settings, tenant_id, kind, change):
+    if kind == "generation":
+        url, token = settings.codex_controller_url, settings.codex_controller_token
+    else:
+        url, token = settings.preview_controller_url, settings.preview_controller_token
+    if not url or not token.get_secret_value():
+        raise HTTPException(503, "ストレージ管理機能が未設定です。")
+    try:
+        async with httpx.AsyncClient(timeout=40, trust_env=False) as client:
+            response = await client.put(f"{url}/tenants/{tenant_id}/storage",
+                headers={"Authorization": "Bearer " + token.get_secret_value()},
+                json=change.model_dump())
+        response.raise_for_status()
+        if response.json().get("requested_bytes") != change.size_gib * 1024**3:
+            raise ValueError
+    except (httpx.HTTPError, ValueError, AttributeError):
+        raise HTTPException(503, "拡張要求を確認できません。再計測し、ストレージの拡張対応と権限を確認してください。") from None
+
+
+@router.put("/{tenant_id}/{kind}")
+async def increase_storage(tenant_id: UUID, kind: Literal["generation", "preview"],
+                           change: StorageIncrease, request: Request, db: Session = Depends(get_db)):
+    admin = administrator(request, db)
+    key = (str(tenant_id), kind)
+    local = change.storage_class == "local-path"
+    row = db.get(StorageUsageSnapshot, key, with_for_update=local)
+    if (not row or row.status != "ok" or row.storage_class != change.storage_class
+            or snapshot_view(row)["basis_bytes"] != change.current_bytes):
+        raise HTTPException(409, "容量設定が変わったか、未計測です。再計測してください。")
+    target = change.size_gib * 1024**3
+    if target <= change.current_bytes:
+        raise HTTPException(422, "現在より大きい容量を指定してください。")
+    if local:
+        row.budget_bytes = target
+    else:
+        await request_expansion(request.app.state.settings, tenant_id, kind, change)
+        row.requested_bytes = target
+    db.add(Audit(actor_id=admin.id, action="storage.budget_increased" if local else "storage.expansion_requested",
+                 resource_id=str(tenant_id), detail=f"{kind}: {change.current_bytes} -> {target} bytes"))
     db.commit()
     return summary(db)

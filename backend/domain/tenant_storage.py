@@ -2,11 +2,20 @@
 from hashlib import sha256
 from uuid import UUID
 
+from pydantic import BaseModel, ConfigDict, Field
+
 from backend.domain.app_images import pull_policy
 
 
 _BINARY_QUANTITIES = {"Ki": 1024, "Mi": 1024 ** 2, "Gi": 1024 ** 3,
                       "Ti": 1024 ** 4}
+
+
+class StorageIncrease(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    size_gib: int = Field(gt=0, le=8388607)  # Whole GiB safely representable in JS bytes.
+    current_bytes: int = Field(gt=0)
+    storage_class: str = Field(min_length=1, max_length=253)
 
 
 def canonical_tenant_id(value: str | UUID) -> str:

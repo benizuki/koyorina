@@ -285,6 +285,8 @@ class StorageUsageSnapshot(Base):
                                            primary_key=True)
     kind: Mapped[str] = mapped_column(String(20), primary_key=True)
     claim_name: Mapped[str] = mapped_column(String(253))
+    storage_class: Mapped[str | None] = mapped_column(String(253), nullable=True)
+    budget_bytes: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     requested_bytes: Mapped[int] = mapped_column(BigInteger, default=0)
     used_bytes: Mapped[int] = mapped_column(BigInteger, default=0)
     capacity_bytes: Mapped[int] = mapped_column(BigInteger, default=0)

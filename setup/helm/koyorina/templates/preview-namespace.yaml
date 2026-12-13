@@ -51,6 +51,9 @@ rules:
     resources: [persistentvolumeclaims]
     verbs: [get, list, create, delete]
   - apiGroups: [""]
+    resources: [persistentvolumeclaims]
+    verbs: [patch]
+  - apiGroups: [""]
     resources: [pods/log]
     verbs: [get]
   # 調査用の単発コマンド実行（PREVIEW_SHELL_ENABLED で有効にした環境だけ）。

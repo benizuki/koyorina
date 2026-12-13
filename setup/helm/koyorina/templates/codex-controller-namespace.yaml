@@ -20,6 +20,9 @@ rules:
     resources: [pods, persistentvolumeclaims, secrets]
     verbs: [get, list, create, delete]
   - apiGroups: [""]
+    resources: [persistentvolumeclaims]
+    verbs: [patch]
+  - apiGroups: [""]
     resources: [pods/log]
     verbs: [get]
   # 画面（システム設定・テナント設定）でWIFを有効にしたときの、生成エージェントの身元と設定。

@@ -10,10 +10,10 @@ import DepartmentMaster from '@/components/DepartmentMaster.vue'
 import { computed, onMounted, ref, watch } from 'vue'
 import { useMasters } from '@/composables/useMasters'
 import { api } from '@/composables/useApi'
-import type { ManagedUser, Tenant } from '@/types'
+import type { ManagedUser, StorageClaimUsage, StorageUsageSummary, Tenant } from '@/types'
 import { APP_NAME } from '@/branding'
 const props = defineProps<{ currentUserId: string }>()
-const { users, departments, roles, tenantRoles, tenants, usage, storage, loading, error, refresh, refreshUsage, refreshStorage, saveUser,
+const { users, departments, roles, tenantRoles, tenants, usage, storage, loading, error, refresh, refreshUsage, refreshStorage, increaseStorage, saveUser,
         saveDepartment, removeDepartment, removeUser, saveTenant, removeTenant } = useMasters()
 const tab = ref('users')
 const settingsGroups = [
@@ -39,7 +39,6 @@ const openedGroups = ref<string[]>([])
 watch(activeGroup, title => {
   if (title && !openedGroups.value.includes(title)) openedGroups.value.push(title)
 }, { immediate: true })
-const formPages = ['ai-settings', 'drive', 'registry', 'branding', 'support']
 const dateText = (value: Date) => `${value.getFullYear()}-${String(value.getMonth() + 1).padStart(2, '0')}-${String(value.getDate()).padStart(2, '0')}`
 const usageEnd = ref(dateText(new Date()))
 const usageStart = ref(dateText(new Date(Date.now() - 29 * 24 * 60 * 60 * 1000)))
@@ -175,9 +174,34 @@ const bytes = (value: number) => {
 }
 const storageStatus = (value: string) => ({ ok: '正常', warning: '注意', danger: '逼迫',
   unknown: '未計測' }[value] ?? value)
-const claimText = (claim: { status: string; used_bytes: number; requested_bytes: number }) =>
+const storageKinds = ['generation', 'preview'] as const
+type StorageKind = typeof storageKinds[number]
+type StorageTenant = StorageUsageSummary['tenants'][number]
+const change = ref<{ row: StorageTenant; kind: StorageKind; current: number; storageClass: string }>()
+const targetGiB = ref('')
+const storageMessage = ref('')
+const localBudget = computed(() => change.value?.storageClass === 'local-path')
+const validIncrease = computed(() => !!change.value && Number.isInteger(Number(targetGiB.value))
+  && Number(targetGiB.value) <= 8388607 && Number(targetGiB.value) * 1024 ** 3 > change.value.current)
+function openIncrease(row: StorageTenant, kind: StorageKind) {
+  const { storage_class, basis_bytes } = row[kind]
+  if (!storage_class || !basis_bytes) return
+  targetGiB.value = ''
+  storageMessage.value = error.value = ''
+  change.value = { row, kind, current: basis_bytes, storageClass: storage_class }
+}
+async function submitIncrease() {
+  if (!change.value || !validIncrease.value || loading.value) return
+  const { row, kind, storageClass, current } = change.value
+  if (await increaseStorage(row.tenant_id, kind, storageClass, current, Number(targetGiB.value))) {
+    storageMessage.value = localBudget.value ? '警告基準を変更しました。'
+      : '拡張を申請しました。実容量への反映には時間がかかる場合があります。'
+    change.value = undefined
+  }
+}
+const claimText = (claim: StorageClaimUsage) =>
   claim.status === 'missing' ? '未作成' : claim.status === 'not_measured' ? '未計測' :
-  claim.status === 'error' ? '計測失敗' : `${bytes(claim.used_bytes)} / ${bytes(claim.requested_bytes)}`
+  claim.status === 'error' ? '計測失敗' : `${bytes(claim.used_bytes)} / ${bytes(claim.basis_bytes ?? claim.requested_bytes)}`
 </script>
 
 <template>
@@ -198,7 +222,7 @@ const claimText = (claim: { status: string; used_bytes: number; requested_bytes:
         </v-list-group>
       </v-list>
     </nav>
-    <div class="admin-content" :class="{ 'admin-content--form': formPages.includes(tab) }">
+    <div class="admin-content">
       <SystemPostgres v-if="tab === 'postgres'" />
       <SystemAppEgress v-if="tab === 'egress'" />
 
@@ -241,8 +265,8 @@ const claimText = (claim: { status: string; used_bytes: number; requested_bytes:
             @click="refreshStorage(true)">再計測</v-btn>
         </div>
         <p class="tip usage-note mb-4"><v-icon icon="mdi-information-outline" />
-          <span>local-pathの20Giは要求サイズで、テナントごとの強制上限ではありません。
-            実際の停止リスクはノード全体の空き容量でも判断してください。</span></p>
+          <span>各領域は「使用量 / 要求容量」で表示します。local-path の分母は警告基準で、ノードの空き容量を共有します。
+            変更ボタンがない場合は再計測してください。</span></p>
         <div v-if="storage" class="usage-cards storage-cards mb-4">
           <v-card class="metric pa-4"><v-icon icon="mdi-harddisk" /><div>
             <strong>{{ bytes(storage.node.available_bytes) }}</strong><span>ノード空き</span></div></v-card>
@@ -257,19 +281,51 @@ const claimText = (claim: { status: string; used_bytes: number; requested_bytes:
         <v-progress-linear v-if="storage && storage.node.capacity_bytes" class="mb-4" height="10"
           :model-value="storage.node.usage_percent"
           :color="storage.node.level === 'danger' ? 'error' : storage.node.level === 'warning' ? 'warning' : 'primary'" />
+        <v-alert v-if="storageMessage" type="success" closable class="mb-4"
+          @click:close="storageMessage = ''">{{ storageMessage }}</v-alert>
         <v-card v-if="storage">
           <div class="card-heading"><strong>テナント別</strong><span>{{ storage.tenants.length }}件</span></div>
           <v-table density="compact" class="storage-table"><thead><tr><th>テナント</th><th>生成領域</th>
             <th>プレビュー領域</th><th>合計</th><th>状態</th><th>計測日時</th></tr></thead>
             <tbody><tr v-for="row in storage.tenants" :key="row.tenant_id">
-              <td>{{ row.tenant_name }}</td><td>{{ claimText(row.generation) }}</td>
-              <td>{{ claimText(row.preview) }}</td><td>{{ bytes(row.used_bytes) }}</td>
+              <td>{{ row.tenant_name }}</td>
+              <td v-for="kind in storageKinds" :key="kind">
+                {{ claimText(row[kind]) }}
+                <v-btn v-if="row[kind].status === 'ok' && row[kind].storage_class && row[kind].basis_bytes"
+                  size="small" variant="text" color="primary" :disabled="loading" @click="openIncrease(row, kind)">
+                  {{ row[kind].storage_class === 'local-path' ? '基準変更' : '増量' }}
+                </v-btn>
+              </td><td>{{ bytes(row.used_bytes) }}</td>
               <td><span class="chip chip--sm" :class="row.level === 'danger' ? 'chip--warn' : 'chip--brand'">
                 {{ storageStatus(row.level) }}</span></td>
               <td>{{ row.generation.measured_at ? new Date(row.generation.measured_at).toLocaleString('ja-JP') : '—' }}</td>
             </tr></tbody></v-table>
           <p v-if="!storage.tenants.length" class="empty-usage">テナントがありません。</p>
         </v-card>
+        <v-dialog :model-value="!!change" max-width="480" :persistent="loading"
+          @update:model-value="change = undefined">
+          <v-card v-if="change" :title="localBudget ? '警告基準を引き上げる' : 'ストレージを増量する'">
+            <v-card-text>
+              <strong>{{ change.row.tenant_name }} ／ {{ change.kind === 'generation' ? '生成領域' : 'プレビュー領域' }}</strong>
+              <p class="mb-3">現在の{{ localBudget ? '警告基準' : '要求容量' }}　{{ bytes(change.current) }}</p>
+              <p v-if="localBudget" class="mb-4">local-path では設定値の80%で注意、90%で逼迫と表示します。
+                ノードの空き容量や実際に保存できる量は変わりません。</p>
+              <p v-else class="mb-4">{{ change.storageClass }} に拡張を申請します。増量後は縮小できません。
+                追加料金が発生する場合があります。</p>
+              <v-text-field v-model="targetGiB" type="number" suffix="GiB" :disabled="loading"
+                :label="localBudget ? '新しい警告基準' : '増量後の要求容量'" step="1"
+                :min="Math.floor(change.current / 1024 ** 3) + 1" max="8388607"
+                hint="現在より大きい整数を入力してください" persistent-hint @keyup.enter="submitIncrease" />
+              <v-alert v-if="error" class="mt-3" type="error">{{ error }}</v-alert>
+            </v-card-text>
+            <v-card-actions>
+              <v-btn :disabled="loading" @click="change = undefined">キャンセル</v-btn>
+              <v-btn color="primary" :loading="loading" :disabled="!validIncrease" @click="submitIncrease">
+                {{ localBudget ? '基準を変更' : '増量を申請' }}
+              </v-btn>
+            </v-card-actions>
+          </v-card>
+        </v-dialog>
       </template>
 
       <template v-if="tab === 'usage'">
@@ -550,7 +606,6 @@ const claimText = (claim: { status: string; used_bytes: number; requested_bytes:
 .page-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--sp-4); }
 .page-heading > p { flex: 1 1 24rem; }
 .admin-content :deep(.v-table th) { white-space: nowrap; }
-.admin-content--form { max-width: var(--form-max-width); }
 @media (max-width: 68rem) {
   .admin-layout { grid-template-columns: minmax(0, 1fr); }
   .admin-nav { display: none; }
