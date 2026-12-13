@@ -130,6 +130,10 @@ for (const name of ['light', 'dark']) {
     check(`${ink} on ${worst.on.replace('--surface-', '')}`, worst.ratio)
   }
 
+  for (const token of Object.keys(t).filter(key => key.startsWith('--syntax-'))) {
+    check(token, Math.min(contrast(t[token], t['--surface-subtle']), contrast(t[token], t['--surface-sunken'])))
+  }
+
   for (const [state, surfaceToken] of Object.entries(STATE_SURFACE)) {
     const text = t[`--text-${state}`]
     check(

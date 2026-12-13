@@ -1,0 +1,58 @@
+{
+  "login": {
+    "path": "backend/api/app_handoff.py",
+    "start": 31,
+    "end": 37,
+    "title": "認証｜誰が開いたか",
+    "detail": "Koyorinaのログイン状態から利用者を確認します。ログインしていないときは、ここでログインを案内します。",
+    "definition": "backend/api/app_handoff/handoff"
+  },
+  "check": {
+    "path": "backend/api/app_handoff.py",
+    "start": 38,
+    "end": 40,
+    "title": "認可｜開いてよいか",
+    "detail": "プレビューと公開版では、利用できる人の条件が違います。許可されていないときは、アプリが見つからないと伝えて処理を止めます。",
+    "definition": "backend/api/app_handoff/handoff"
+  },
+  "preview": {
+    "path": "backend/api/projects.py",
+    "start": 48,
+    "end": 51,
+    "title": "プレビューの利用条件",
+    "detail": "所有者や共同開発者か、開発に必要な権限があるかを確認します。管理権限を持つ所有者も開けます。",
+    "definition": "backend/api/projects/may_edit"
+  },
+  "published": {
+    "path": "backend/domain/publication.py",
+    "start": 121,
+    "end": 135,
+    "title": "公開版の利用条件",
+    "detail": "利用者と所属先の状態、利用ロール、本人または所属組織への公開許可を確認します。",
+    "definition": "backend/domain/publication/permitted"
+  },
+  "session": {
+    "path": "backend/api/app_handoff.py",
+    "start": 63,
+    "end": 69,
+    "title": "ログイン状態を引き継ぐ",
+    "detail": "引き継ぎが確認できたら、ブラウザにアプリ専用のCookieを保存し、元の画面に戻します。",
+    "definition": "backend/api/app_handoff/receive"
+  },
+  "previewAgain": {
+    "path": "backend/api/app_proxy.py",
+    "start": 70,
+    "end": 75,
+    "title": "アクセスごとに再確認する",
+    "detail": "プレビューの画面やデータを要求するたびに、利用者と権限を確認します。",
+    "definition": "backend/api/app_proxy/authorize"
+  },
+  "publishedAgain": {
+    "path": "backend/api/published_proxy.py",
+    "start": 32,
+    "end": 36,
+    "title": "アクセスごとに再確認する",
+    "detail": "公開版の画面やデータを要求するたびに、利用者と公開許可を確認します。",
+    "definition": "backend/api/published_proxy/authorize"
+  }
+}

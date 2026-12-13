@@ -265,3 +265,14 @@ h1, h2, h3 { line-height: var(--lh-tight); overflow-wrap: anywhere; }
 
 .v-data-table thead th { font-size: var(--fs-sm); font-weight: var(--fw-bold); }
 .v-data-table tbody td { font-size: var(--fs-sm); }
+
+/* highlight.js の出力。ファイル全体、処理の抜粋、Markdown内のコードで共通。 */
+pre code :is(.hljs-keyword, .hljs-selector-tag, .hljs-meta, .hljs-doctag) {
+  color: var(--syntax-keyword); font-weight: var(--fw-medium);
+}
+pre code :is(.hljs-title, .hljs-built_in, .hljs-section, .hljs-selector-class) { color: var(--syntax-function); }
+pre code :is(.hljs-string, .hljs-regexp, .hljs-addition) { color: var(--syntax-string); }
+pre code :is(.hljs-name, .hljs-selector-id, .hljs-deletion) { color: var(--syntax-tag); }
+pre code :is(.hljs-attr, .hljs-attribute, .hljs-selector-attr, .hljs-property) { color: var(--syntax-attribute); }
+pre code :is(.hljs-number, .hljs-literal, .hljs-symbol, .hljs-type, .hljs-variable) { color: var(--syntax-value); }
+pre code :is(.hljs-comment, .hljs-quote) { color: var(--syntax-comment); font-style: italic; }

@@ -178,3 +178,20 @@ def test_others_cannot_download_the_files(context):
     client, (pid, _, _, _) = context
     login(client, "other@example.com")
     assert client.get(f"/api/projects/{pid}/files/archive").status_code == 404
+    assert client.get(f"/api/projects/{pid}/files/flow").status_code == 404
+
+
+def test_flow_only_returns_visible_project_sources(context, monkeypatch):
+    client, (pid, _, _, _) = context
+    code = '@app.get("/items")\ndef items():\n    return []'
+
+    async def controller(settings, user_id, method, path, *args, **kwargs):
+        assert path == f"/projects/{pid}/archive"
+        return {"files": [{"path": "backend/main.py", "content": code},
+                          {"path": "../outside.py", "content": code}]}
+
+    monkeypatch.setattr("backend.api.generation.controller", controller)
+    login(client, "owner@example.com")
+    response = client.get(f"/api/projects/{pid}/files/flow")
+    assert response.status_code == 200
+    assert response.json()["sources"] == {"backend/main.py": code}

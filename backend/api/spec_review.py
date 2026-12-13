@@ -376,3 +376,46 @@ async def apply(project_id: UUID, payload: Selection, request: Request, db: Sess
     project.spec_review = {**review, "revision": project.revision + 1, "changes": [],
                            "status": "applied" if len(indices) == len(changes) else "partial"}
     return commit(db, user, project, "spec.code_applied")
+
+
+class FlowRequest(RevisionInput):
+    feature: int = Field(ge=0, lt=150)
+    hash: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+@router.post("/flow")
+async def analyze_flow(project_id: UUID, payload: FlowRequest, request: Request, db: Session = Depends(get_db)):
+    from backend.domain import flow_analysis
+    from backend.domain.source_flow import source_flow
+
+    user = actor(request, db)
+    project = working(db, project_id, user)
+    check(db, project, payload.revision)
+    uid, tenant = user.id, project.tenant_id
+    provider = default_provider(db, tenant) or "gemini"
+    check_provider(request, db, tenant, user, provider)
+    db.rollback()
+    entries = await sources(request, project_id, tenant)
+    snapshot = await run_in_threadpool(source_flow, entries)
+    if snapshot["hash"] != payload.hash or payload.feature >= len(snapshot["flows"]):
+        raise HTTPException(409, "コードが変わりました。処理の流れを更新してください。")
+    try:
+        context, evidence = await run_in_threadpool(flow_analysis.prepare, snapshot, payload.feature)
+        body = source_specification.SourceAnalysisInput(flow=True, provider=provider, context=context)
+    except ValueError:
+        raise HTTPException(422, "この機能には解析できる画面側のコードがありません。") from None
+    answer = await controller(request.app.state.settings, uid, "POST", f"/projects/{project_id}/analyze-sources",
+                              body.model_dump(), tenant_id=tenant, timeout=source_specification.SOURCE_ANALYSIS_TIMEOUT + 65)
+    try:
+        result = flow_analysis.organize(snapshot, payload.feature, evidence, flow_analysis.FlowAnswer.model_validate(answer))
+    except ValueError:
+        raise HTTPException(502, "AIの回答をコードと照合できませんでした。元の図を表示しています。") from None
+    user = actor(request, db)
+    project = working(db, project_id, user)
+    check(db, project, payload.revision)
+    if project.tenant_id != tenant or (default_provider(db, tenant) or "gemini") != provider:
+        raise HTTPException(409, "テナントまたは既定AIが変更されました。")
+    check_provider(request, db, tenant, user, provider)
+    db.add(Audit(actor_id=user.id, action="project.flow_analyzed", resource_id=project.id))
+    db.commit()
+    return {"flow": result, "provider": provider}

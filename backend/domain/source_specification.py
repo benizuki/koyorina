@@ -62,6 +62,8 @@ class SourceSpecification(BaseModel):
 
 class SourceAnalysisInput(BaseModel):
     model: str = Field(default="", max_length=100, exclude_if=lambda value: not value)
+    structure: bool = Field(default=False, exclude_if=lambda value: not value)
+    flow: bool = Field(default=False, exclude_if=lambda value: not value)
     review: bool = Field(default=False, exclude_if=lambda value: not value)
     provider: Provider = "gemini"
     model_config = ConfigDict(extra="forbid")
@@ -212,11 +214,7 @@ class ScreenElements(HTMLParser):
             self.pending = None
 
 
-def api_requirements(source: str, path: str):
-    try:
-        tree = ast.parse(source)
-    except SyntaxError:
-        return
+def router_prefixes(tree):
     prefixes = {}
     for node in tree.body:
         if not isinstance(node, ast.Assign) or not isinstance(node.value, ast.Call):
@@ -228,6 +226,29 @@ def api_requirements(source: str, path: str):
         if isinstance(prefix, ast.Constant) and isinstance(prefix.value, str):
             prefixes.update((target.id, prefix.value) for target in node.targets if isinstance(target, ast.Name))
 
+    return prefixes
+
+
+def endpoint_routes(node, prefixes):
+    for decorator in node.decorator_list:
+        if not isinstance(decorator, ast.Call) or not isinstance(decorator.func, ast.Attribute):
+            continue
+        method = decorator.func.attr
+        route = decorator.args[0] if decorator.args else next(
+            (item.value for item in decorator.keywords if item.arg == "path"), None)
+        if (method in API_METHODS and isinstance(route, ast.Constant)
+                and isinstance(route.value, str) and route.value.startswith("/")):
+            target = decorator.func.value
+            prefix = prefixes.get(target.id, "") if isinstance(target, ast.Name) else ""
+            yield decorator, method.upper(), prefix + route.value
+
+
+def api_requirements(source: str, path: str):
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return
+    prefixes = router_prefixes(tree)
     for node in ast.walk(tree):
         if isinstance(node, ast.ClassDef) and any(
             isinstance(base, ast.Name) and base.id in {"Base", "BaseModel", "SQLModel"} for base in node.bases
@@ -238,17 +259,8 @@ def api_requirements(source: str, path: str):
                 yield f"データ定義 {node.name}（項目 {', '.join(fields[:12])}、{path}）"
         if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             continue
-        for decorator in node.decorator_list:
-            if not isinstance(decorator, ast.Call) or not isinstance(decorator.func, ast.Attribute):
-                continue
-            method = decorator.func.attr
-            route = decorator.args[0] if decorator.args else next(
-                (item.value for item in decorator.keywords if item.arg == "path"), None)
-            if (method in API_METHODS and isinstance(route, ast.Constant)
-                    and isinstance(route.value, str) and route.value.startswith("/")):
-                target = decorator.func.value
-                prefix = prefixes.get(target.id, "") if isinstance(target, ast.Name) else ""
-                yield f"API定義 {method.upper()} {prefix}{route.value}（{node.name}、{path}）"
+        for _, method, route in endpoint_routes(node, prefixes):
+            yield f"API定義 {method} {route}（{node.name}、{path}）"
 
 
 def analyze(bundle: CodeBundle) -> list[str]:

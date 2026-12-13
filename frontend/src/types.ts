@@ -318,3 +318,53 @@ export interface TenantGoogleDriveInput {
   enabled: boolean; own_client: boolean; client_id: string
   picker_api_key: string; project_number: string
 }
+
+export interface SourceCall {
+  name: string
+  line: number
+  end: number
+}
+
+export interface SourceDefinition {
+  sites?: SourceCall[]
+  path: string
+  name: string
+  start: number
+  end: number
+  inputs: string
+  output: string
+  calls: Record<string, string>
+  code?: string
+}
+
+export interface SourceFlowStep {
+  method?: string
+  route?: string
+  definition?: string
+  startup?: boolean
+  auth?: boolean
+  title: string
+  detail: string
+  path: string
+  start: number
+  end: number
+}
+
+export interface SourceFlowResult {
+  hash: string
+  stale?: boolean
+  previous?: { provider: AIProvider; model: string }
+  structure?: { feature?: number | null; provider: AIProvider; model: string; saved: number; analyses: Record<string, SourceFlowResult['flows'][number]> }
+  definitions: Record<string, SourceDefinition>
+  flows: {
+    individual?: { provider: AIProvider; model: string; saved: number }
+    title: string
+    summary?: string
+    reason?: string
+    response?: string
+    steps: SourceFlowStep[]
+    link?: { method: string; url: string; send: number; receive: number | null; resume?: number; ambiguous: boolean }
+  }[]
+  sources: Record<string, string>
+  partial: boolean
+}

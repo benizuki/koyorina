@@ -24,6 +24,7 @@ from backend.domain.generation import (CodeBundle, GENERATION_ERRORS, MAX_ARCHIV
                                        model_settings, validation_problems)
 from backend.domain import generation_checks, attachments, google_drive, tenant_ai, project_archive, source_specification
 from backend.api.projects import archive_spec, chosen_tenant, mark_spec_edited, output as project_output
+from backend.domain.source_flow import STRUCTURE_VERSION, source_flow
 from backend.domain.roles import can_develop_somewhere
 from backend.domain.projects import GoogleDriveAvailability, LlmAvailability, ProjectInput, project_tables
 from backend.api.projects import admin_needs_support, administered, editable, readable, working
@@ -1030,6 +1031,30 @@ async def files(project_id: UUID, request: Request, path: str = ""):
     query = "?path=" + quote(path, safe="") if path else ""
     return await controller(request.app.state.settings, user_id, "GET",
                             f"/projects/{project_id}/files{query}", tenant_id=tenant_id)
+
+
+@router.get("/{project_id}/files/flow")
+async def file_flow(project_id: UUID, request: Request):
+    """図と表示用コードは同じ時点のファイルから作る。"""
+    user_id, tenant_id, artifact = await run_in_threadpool(latest_local_bundle, request, project_id)
+    entries = await current_code(request.app.state.settings, user_id, tenant_id, project_id, artifact)
+
+    def diagram():
+        from backend.domain.spec_review import fingerprint
+        with request.app.state.sessions() as db:
+            project = readable(db, project_id, actor(request, db))
+            if project.tenant_id != tenant_id:
+                raise HTTPException(409, "テナントが変更されました。")
+            saved = project.source_structure
+        if saved and saved["tenant"] == tenant_id:
+            if saved["version"] == STRUCTURE_VERSION and saved["snapshot"]["hash"] == fingerprint(entries):
+                paths = set(saved["paths"])
+                return dict(saved["snapshot"], sources={p: text for p, text in entries if p in paths},
+                            structure={k: saved.get(k) for k in ("provider", "model", "saved", "analyses", "feature")})
+            return dict(source_flow(entries), stale=True, previous={k: saved[k] for k in ("provider", "model")})
+        return source_flow(entries)
+
+    return await run_in_threadpool(diagram)
 
 
 @router.get("/{project_id}/files/archive")

@@ -17,16 +17,34 @@ for (const [name, language] of Object.entries({ bash, css, ini, javascript, json
   hljs.registerLanguage(name, language)
 }
 
+// VueのテンプレートとCSSはXML文法を使い、script内は型注釈にも対応する。
+hljs.registerLanguage('vue', engine => {
+  const grammar = xml(engine)
+  for (const mode of grammar.contains) {
+    if (typeof mode !== 'string' && mode.starts?.subLanguage === 'javascript') {
+      mode.starts.subLanguage = 'typescript'
+    }
+  }
+  return grammar
+})
+
 const BY_SUFFIX: Record<string, string> = {
   py: 'python', ts: 'typescript', js: 'javascript', mjs: 'javascript', json: 'json',
-  css: 'css', vue: 'xml', html: 'xml', md: 'markdown', yaml: 'yaml', yml: 'yaml',
+  css: 'css', vue: 'vue', html: 'xml', md: 'markdown', yaml: 'yaml', yml: 'yaml',
+  tsx: 'typescript', mts: 'typescript', jsx: 'javascript', cjs: 'javascript', xml: 'xml', svg: 'xml',
+  python: 'python', javascript: 'javascript', typescript: 'typescript', bash: 'bash',
   sql: 'sql', toml: 'ini', ini: 'ini', sh: 'bash',
 }
 
 /** 色付けしたHTML。文法が分からないものはそのまま文字として出す。 */
-export function highlight(path: string, text: string): string {
+export function highlight(path: string, text: string, fragment = false): string {
   const suffix = path.slice(path.lastIndexOf('.') + 1).toLowerCase()
-  const language = BY_SUFFIX[suffix]
+  let language = BY_SUFFIX[suffix]
+  // 抜粋では外側のscriptタグが無い。テンプレートのタグ・イベント属性はHTMLとして残す。
+  if (fragment && (suffix === 'vue' || suffix === 'html')
+      && !/^\s*(?:<|@|v-on:|on(?:click|change|submit)\s*=)/i.test(text)) {
+    language = suffix === 'vue' ? 'typescript' : 'javascript'
+  }
   // highlight.js は入力をエスケープして返す。生成されたコードをそのまま描画しない。
   if (!language) return escape(text)
   try { return hljs.highlight(text, { language, ignoreIllegals: true }).value }

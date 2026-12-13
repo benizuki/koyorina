@@ -57,3 +57,7 @@ export function useSources(projectId: string) {
 
   return { files, truncated, selected, text, loading, error, downloading, refresh, open, download }
 }
+
+export function loadSourceFlow(projectId: string) {
+  return api<import('@/types').SourceFlowResult>(`/api/projects/${projectId}/files/flow`)
+}

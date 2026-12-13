@@ -1,16 +1,12 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
-import { highlight } from '@/composables/useHighlight'
+import SourceCode from './SourceCode.vue'
 import { useClipboard } from '@/composables/useClipboard'
 import { renderMarkdown } from '@/composables/useMarkdown'
 import { useSources } from '@/composables/useSources'
 const props = defineProps<{ projectId: string; projectName?: string; active: boolean; generating: boolean }>()
 const { files, truncated, selected, text, loading, error, downloading, refresh, open, download } =
   useSources(props.projectId)
-// 行番号を付ける。指摘が「main.py:12」の形で来るので、目で追えるようにする。
-const lines = computed(() => text.value.split('\n'))
-// 色付けは highlight.js。入力はエスケープされて返るので、そのまま描画してよい。
-const colored = computed(() => highlight(selected.value, text.value))
 // Markdownは読む形で出す。切り替えで元の文面も見られるようにする。
 const markdown = computed(() => selected.value.toLowerCase().endsWith('.md'))
 const raw = ref(false)
@@ -92,10 +88,7 @@ watch(() => props.generating, (now, before) => { if (before && !now && props.act
               @click="raw = !raw">{{ raw ? '整形して表示' : '元の文面' }}</v-btn>
           </div>
           <article v-if="markdown && !raw" class="markdown" v-html="article" />
-          <div v-else class="code">
-            <pre class="numbers">{{ lines.map((_, index) => index + 1).join('\n') }}</pre>
-            <pre class="text"><code v-html="colored" /></pre>
-          </div>
+          <SourceCode v-else :path="selected" :text="text" />
         </template>
       </div>
     </div>
@@ -148,21 +141,5 @@ watch(() => props.generating, (now, before) => { if (before && !now && props.act
   padding-left: var(--sp-4); color: var(--ink-3); }
 .markdown :deep(a) { color: var(--text-brand); }
 .markdown :deep(img) { max-width: 100%; }
-.code { display: flex; gap: var(--sp-3); flex: 1; min-height: 0; overflow: auto;
-  background: var(--surface-subtle); border-radius: var(--radius-md); padding: var(--sp-3); }
-.numbers { color: var(--ink-muted); text-align: right; user-select: none; }
-/* 色は配色トークンから取る。テーマを切り替えても浮かないようにする。 */
-.text :deep(.hljs-keyword), .text :deep(.hljs-built_in), .text :deep(.hljs-literal),
-.text :deep(.hljs-selector-tag) { color: var(--text-brand); }
-.text :deep(.hljs-string), .text :deep(.hljs-attr), .text :deep(.hljs-attribute),
-.text :deep(.hljs-selector-attr) { color: var(--text-warn); }
-.text :deep(.hljs-number), .text :deep(.hljs-symbol), .text :deep(.hljs-meta) { color: var(--text-danger); }
-.text :deep(.hljs-comment), .text :deep(.hljs-quote) { color: var(--ink-muted); font-style: italic; }
-.text :deep(.hljs-title), .text :deep(.hljs-name), .text :deep(.hljs-section) { color: var(--ink-1);
-  font-weight: var(--fw-medium); }
-.text :deep(.hljs-tag) { color: var(--ink-3); }
-.text { flex: 1; }
-pre { font-family: var(--font-mono); font-size: var(--fs-xs);
-  line-height: 1.6; margin: 0; white-space: pre; }
 .meta { color: var(--ink-4); font-size: var(--fs-xs); }
 </style>

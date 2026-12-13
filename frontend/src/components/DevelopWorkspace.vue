@@ -6,6 +6,7 @@ import ChatPanel from './ChatPanel.vue'
 import PreviewControls from './PreviewControls.vue'
 import PublicationPanel from './PublicationPanel.vue'
 import PreviewFrame from './PreviewFrame.vue'
+import SourceFlow from './SourceFlow.vue'
 import SourceBrowser from './SourceBrowser.vue'
 import { useCodex } from '@/composables/useCodex'
 import ChangeHistory from './ChangeHistory.vue'
@@ -70,7 +71,7 @@ const visibleHistory = computed(() => history.value.slice(historyStart.value, hi
 const historyPages = computed(() => Math.ceil(history.value.length / pageSize))
 watch(history, () => { historyPage.value = 1 })
 // 変更履歴はファイルタブへ。いまのファイルと差分を同じ場所で見る。
-const fileView = ref<'current' | 'changes'>('current')
+const fileView = ref<'current' | 'flow' | 'changes'>('current')
 const changeList = ref<InstanceType<typeof ChangeHistory>>()
 watch(side, value => { if (value === 'history') loadHistory() })
 const active = computed(() => jobs.value.some(j => ['starting', 'generating'].includes(j.status)))
@@ -216,12 +217,15 @@ onMounted(async () => { await Promise.all([refresh(), refreshAccount(), beat()])
             :error="preview.error.value" />
           <template v-if="side === 'files'">
             <v-btn-toggle v-model="fileView" mandatory color="primary" variant="outlined" divided
-              density="comfortable" class="mb-3">
+              density="comfortable" class="mb-3 flex-shrink-0 overflow-x-auto">
               <v-btn value="current">いまのファイル</v-btn>
+              <v-btn value="flow">処理の流れ</v-btn>
               <v-btn value="changes">変更履歴</v-btn>
             </v-btn-toggle>
             <SourceBrowser v-if="fileView === 'current'" :project-id="project.id" :project-name="project.name"
               :active="side === 'files'" :generating="active" />
+            <SourceFlow v-else-if="fileView === 'flow'" :project-id="project.id" :generating="active"
+              :revision="project.revision" :readonly="readOnly" />
             <ChangeHistory v-else ref="changeList" :project-id="project.id"
               :active="side === 'files' && fileView === 'changes'" :read-only="readOnly"
               :can-administer="!!project.can_administer" />

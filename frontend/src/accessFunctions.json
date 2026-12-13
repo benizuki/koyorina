@@ -1,0 +1,131 @@
+{
+  "backend/api/app_handoff/handoff": {
+    "path": "backend/api/app_handoff.py",
+    "name": "handoff",
+    "start": 25,
+    "end": 45,
+    "inputs": "project は対象のアプリ、kind はプレビューか公開版か、request はブラウザの要求、next は戻り先です。",
+    "output": "許可されたらアプリへ移動する応答を返します。未ログインや権限不足のときは案内を返します。",
+    "calls": {
+      "actor": "backend/core/auth/actor",
+      "previewable": "backend/api/app_proxy/previewable",
+      "viewable": "backend/api/published_proxy/viewable",
+      "notice": "backend/api/app_proxy/notice"
+    },
+    "code": "@router.get(\"/auth/app-handoff\", include_in_schema=False)\ndef handoff(project: UUID, kind: str, request: Request, next: str = \"\"):\n    settings = request.app.state.settings\n    if kind not in app_hosts.KINDS or placement(request) is not None:\n        raise HTTPException(404, \"見つかりません。\")\n    with request.app.state.sessions() as db:\n        try:\n            user = actor(request, db)\n        except HTTPException as exc:\n            if exc.status_code != 401:\n                raise\n            return notice(f'<a href=\"{settings.app_origin}/\" target=\"_top\">Koyorinaにログイン</a>'\n                          \"してから、アプリを開き直してください。\", 401)\n        allowed = (previewable if kind == \"preview\" else viewable)(db, project, user)\n        if allowed is None:\n            return notice(\"アプリが見つかりません。\", 404)\n        user_id = user.id\n    token = app_hosts.sign(settings.app_session_secret, \"handoff\", user_id, project, kind)\n    origin = origin_of(settings, project, kind)\n    query = urlencode({\"token\": token, \"next\": app_hosts.safe_next(next, entrance(project, kind))})\n    return RedirectResponse(f\"{origin}{app_hosts.HANDOFF_PATH}?{query}\", status_code=303, headers=NO_STORE)"
+  },
+  "backend/api/app_handoff/receive": {
+    "path": "backend/api/app_handoff.py",
+    "name": "receive",
+    "start": 48,
+    "end": 69,
+    "inputs": "request はブラウザの要求、token は引き継ぎの証明、next は戻り先です。",
+    "output": "専用Cookieを設定した応答、または引き継げない場合の案内を返します。",
+    "calls": {
+      "notice": "backend/api/app_proxy/notice"
+    },
+    "code": "@router.get(app_hosts.HANDOFF_PATH, include_in_schema=False)\ndef receive(request: Request, token: str = \"\", next: str = \"\"):\n    settings = request.app.state.settings\n    where = placement(request)\n    if where is None:\n        raise HTTPException(404, \"見つかりません。\")\n    project_id, kind = where\n    user_id = app_hosts.verify(settings.app_session_secret, \"handoff\", token, project_id, kind,\n                               app_hosts.HANDOFF_MAX_AGE)\n    if user_id is None:\n        return notice(\"ログインの引き継ぎに失敗しました。Koyorinaの画面からアプリを開き直してください。\", 401)\n    with request.app.state.sessions() as db:\n        user = db.get(User, user_id)\n        if user is None or not user.enabled:\n            return notice(\"アプリが見つかりません。\", 404)\n    response = RedirectResponse(app_hosts.safe_next(next, entrance(project_id, kind)), status_code=303,\n                                headers=NO_STORE)\n    response.set_cookie(cookie_name(settings),\n                        app_hosts.sign(settings.app_session_secret, \"session\", user_id, project_id, kind),\n                        max_age=app_hosts.SESSION_MAX_AGE, path=\"/\", httponly=True,\n                        secure=settings.app_origin.startswith(\"https://\"), samesite=\"lax\")\n    return response"
+  },
+  "backend/api/app_proxy/notice": {
+    "path": "backend/api/app_proxy.py",
+    "name": "notice",
+    "start": 28,
+    "end": 33,
+    "inputs": "message は表示する案内、status は応答の状態を表す番号です。",
+    "output": "案内画面を返します。",
+    "calls": {},
+    "code": "def notice(message: str, status: int = 503) -> Response:\n    body = (\"<!doctype html><meta charset=\\\"utf-8\\\"><title>アプリ</title>\"\n            \"<style>body{font-family:system-ui;margin:3rem;color:#33474c}</style><p>\"\n            + message + \"</p>\")\n    return Response(body, status_code=status, media_type=\"text/html; charset=utf-8\",\n                    headers={\"Cache-Control\": \"no-store\", \"X-Content-Type-Options\": \"nosniff\"})"
+  },
+  "backend/api/app_proxy/previewable": {
+    "path": "backend/api/app_proxy.py",
+    "name": "previewable",
+    "start": 42,
+    "end": 45,
+    "inputs": "db はデータベース、project_id はアプリの識別子、user は利用者です。",
+    "output": "開ける場合はプロジェクト、開けない場合は None を返します。",
+    "calls": {
+      "may_edit": "backend/api/projects/may_edit"
+    },
+    "code": "def previewable(db, project_id, user):\n    \"\"\"プレビューを開けるのはオーナーと共同開発者だけ。\"\"\"\n    project = db.get(Project, str(project_id))\n    return project if project is not None and may_edit(db, project, user) else None"
+  },
+  "backend/api/app_proxy/authorize": {
+    "path": "backend/api/app_proxy.py",
+    "name": "authorize",
+    "start": 63,
+    "end": 83,
+    "inputs": "request はブラウザの要求、project_id はアプリの識別子です。",
+    "output": "プロジェクトのIDと利用者情報を返します。許可されない場合は処理を止めます。",
+    "calls": {
+      "viewer": "backend/core/app_session/viewer",
+      "previewable": "backend/api/app_proxy/previewable"
+    },
+    "code": "def authorize(request: Request, project_id):\n    \"\"\"画面の資産取得ごとに呼ばれる。行ロックを取らず、DBセッションを即座に返す。\n\n    同期クエリのため、呼び出し側は必ず別スレッドで実行する。接続待ちが起きても\n    イベントループを塞がないようにする。\n    \"\"\"\n    with request.app.state.sessions() as db:\n        user = viewer(request, db, project_id, \"preview\")\n        project = previewable(db, project_id, user)\n\n        if project is None:\n            # 無関係な利用者には存在自体を知らせない。\n            raise HTTPException(404, \"アプリが見つかりません。\")\n\n        # 生成アプリにも役割を渡す。アプリ側で管理画面を出し分けられるようにする。\n        # ロールはそのアプリが置かれたテナントでのもの（admin / developer / user）。\n        identity = {\"id\": user.id, \"email\": user.email, \"admin\": can_manage(user),\n                    \"role\": tenant_role(db, user, project.tenant_id) or \"user\",\n                    \"name\": user.display_name}\n\n    return project.id, identity"
+  },
+  "backend/api/published_proxy/viewable": {
+    "path": "backend/api/published_proxy.py",
+    "name": "viewable",
+    "start": 23,
+    "end": 27,
+    "inputs": "db はデータベース、project_id はアプリの識別子、user は利用者です。",
+    "output": "開ける場合は公開情報、開けない場合は None を返します。",
+    "calls": {
+      "permitted": "backend/domain/publication/permitted"
+    },
+    "code": "def viewable(db, project_id, user):\n    \"\"\"Return the publication when this user may open it, otherwise None.\"\"\"\n    project = db.get(Project, str(project_id))\n    pub = db.get(AppPublication, str(project_id))\n    return pub if project and pub and permitted(db, project, user, pub) else None"
+  },
+  "backend/api/published_proxy/authorize": {
+    "path": "backend/api/published_proxy.py",
+    "name": "authorize",
+    "start": 30,
+    "end": 38,
+    "inputs": "request はブラウザの要求、project_id はアプリの識別子です。",
+    "output": "利用者情報と公開状態を返します。許可されない場合は処理を止めます。",
+    "calls": {
+      "viewer": "backend/core/app_session/viewer",
+      "viewable": "backend/api/published_proxy/viewable"
+    },
+    "code": "def authorize(request, project_id):\n    with request.app.state.sessions() as db:\n        user = viewer(request, db, project_id, 'published')\n        pub = viewable(db, project_id, user)\n\n        if pub is None:\n            raise HTTPException(404, 'アプリが見つかりません。')\n\n        return {'id': user.id, 'email': user.email, 'admin': can_manage(user)}, pub.status"
+  },
+  "backend/api/projects/may_edit": {
+    "path": "backend/api/projects.py",
+    "name": "may_edit",
+    "start": 43,
+    "end": 51,
+    "inputs": "db はデータベース、project は対象のプロジェクト、user は利用者です。",
+    "output": "編集やプレビューができる場合に True、できない場合に False を返します。",
+    "calls": {},
+    "code": "def may_edit(db, project, user) -> bool:\n    \"\"\"仕様・生成・プレビューを触れるか。オーナーと共同開発者だけ。\n\n    管理者は見るだけ。全員のアプリを書き換えられると、誰が変えたのか辿れなくなる。\n    \"\"\"\n    if project.owner_id == user.id and can_manage(user):\n        return True\n    return can_develop_in(db, user, project.tenant_id) and tenant_member(db, user.id, project.tenant_id) and (\n        project.owner_id == user.id or user.id in collaborator_ids(db, project.id))"
+  },
+  "backend/domain/publication/permitted": {
+    "path": "backend/domain/publication.py",
+    "name": "permitted",
+    "start": 117,
+    "end": 135,
+    "inputs": "db はデータベース、project は対象、user は利用者、publication は公開情報です。",
+    "output": "公開版を利用できる場合に True、できない場合に False を返します。",
+    "calls": {},
+    "code": "def permitted(db, project, user, publication):\n    from sqlalchemy import select\n    from backend.core.db import Department, PublicationGrant, Tenant, UserTenant\n    from backend.domain.roles import tenant_role_set\n    if (not user.enabled or db.get(UserTenant, (user.id, project.tenant_id)) is None\n            or 'user' not in tenant_role_set(db, user, project.tenant_id)):\n        return False\n    tenant = db.get(Tenant, project.tenant_id)\n    if tenant is not None and not tenant.enabled:\n        return False\n    grants = list(db.scalars(select(PublicationGrant).where(PublicationGrant.project_id == project.id)))\n    if any(g.kind == 'user' and g.subject_id == user.id for g in grants):\n        return True\n    granted_departments = {g.subject_id for g in grants if g.kind == 'department'}\n    if not user.department_id or not granted_departments:\n        return False\n    # 上位の組織に付けた許可は配下の利用者へ届く。停止中の組織より下には届かない。\n    from backend.domain.departments import by_id, granted\n    return granted(by_id(db.scalars(select(Department))), user.department_id, granted_departments)"
+  },
+  "backend/core/auth/actor": {
+    "path": "backend/core/auth.py",
+    "name": "actor",
+    "start": 12,
+    "end": 30,
+    "inputs": "request はブラウザの要求、db はデータベースです。",
+    "output": "本人と確認できた利用者を返します。確認できない場合は処理を止めます。",
+    "calls": {},
+    "code": "def actor(request: Request, db):\n    settings = request.app.state.settings\n    if settings.app_env == \"local\":\n        # サーバーは127.0.0.1にバインドする。転送ヘッダーを認証根拠にしない。\n        # Docker Compose版では、ホストの127.0.0.1へ来た接続がDocker網のゲートウェイから\n        # 届く。そのアドレスだけを LOCAL_CLIENT_HOSTS で足す（プレビューは別の網に置く）。\n        allowed = {\"127.0.0.1\", \"::1\", \"testclient\", *settings.local_client_host_set}\n        if request.client is None or request.client.host not in allowed:\n            raise HTTPException(403, \"開発モードはこの端末からのみ利用できます。\")\n        email = \"local-developer@example.invalid\"\n    else:\n        fingerprint = hashlib.sha256(settings.google_oauth_client_id.encode()).hexdigest()\n        if request.session.get(\"client\") != fingerprint:\n            raise HTTPException(401, \"ログインしてください。\")\n        email = request.session.get(\"email\")\n    user = db.scalar(select(User).where(User.email == email, User.enabled.is_(True)))\n    if user is None or (settings.app_env != \"local\" and request.session.get(\"user_id\") != user.id):\n        raise HTTPException(401, \"利用登録がないか停止されています。管理者に確認してください。\")\n    return user"
+  },
+  "backend/core/app_session/viewer": {
+    "path": "backend/core/app_session.py",
+    "name": "viewer",
+    "start": 65,
+    "end": 75,
+    "inputs": "ブラウザの要求、データベース、アプリの識別子と種類を受け取ります。",
+    "output": "確認できた利用者を返します。確認できない場合は処理を止めます。",
+    "calls": {
+      "actor": "backend/core/auth/actor"
+    },
+    "code": "def viewer(request: Request, db, project_id, kind: str) -> User:\n    settings = request.app.state.settings\n    if settings.app_env == \"local\":\n        return actor(request, db)\n    user_id = app_hosts.verify(settings.app_session_secret, \"session\",\n                               request.cookies.get(cookie_name(settings), \"\"), project_id, kind,\n                               app_hosts.SESSION_MAX_AGE)\n    user = db.get(User, user_id) if user_id else None\n    if user is None or not user.enabled:\n        raise HTTPException(401, \"ログインしてください。\")\n    return user"
+  }
+}

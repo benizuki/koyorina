@@ -2047,7 +2047,17 @@ def create_agent(settings=None):
         logger.info("source_analysis_started project_id=%s provider=%s", project_id, payload.provider)
         agent.active_source_analyses += 1
         try:
-            if payload.review:
+            if payload.structure:
+                from backend.domain.flow_analysis import StructureAnswer, STRUCTURE_INSTRUCTION
+                async with asyncio.timeout(SOURCE_ANALYSIS_TIMEOUT):
+                    result = await structured_reply(agent, payload.provider, StructureAnswer, STRUCTURE_INSTRUCTION,
+                                                    payload.context, model=payload.model)
+            elif payload.flow:
+                from backend.domain.flow_analysis import FlowAnswer, INSTRUCTION as flow_instruction
+                async with asyncio.timeout(SOURCE_ANALYSIS_TIMEOUT):
+                    result = await structured_reply(agent, payload.provider, FlowAnswer, flow_instruction,
+                                                    payload.context, model=payload.model)
+            elif payload.review:
                 from backend.domain.spec_review import INSTRUCTION, ReviewResult
                 review_model = payload.model or getattr(settings, f"{payload.provider}_model")
                 async with asyncio.timeout(SPEC_REVIEW_TIMEOUT):
@@ -2088,7 +2098,9 @@ def create_agent(settings=None):
             agent.active_source_analyses -= 1
         logger.info("source_analysis_completed project_id=%s elapsed_ms=%d",
                     project_id, (time.monotonic() - started) * 1000)
-        if payload.review:
+        if payload.structure:
+            return {**result.model_dump(), "model": payload.model or getattr(settings, f"{payload.provider}_model")}
+        if payload.review and not payload.flow:
             return {**result.model_dump(), "model": review_model}
         return result.model_dump()
 

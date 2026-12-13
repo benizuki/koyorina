@@ -19,6 +19,7 @@ from urllib.parse import urlparse
 from backend.core.request_log import configure_logging
 from backend.api.projects import router as project_router
 from backend.api.spec_review import router as spec_review_router
+from backend.api.project_structure import router as structure_router
 from backend.api.pdf_fields import router as pdf_router
 from backend.api.sample_data import router as sample_data_router
 from backend.api.branding import router as branding_router
@@ -320,6 +321,7 @@ def create_app(settings: Settings | None = None):
 
     app.include_router(project_router)
     app.include_router(spec_review_router)
+    app.include_router(structure_router)
     app.include_router(codex_router)
     app.include_router(generation_router)
     app.include_router(preview_router)

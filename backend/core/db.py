@@ -201,6 +201,8 @@ class Project(Base):
     spec_revision: Mapped[int] = mapped_column(Integer, default=1, server_default="1")
     approved_revision: Mapped[int | None] = mapped_column(Integer, nullable=True)
     spec_markdown: Mapped[str | None] = mapped_column(Text, nullable=True)
+    source_structure: Mapped[dict | None] = mapped_column(JSON, nullable=True, deferred=True)
+    structure_job: Mapped[dict | None] = mapped_column(JSON, nullable=True, deferred=True)
     spec_analysis: Mapped[dict | None] = mapped_column(JSON, nullable=True, deferred=True)
     spec_review: Mapped[dict | None] = mapped_column(JSON, nullable=True, deferred=True)
     # プレビューへ渡す利用者指定の環境変数。[{name, value, secret}]

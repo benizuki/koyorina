@@ -56,6 +56,14 @@
   --ink-2: light-dark(#2d524f, #c2dace);   /* 本文 */
   --ink-3: light-dark(#395f5a, #a8c6ba);   /* 副次的な説明 */
   --ink-4: light-dark(#3e5f5d, #abc4b6);   /* ラベル、表のヘッダ */
+  --syntax-keyword: light-dark(#8033ad, #e4a6ff);
+  --syntax-function: light-dark(#1456ae, #85c8ff);
+  --syntax-string: light-dark(#116443, #87dfa2);
+  --syntax-tag: light-dark(#ab234c, #ff91a8);
+  --syntax-attribute: light-dark(#864209, #ffca85);
+  --syntax-value: light-dark(#006879, #62d9dd);
+  --syntax-comment: light-dark(#56636c, #afbdc7);
+
   --ink-muted: light-dark(#98a6a2, #68857a);
 
   /* 文字色（状態）。背景の surface-* と対で使う */
