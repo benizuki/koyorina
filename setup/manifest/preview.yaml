@@ -110,7 +110,7 @@ spec:
         seccompProfile: {type: RuntimeDefault}
       containers:
         - name: controller
-          image: "${REGISTRY}/${APP_NAME}@sha256:7b0bdefb40bee16011607de8d8c43147d0ca5bb41e3cc9bc365ea0a730da152d"
+          image: "${REGISTRY}/${APP_NAME}@sha256:fabb3c2c3058ecf535e1ece594c41cfdb8a301480a95d38ddb145e4a1aeb3da7"
           command: [python, -m, uvicorn, backend.worker.preview_controller:create_controller, --factory,
                     --host, 0.0.0.0, --port, "8080", --no-access-log, --no-proxy-headers]
           securityContext:
