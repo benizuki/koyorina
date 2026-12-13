@@ -1,19 +1,20 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import type { AIProvider, Project, ProjectInput, TableSpec } from '@/types'
+import { useAnalysisEffort, type ModelChoices } from '@/composables/useAnalysisEffort'
 import { api, ApiError } from '@/composables/useApi'
 import { documentText, tableSummary } from '@/composables/specDocument'
 import SpecMarkdown from './SpecMarkdown.vue'
 
 type Change = { label: string; kind: string; before: string | TableSpec | null; after: string | TableSpec | null
   sources: string[]; destructive: boolean }
-type Review = { id: string; status: 'pending' | 'partial' | 'applied' | 'checked'; provider: AIProvider; model?: string | null
+type Review = { effort?: string; id: string; status: 'pending' | 'partial' | 'applied' | 'checked'; provider: AIProvider; model?: string | null
   hash: string; changes: Change[]; notes: string[] }
 const stages = {
   model: 'モデルを確認中', sources: '最新コードを取得中', prepare: '解析対象を整理中',
   ai: 'AIでコードを解析中', compare: '現在の仕様と比較中',
 }
-type Analysis = { id: string; stage: keyof typeof stages; status: 'running' | 'done' | 'failed'
+type Analysis = { effort?: string; id: string; stage: keyof typeof stages; status: 'running' | 'done' | 'failed'
   provider: AIProvider; model: string; files?: number; elapsed?: number; error?: string; review?: Review }
 const analysis = ref<Analysis>()
 const reconnecting = ref(false)
@@ -33,8 +34,8 @@ const provider = ref<AIProvider>()
 const providerItems = computed(() => providers.value.map(value => ({
   value, title: providerNames[value] + (value === preferred.value ? '（既定）' : ''),
 })))
-type ModelChoices = { models: string[]; default: string; preparing: boolean }
 const model = ref('')
+const { effort, effortItems, restore } = useAnalysisEffort(model)
 const modelItems = ref<{ title: string; value: string }[]>([])
 const loadingModels = ref(false), modelWarning = ref('')
 const reloadModels = ref(0)
@@ -57,7 +58,11 @@ watch([open, tab, provider, reloadModels], ([visible, section, ai], previous, on
       const options = data.models.map(value => ({ value, title: value + (value === data.default ? '（既定）' : '') }))
       if (!data.default) options.unshift({ title: 'AIの既定モデル', value: '' })
       modelItems.value = options
-      if (!data.models.includes(model.value)) model.value = data.default
+      const last = review.value?.provider === ai ? review.value : undefined
+      if (!data.models.includes(model.value)) {
+        model.value = last?.model && data.models.includes(last.model) ? last.model : data.default
+      }
+      restore(data, last?.model === model.value ? last.effort : '')
       if (!data.models.length) modelWarning.value = data.preparing ? 'モデル一覧を準備中です。' : '選択できるモデルは既定のみです。'
     } catch (e) {
       if (cancelled) return
@@ -101,7 +106,7 @@ async function refresh() {
     versions.value = data.versions
     providers.value = data.providers
     preferred.value = data.default_provider
-    provider.value = providers.value.find(p => p === preferred.value)
+    provider.value = providers.value.find(p => p === data.review?.provider) ?? providers.value.find(p => p === preferred.value)
     if (data.analysis?.status === 'running') {
       analysis.value = data.analysis
       provider.value = data.analysis.provider
@@ -201,7 +206,7 @@ function analyze() {
   const revision = props.project.revision
   return run('解析を開始しています。', async () => {
     try {
-      const data = await api<Analysis>(path + '/analysis', 'POST', { revision, provider: provider.value, model: model.value })
+      const data = await api<Analysis>(path + '/analysis', 'POST', { revision, provider: provider.value, model: model.value, effort: effort.value })
       if (revision === props.project.revision) analysis.value = data
     } catch (e) {
       // 開始応答が届かない場合も、解析が受理済みなら二重送信せず進捗に戻る。
@@ -270,7 +275,7 @@ function download() {
         <div v-if="analysis" class="analysis-progress">
           <div class="actions">
             <strong role="status">{{ reconnecting ? '進捗を再取得中' : stages[analysis.stage] }}</strong>
-            <span>{{ providerNames[analysis.provider] }} {{ analysis.model }}</span>
+            <span>{{ providerNames[analysis.provider] }} {{ analysis.model }}{{ analysis.effort ? ' ／ ' + analysis.effort.toUpperCase() : '' }}</span>
             <span v-if="analysis.files">対象 {{ analysis.files }} ファイル</span>
             <v-spacer />
             <span>経過 {{ Math.floor(elapsed / 60) }}分{{ elapsed % 60 }}秒</span>
@@ -312,6 +317,8 @@ flowchart LR
             <span v-else-if="preferred" class="tip tip--warn">利用できるAIがありません。テナントのAI設定を確認してください。</span>
             <v-select v-if="provider && !analysis" v-model="model" class="analysis-model" :items="modelItems"
               label="使用するモデル" density="compact" hide-details :loading="loadingModels" :disabled="blocked || loadingModels" />
+            <v-select v-if="provider && !analysis && effortItems.length" v-model="effort" :items="effortItems"
+              label="思考レベル" class="analysis-provider" density="compact" hide-details :disabled="blocked || loadingModels" />
             <v-btn color="primary" :disabled="blocked || dirty || !provider || loadingModels" @click="analyze">{{ review ? 'もう一度解析' : 'コードを解析' }}</v-btn>
             <v-btn v-if="review" variant="text" :disabled="!!progress || !!analysis" @click="checkCode">同期状態を確認</v-btn>
           </div>
@@ -320,7 +327,7 @@ flowchart LR
             <v-btn variant="text" :disabled="blocked" @click="reloadModels++">モデル一覧を再取得</v-btn>
           </div>
           <template v-if="review && !analysis">
-            <p>前回の解析　{{ providerNames[review.provider] }}{{ review.model ? ' ／ ' + review.model : '' }}</p>
+            <p>前回の解析　{{ providerNames[review.provider] }}{{ review.model ? ' ／ ' + review.model : '' }}{{ review.effort ? ' ／ ' + review.effort.toUpperCase() : '' }}</p>
             <p v-if="review.status === 'checked'" class="tip">今回の解析で反映できる変更候補はありませんでした。</p>
             <p v-if="sourceState === 'changed'" class="tip tip--warn">最新のコードでもう一度解析してください。</p>
             <p v-for="(note, index) in review.notes" :key="index" class="tip tip--warn">{{ note }}</p>

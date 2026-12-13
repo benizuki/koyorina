@@ -40,7 +40,8 @@ def eligible(path, source):
 
 
 def client_context(flow, definitions, sources, safe):
-    root = next((s.get("definition") for s in flow["steps"] if s.get("definition")), None)
+    root = next((s["definition"] for s in flow["steps"]
+                 if s.get("definition") and not definitions[s["definition"]].get("constant")), None)
     if not root or definitions[root]["path"] not in safe or definitions[root]["path"].endswith(".py"):
         return [], []
     keys = [root]
@@ -57,7 +58,15 @@ def client_context(flow, definitions, sources, safe):
                 calls.append(keys.index(target))
         lines = sources[fn["path"]].split("\n")[fn["start"]-1:fn["end"]]
         code = redact_source("\n".join(lines)[:4000])[:3500]
-        clients.append(dict(id=len(clients), calls=calls, start=fn["start"], code=code))
+        client = dict(id=len(clients), calls=calls, start=fn["start"], code=code)
+        paths = []
+        for name, ref in fn.get("references", {}).items():
+            entry = definitions[ref]
+            if entry["path"] in safe and not entry.get("references") and "?" not in entry["output"]:
+                paths.append(redact_source(f"{name} = {entry['output']}")[:220])
+        if paths:
+            client["paths"] = paths[:6]
+        clients.append(client)
     return keys, clients
 
 
@@ -128,18 +137,21 @@ def organize(snapshot, index, evidence, answer):
         raise ValueError
     result = dict(title=original["title"], steps=steps, summary=redact_source(answer.summary),
                   reason=redact_source(answer.reason), response=redact_source(answer.response))
+    original_link = original.get("link")
+    if original_link and (known >= 0 or original_link["receive"] is None):
+        steps = [dict(s) for s in original["steps"][:original_link["receive"]]]
+        for s in steps:
+            for item in answer.client:
+                if s.get("definition") == keys[item.id]:
+                    s["detail"] = redact_source(item.detail)
+        result["steps"] = steps
+        if answer.server < 0:
+            result["link"] = dict(original_link)
     if answer.server >= 0:
         backend = targets[answer.server]
         method, url = backend[0]["method"], backend[0]["route"]
         if original.get("link") and original["link"]["method"] != method:
             raise ValueError
-        if known >= 0:
-            steps = [dict(s) for s in original["steps"][:original["link"]["receive"]]]
-            for s in steps:
-                for item in answer.client:
-                    if s.get("definition") == keys[item.id]:
-                        s["detail"] = redact_source(item.detail)
-            result["steps"] = steps
         result["link"] = dict(method=method, url=url, send=len(steps)-1, receive=len(steps), ambiguous=False)
         steps.extend(backend)
         screens = {s["path"]: snapshot["sources"][s["path"]].split("\n")
@@ -297,7 +309,8 @@ def focused_batch(snapshot, focus, prior, safe, servers, targets, ids):
                                    for line in snapshot["sources"][path].splitlines()
                                    if (m := URL_CONSTANT.match(line)) and "?" not in m[2]}
             names = set(re.findall(r"\w+", info["code"]))
-            info["paths"] = [line for name, line in constants[path].items() if name in names][:6]
+            local = [line for name, line in constants[path].items() if name in names]
+            info["paths"] = [*info.get("paths", []), *local][:6]
         return keys, clients
 
     def client_text(flow, clients):

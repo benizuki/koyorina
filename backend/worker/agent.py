@@ -2047,23 +2047,24 @@ def create_agent(settings=None):
         logger.info("source_analysis_started project_id=%s provider=%s", project_id, payload.provider)
         agent.active_source_analyses += 1
         try:
+            options = {"effort": payload.effort} if payload.effort else {}
             if payload.structure:
                 from backend.domain.flow_analysis import StructureAnswer, STRUCTURE_INSTRUCTION
                 async with asyncio.timeout(SOURCE_ANALYSIS_TIMEOUT):
                     result = await structured_reply(agent, payload.provider, StructureAnswer, STRUCTURE_INSTRUCTION,
-                                                    payload.context, model=payload.model)
+                                                    payload.context, model=payload.model, **options)
             elif payload.flow:
                 from backend.domain.flow_analysis import FlowAnswer, INSTRUCTION as flow_instruction
                 async with asyncio.timeout(SOURCE_ANALYSIS_TIMEOUT):
                     result = await structured_reply(agent, payload.provider, FlowAnswer, flow_instruction,
-                                                    payload.context, model=payload.model)
+                                                    payload.context, model=payload.model, **options)
             elif payload.review:
                 from backend.domain.spec_review import INSTRUCTION, ReviewResult
                 review_model = payload.model or getattr(settings, f"{payload.provider}_model")
                 async with asyncio.timeout(SPEC_REVIEW_TIMEOUT):
                     try:
                         result = await structured_reply(agent, payload.provider, ReviewResult, INSTRUCTION, payload.context,
-                                                        model=review_model)
+                                                        model=review_model, **options)
                     except SourceAnalysisFormatError as exc:
                         if str(exc) == "blocked_response":
                             raise
@@ -2071,7 +2072,7 @@ def create_agent(settings=None):
                                        project_id, payload.provider, str(exc))
                         retry = INSTRUCTION + "\n前回は形式エラーでした。要点を絞り、JSON内の改行をエスケープし、必ず最後まで閉じてください。"
                         result = await structured_reply(agent, payload.provider, ReviewResult, retry, payload.context,
-                                                        model=review_model)
+                                                        model=review_model, **options)
             elif payload.provider == "gemini":
                 result = await source_specification(settings.gemini_model, payload)
             else:

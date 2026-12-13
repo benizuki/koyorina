@@ -272,7 +272,7 @@ def report():
         return entries
 
     async def choices(*args):
-        return {"models": ["chosen"], "preparing": False}
+        return {"models": ["chosen"], "efforts": {"chosen": ["medium", "low"]}, "preparing": False}
 
     async def reply(settings, uid, method, path, body, **kwargs):
         calls.append(body)
@@ -309,17 +309,21 @@ def report():
         return client.get(base+"/structure").json()["job"]
 
     assert analyze()["status"] == "done"
-    assert analyze(feature=1, provider="gemini")["status"] == "done"
+    assert analyze(feature=1, provider="gemini", effort="unsupported")["status"] == "failed"
+    assert analyze(feature=1, provider="gemini", effort="medium")["status"] == "done"
+    assert calls[-1]["effort"] == "medium"
     saved = client.get(base+"/files/flow").json()["structure"]
     assert saved["feature"] == 1
     assert saved["analyses"]["2"]["title"] == "レポート"
     linked = saved["analyses"]["0"]
     assert linked["individual"]["provider"] == "gemini"
     assert linked["individual"]["model"] == "chosen"
+    assert saved["effort"] == linked["individual"]["effort"] == "medium"
     assert linked["link"]["url"] == "/images"
     assert analyze(feature=0)["status"] == "failed"
     assert client.get(base+"/files/flow").json()["structure"] == saved
-    assert analyze()["status"] == "done"
+    assert analyze(effort="low")["status"] == "done"
+    assert calls[-1]["effort"] == "low"
     assert client.get(base+"/files/flow").json()["structure"]["analyses"]["0"] == linked
     assert analyze(feature=100)["status"] == "failed"
     assert len(calls) == 4

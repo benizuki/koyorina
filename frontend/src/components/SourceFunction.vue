@@ -18,6 +18,7 @@ const position = ref<{ top: number; left: number }>()
 const viewer = ref<InstanceType<typeof SourceCode>>()
 const target = computed(() => history.value[history.value.length - 1]?.target ?? props.step.definition)
 const fn = computed(() => target.value ? props.definitions?.[target.value] : undefined)
+const links = computed(() => ({ ...fn.value?.calls, ...fn.value?.references }))
 const path = computed(() => fn.value?.path ?? props.step.path)
 const range = computed(() => fn.value ?? props.step)
 const focus = computed(() => history.value.length ? undefined : origin.value ? { start: origin.value.line, end: origin.value.end } : props.step)
@@ -27,7 +28,7 @@ const code = computed(() => {
   return whole.value ? source : source.split('\n').slice(range.value.start - 1, range.value.end).join('\n')
 })
 function open(name: string) {
-  const key = fn.value?.calls[name]
+  const key = links.value[name]
   if (!key || !props.definitions?.[key]) return
   history.value.push({ target: key, whole: whole.value, top: viewer.value?.top() ?? 0, left: viewer.value?.left() ?? 0 })
   whole.value = false
@@ -58,13 +59,14 @@ watch([() => props.step, () => props.entry], ([step, entry], [previous, oldEntry
   <div class="function-view">
     <div class="d-flex align-center flex-wrap ga-1">
       <v-btn v-if="history.length" variant="tonal" size="small" prepend-icon="mdi-arrow-left" @click="back">呼び出し元に戻る</v-btn>
-      <strong v-if="fn">{{ fn.name }}()</strong>
+      <strong v-if="fn">{{ fn.name }}{{ fn.constant ? '（URL定数）' : '()' }}</strong>
       <small>{{ path }} （{{ range.start }}〜{{ range.end }}行）</small>
       <v-btn v-if="sources" variant="text" size="small" color="primary" @click="position = undefined; whole = !whole">
-        {{ whole ? (fn ? '関数に戻る' : '該当行に戻る') : 'ファイル全体' }}
+        {{ whole ? (fn ? '定義に戻る' : '該当行に戻る') : 'ファイル全体' }}
       </v-btn>
     </div>
-    <details v-if="fn" :open="!compact">
+    <p v-if="fn?.constant">送り先　<code>{{ fn.output.split('?')[0] }}</code></p>
+    <details v-else-if="fn" :open="!compact">
       <summary>引数と戻り値</summary>
       <div>受け取るもの　{{ fn.inputs }}</div>
       <div>返すもの　{{ fn.output }}</div>
@@ -75,10 +77,10 @@ watch([() => props.step, () => props.entry], ([step, entry], [previous, oldEntry
         {{ site.name }}() · {{ site.line }}行目
       </button>
     </div>
-    <small v-else-if="fn && Object.keys(fn.calls).length">下線のある関数名を押すと定義を開きます。</small>
+    <small v-else-if="fn && Object.keys(links).length">下線のある関数名や定数名を押すと定義を開きます。</small>
     <SourceCode ref="viewer" :key="path + '-' + range.start + '-' + whole + '-' + history.length"
       :path="path" :text="code" :start="whole ? undefined : range.start" :focus="focus"
-      :links="fn?.calls" :position="position" @open="open" />
+      :links="links" :position="position" @open="open" />
   </div>
 </template>
 

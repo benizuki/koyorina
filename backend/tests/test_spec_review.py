@@ -16,7 +16,7 @@ def test_code_review(context, monkeypatch):
     def configured(*args, **kwargs):
         return generation_settings(*args, **kwargs).model_copy(update={
             "claude_enabled": True, "vertex_project": "test", "vertex_model": "gemini-default",
-            "gemini_models": "gemini-a,gemini-b", "vertex_location": "global",
+            "gemini_models": "gemini-a,gemini-4-neon", "vertex_location": "global",
             "gemini_api_backend": "vertex", "codex_enabled": False})
     monkeypatch.setattr("backend.api.spec_review.generation_settings", configured)
     state = client.get(base).json()
@@ -25,8 +25,12 @@ def test_code_review(context, monkeypatch):
     assert client.post(base+"/analyze", json={"revision": 1, "provider": "unknown"}).status_code == 422
     assert client.get(base+"/models?provider=codex").status_code == 403
     choices = client.get(base+"/models?provider=gemini").json()
-    assert choices["models"] == ["gemini-default", "gemini-a", "gemini-b"]
+    assert choices["models"] == ["gemini-default", "gemini-a", "gemini-4-neon"]
     assert choices["default"] == "gemini-default"
+    assert choices["efforts"]["gemini-4-neon"] == ["low", "medium", "high"]
+    assert not choices["efforts"]["gemini-a"]
+    for model, effort in [("gemini-4-neon", "minimal"), ("gemini-a", "low"), ("", "low")]:
+        assert client.post(base+"/analyze", json=dict(revision=1, provider="gemini", model=model, effort=effort)).status_code == 422
     assert "claude-opus-5-5" in client.get(base+"/models?provider=claude").json()["models"]
     assert client.post(base+"/analyze", json={"revision": 1, "provider": "gemini", "model": "claude-opus-5-5"}).status_code == 422
     calls = []
@@ -38,7 +42,7 @@ def test_code_review(context, monkeypatch):
         assert body["review"]
         calls.append(body["provider"])
         if body["provider"] == "gemini":
-            assert body["model"] == "gemini-b"
+            assert body["model"] == "gemini-4-neon" and body["effort"] == "low"
         assert "do-not-send" not in body["context"] and "private" not in body["context"]
         blank = dict(text="", sources=[])
         return dict(purpose=blank, prompt=blank, markdown=dict(text="## 注文仕様", sources=[source]),
@@ -48,8 +52,8 @@ def test_code_review(context, monkeypatch):
     monkeypatch.setattr("backend.api.spec_review.current_code", current)
     monkeypatch.setattr("backend.api.spec_review.controller", answer)
     assert client.post(base+"/analyze", json={"revision": 1}).json()["provider"] == "claude"
-    review = client.post(base+"/analyze", json={"revision": 1, "provider": "gemini", "model": "gemini-b"}).json()
-    assert review["model"] == "gemini-b"
+    review = client.post(base+"/analyze", json={"revision": 1, "provider": "gemini", "model": "gemini-4-neon", "effort": "low"}).json()
+    assert review["model"] == "gemini-4-neon" and review["effort"] == "low"
     assert review["provider"] == "gemini" and calls == ["claude", "gemini"]
     assert client.get(base).json()["default_provider"] == "claude"
     assert [c["kind"] for c in review["changes"]] == ["spec_markdown", "table", "table"]
@@ -165,11 +169,12 @@ def test_gemini_review_retries_truncation_and_reads_parsed_result(tmp_path, monk
     with TestClient(create_agent(cfg)) as client:
         url = f"/projects/{uuid4()}/analyze-sources"
         headers = {"Authorization": "Bearer " + cfg.token.get_secret_value()}
-        body = {"review": True, "provider": "gemini", "model": "gemini-b", "context": "{}"}
+        body = {"review": True, "provider": "gemini", "model": "gemini-4-neon", "effort": "low", "context": "{}"}
         response = client.post(url, headers=headers, json=body)
         assert response.json()["markdown"]["sources"] == ["backend/app.py"]
-        assert response.json()["model"] == "gemini-b"
-        assert all(call.kwargs["model"] == "gemini-b" for call in generate.await_args_list)
+        assert response.json()["model"] == "gemini-4-neon"
+        assert all(call.kwargs["model"] == "gemini-4-neon" for call in generate.await_args_list)
+        assert all(c.kwargs["config"].thinking_config.thinking_level.value == "LOW" for c in generate.await_args_list)
         assert generate.await_count == 2 and "private-response" not in caplog.text
         assert client.post(url, headers=headers, json=body).status_code == 503
         assert generate.await_count == 3

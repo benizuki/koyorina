@@ -326,6 +326,8 @@ export interface SourceCall {
 }
 
 export interface SourceDefinition {
+  constant?: boolean
+  references?: Record<string, string>
   sites?: SourceCall[]
   path: string
   name: string
@@ -350,14 +352,20 @@ export interface SourceFlowStep {
   end: number
 }
 
+export interface AnalysisChoice {
+  provider: AIProvider
+  model: string
+  effort?: string | null
+}
+
 export interface SourceFlowResult {
   hash: string
   stale?: boolean
-  previous?: { provider: AIProvider; model: string }
-  structure?: { feature?: number | null; provider: AIProvider; model: string; saved: number; analyses: Record<string, SourceFlowResult['flows'][number]> }
+  previous?: AnalysisChoice
+  structure?: AnalysisChoice & { feature?: number | null; saved: number; analyses: Record<string, SourceFlowResult['flows'][number]> }
   definitions: Record<string, SourceDefinition>
   flows: {
-    individual?: { provider: AIProvider; model: string; saved: number }
+    individual?: AnalysisChoice & { saved: number }
     title: string
     summary?: string
     reason?: string

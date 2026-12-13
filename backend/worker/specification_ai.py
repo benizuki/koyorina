@@ -10,7 +10,7 @@ from backend.domain.generation import generation_skills_root
 from backend.domain.interview import gemini_response_schema, interview_json
 
 
-async def codex_text(agent, instruction, contents, model=""):
+async def codex_text(agent, instruction, contents, model="", effort=""):
     if not await agent.account(refresh=True):
         raise ValueError("Codexの認証が必要です。")
     settings = agent.settings
@@ -22,6 +22,7 @@ async def codex_text(agent, instruction, contents, model=""):
             "developerInstructions": instruction,
             **({"model": model} if model else {})})
         turn = await bridge.call("turn/start", {"threadId": thread["thread"]["id"],
+            **({"effort": effort} if effort else {}),
             "input": [{"type": "text", "text": contents}]})
         text = ""
         while True:
@@ -39,7 +40,7 @@ async def codex_text(agent, instruction, contents, model=""):
                 return text
 
 
-async def structured_reply(agent, provider, schema, instruction, contents, *, model=""):
+async def structured_reply(agent, provider, schema, instruction, contents, *, model="", effort=""):
     settings = agent.settings
     if provider == "gemini":
         from google.genai import types
@@ -47,6 +48,7 @@ async def structured_reply(agent, provider, schema, instruction, contents, *, mo
         async with configured_client().aio as client:
             response = await client.models.generate_content(model=model or settings.gemini_model, contents=contents,
                 config=types.GenerateContentConfig(system_instruction=instruction, response_mime_type="application/json",
+                                                    thinking_config=types.ThinkingConfig(thinking_level=effort.upper()) if effort else None,
                                                     response_schema=gemini_response_schema(schema)))
         if schema is ReviewResult:
             from backend.worker.gemini_agent import SOURCE_ANALYSIS_BLOCKED, source_analysis_finish_reason
@@ -61,7 +63,7 @@ async def structured_reply(agent, provider, schema, instruction, contents, *, mo
 
     instruction += "\n次のスキーマに合うJSONだけを返してください。\n" + json.dumps(schema.model_json_schema(), ensure_ascii=False)
     if provider == "codex":
-        text = await codex_text(agent, instruction, contents, model)
+        text = await codex_text(agent, instruction, contents, model, effort)
     elif provider == "openai_compatible":
         from openai import AsyncOpenAI
         async with AsyncOpenAI(api_key=settings.openai_compatible_api_key.get_secret_value(),
@@ -75,7 +77,7 @@ async def structured_reply(agent, provider, schema, instruction, contents, *, mo
         text = ""
         with TemporaryDirectory() as directory:
             options = ClaudeAgentOptions(system_prompt=instruction, env=endpoint_env(directory), cwd=directory,
-                tools=[], setting_sources=[], strict_mcp_config=True, model=model or settings.claude_model, max_turns=1)
+                tools=[], setting_sources=[], strict_mcp_config=True, model=model or settings.claude_model, effort=effort or None, max_turns=1)
             async for message in query(prompt=contents, options=options):
                 if type(message).__name__ == "ResultMessage" and not message.is_error:
                     text = message.result

@@ -61,6 +61,7 @@ class SourceSpecification(BaseModel):
 
 
 class SourceAnalysisInput(BaseModel):
+    effort: str = Field(default="", max_length=20, exclude_if=lambda value: not value)
     model: str = Field(default="", max_length=100, exclude_if=lambda value: not value)
     structure: bool = Field(default=False, exclude_if=lambda value: not value)
     flow: bool = Field(default=False, exclude_if=lambda value: not value)

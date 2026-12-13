@@ -16,7 +16,7 @@ from backend.api.generation import current_code, latest_local_bundle
 from backend.api.projects import RevisionInput, archive_spec, mark_spec_edited, output, working, editable
 from backend.api.tenant_llm import default_provider, generation_settings, require_provider
 from backend.core import gemini_client
-from backend.domain.generation import Provider, gemini_options
+from backend.domain.generation import GEMINI_THINKING_LEVELS, REASONING_EFFORTS, Provider, gemini_options
 from backend.core.auth import actor, get_db
 from backend.core.db import Audit, GenerationJob, Project, SpecVersion, TenantMigration
 from backend.core.generation_client import controller
@@ -137,19 +137,36 @@ async def model_choices(settings, uid, tenant, provider):
     # 解析では生成画面の経路識別用プレフィックスを付けず、実際のモデル名を送る。
     if provider == "codex":
         listed = await controller(settings, uid, "GET", "/models", tenant_id=tenant)
-        return {"models": [item["id"] for item in listed.get("models", []) if item["provider"] == "codex"],
+        options = [item for item in listed.get("models", []) if item["provider"] == "codex"]
+        return {"models": [item["id"] for item in options],
+                "efforts": {item["id"]: [e for e in item.get("efforts", []) if e in REASONING_EFFORTS]
+                            for item in options},
                 "default": "", "preparing": listed.get("status") == "preparing"}
+    efforts = {}
     if provider == "gemini":
         default = settings.vertex_model
         choices = [item["id"] for item in gemini_options(settings.gemini_models)]
     elif provider == "claude":
         default = settings.claude_model
-        choices = [item["id"] for item in claude_options(default, settings.claude_backend)]
+        efforts = {item["id"]: item["efforts"] for item in claude_options(default, settings.claude_backend)}
+        choices = list(efforts)
     else:
         default = settings.antigravity_model if provider == "antigravity" else settings.openai_compatible_model
         choices = []
-    return {"models": list(dict.fromkeys(name for name in [default, *choices] if name)),
-            "default": default, "preparing": False}
+    names = list(dict.fromkeys(name for name in [default, *choices] if name))
+    if provider == "gemini":
+        levels = {**GEMINI_THINKING_LEVELS, "gemini-4-neon": ("low", "medium", "high")}
+        efforts = {name: list(levels.get(name.rsplit("/", 1)[-1], ())) for name in names}
+    return {"models": names, "efforts": efforts, "default": default, "preparing": False}
+
+
+def validate_analysis_choice(choices, model, effort):
+    if choices["preparing"]:
+        raise HTTPException(503, "モデル一覧を準備しています。少し待ってから再度解析してください。")
+    if model not in choices["models"]:
+        raise HTTPException(422, "選択したAIではこのモデルを利用できません。モデルを選び直してください。")
+    if effort and effort not in choices.get("efforts", {}).get(model, []):
+        raise HTTPException(422, "このモデルでは指定した思考レベルを利用できません。")
 
 
 @router.get("/models")
@@ -163,6 +180,7 @@ async def models(project_id: UUID, provider: Provider, request: Request, db: Ses
 
 
 class AnalyzeInput(RevisionInput):
+    effort: str = Field(default="", max_length=20)
     model: str = Field(default="", max_length=100)
     provider: Provider | None = None
 
@@ -207,7 +225,7 @@ def start_analysis(project_id: UUID, payload: AnalyzeInput, request: Request,
     if current and current["status"] == "running":
         raise HTTPException(409, "このプロジェクトは解析中です。完了までお待ちください。")
     job = dict(id=str(uuid4()), revision=project.revision, tenant=project.tenant_id,
-               provider=provider, model=payload.model, status="running", stage="model", started=time.time())
+               provider=provider, model=payload.model, effort=payload.effort, status="running", stage="model", started=time.time())
     project.spec_analysis = job
     db.commit()
     tasks.add_task(run_analysis, request, project_id, payload, job)
@@ -272,12 +290,9 @@ async def perform_analysis(project_id, payload, request, db, job=None):
                     prompt_mode=(project.creation_profile or {}).get("mode") == "prompt",
                     tables=project_tables(project), requirements=project.requirements)
     db.rollback()
-    if payload.model:
+    if payload.model or payload.effort:
         choices = await model_choices(effective, uid, tenant, provider)
-        if choices["preparing"]:
-            raise HTTPException(503, "モデル一覧を準備しています。少し待ってから再度解析してください。")
-        if payload.model not in choices["models"]:
-            raise HTTPException(422, "選択したAIではこのモデルを利用できません。モデルを選び直してください。")
+        validate_analysis_choice(choices, payload.model, payload.effort)
     await progress("sources")
     entries = await sources(request, project_id, tenant)
     await progress("prepare")
@@ -290,7 +305,7 @@ async def perform_analysis(project_id, payload, request, db, job=None):
     context = json.loads(data.context)
     context["existing"] = source_specification.redact_source(json.dumps(existing, ensure_ascii=False, indent=1))
     try:
-        body = source_specification.SourceAnalysisInput(review=True, provider=provider, model=payload.model,
+        body = source_specification.SourceAnalysisInput(review=True, provider=provider, model=payload.model, effort=payload.effort,
             context=json.dumps(context, ensure_ascii=False))
     except ValidationError:
         raise HTTPException(413, "解析対象が大きすぎます。") from None
@@ -319,7 +334,7 @@ async def perform_analysis(project_id, payload, request, db, job=None):
         project.spec_analysis = None
     changes, notes = spec_review.changes(project, result, paths, shortened)
     review = dict(id=job["id"] if job else str(uuid4()), tenant=tenant, revision=project.revision, provider=provider,
-                  model=payload.model or answer.get("model") or None,
+                  model=payload.model or answer.get("model") or None, effort=payload.effort,
                   hash=spec_review.fingerprint(entries), changes=changes, notes=notes,
                   status="pending" if changes else "checked")
     project.spec_review = review

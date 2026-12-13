@@ -1050,8 +1050,8 @@ async def file_flow(project_id: UUID, request: Request):
             if saved["version"] == STRUCTURE_VERSION and saved["snapshot"]["hash"] == fingerprint(entries):
                 paths = set(saved["paths"])
                 return dict(saved["snapshot"], sources={p: text for p, text in entries if p in paths},
-                            structure={k: saved.get(k) for k in ("provider", "model", "saved", "analyses", "feature")})
-            return dict(source_flow(entries), stale=True, previous={k: saved[k] for k in ("provider", "model")})
+                            structure={k: saved.get(k) for k in ("provider", "model", "effort", "saved", "analyses", "feature")})
+            return dict(source_flow(entries), stale=True, previous={k: saved[k] for k in ("provider", "model", "effort") if k != "effort" or saved.get(k)})
         return source_flow(entries)
 
     return await run_in_threadpool(diagram)

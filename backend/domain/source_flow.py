@@ -3,23 +3,23 @@ import ast
 from bisect import bisect_left, bisect_right
 from collections import defaultdict, deque
 from pathlib import PurePosixPath
-import posixpath
 import re
 
 from backend.domain.spec_review import fingerprint
 from backend.domain.source_definitions import python_definitions, reachable_definitions, script_definition
+from backend.domain.source_modules import module_imports, resolve_urls
 from backend.domain.source_response import append_response
 from backend.domain.source_specification import EXCLUDED_PARTS, endpoint_routes, router_prefixes
 
 EVENT = re.compile(r"""(?:@|v-on:|\bon)(click|submit|change)(?:\.\w+)*\s*=\s*["']\s*(\w+)""")
-FUNCTION = re.compile(r"^(\s*)(?:(?:export|async)\s+)*(?:function\s+(\w+)\s*(?:<[^()]+>)?\s*\("
-                      r"|(?:const|let)\s+(\w+)\s*=\s*(?:async\s*)?\([^)]*\)\s*=>)")
+FUNCTION = re.compile(r"^(\s*)(?:(?:export|default|async)\s+)*(?:function\s+(\w+)\s*(?:<[^()]+>)?\s*\("
+                      r"|(?:const|let)\s+(\w+)\s*=\s*(?:async\s*)?\([^)]*\)\s*(?::\s*[^=;]+)?=>)")
 REQUEST = re.compile(r"""\b(fetch|api|axios)(?:\.(get|put|patch|post|delete))?(?:<[^;()]+>)?"""
                      r"""\s*\(\s*["'`](/[^"'`\s]*)["'`]""")
 METHOD = re.compile(r"""(?:method\s*:\s*|^\s*,\s*)["'](GET|POST|DELETE|PATCH|PUT)["']""", re.I)
 ACTIONS = {"GET": "取得", "POST": "送信", "PUT": "更新", "PATCH": "部分更新", "DELETE": "削除"}
 MAX_FLOWS = 150
-STRUCTURE_VERSION = 3
+STRUCTURE_VERSION = 4
 
 
 def step(path, start, end, title, detail):
@@ -178,27 +178,6 @@ def screen_functions(path, lines):
             yield "", None, [call], []
 
 
-IMPORT = re.compile(r"""^\s*import\s*\{([^}]+)\}\s*from\s*["']([^"']+)["']""", re.M)
-
-
-def named_imports(path, source, screens):
-    for names, module in IMPORT.findall(source):
-        if module.startswith("."):
-            base = posixpath.normpath(posixpath.join(posixpath.dirname(path), module))
-        elif module.startswith("@/") and "src/" in path:
-            base = path.split("src/", 1)[0] + "src/" + module[2:]
-        else:
-            continue
-        candidates = [base + ext for ext in ("", ".ts", ".js", "/index.ts", "/index.js")
-                      if base + ext in screens]
-        if len(candidates) != 1:
-            continue
-        for name in names.split(","):
-            parts = name.strip().split(" as ")
-            if parts[0]:
-                yield parts[-1], (candidates[0], parts[0])
-
-
 # change('/' + lot.id + '/status', 'PUT', ...) → fetch('/api/lots' + path, { method })
 WRAPPED = re.compile(r"""(?<![.\w])(\w+)\(\s*((?:['"][^'"]*['"]|\x60[^\x60]*\x60)(?:\s*\+\s*(?:[\w.]+|['"][^'"]*['"]))*)\s*,\s*['"](GET|POST|PUT|PATCH|DELETE)['"]""")
 PREFIX = re.compile(r"""\b(?:fetch|api)(?:<[^;()]+>)?\(\s*['"](/[^'"]*)['"]\s*\+\s*(\w+)\s*,""")
@@ -263,18 +242,21 @@ def wrapped_calls(lines, body, functions, screens, imports, path, getters):
                     n, n, method, (prefix[1] + suffix).split("?")[0])
 
 
-def screen_flows(screens, sources, routes, used, definitions):
-    functions = {path: list(screen_functions(path, lines)) for path, lines in screens.items()}
+def screen_flows(screens, routes, used, definitions, bindings, normalized, sites):
+    functions = {path: list(screen_functions(path, lines)) for path, lines in normalized.items()}
     local = {(path, name): body for path, items in functions.items() for name, body, _, _ in items if body}
     getters = get_helpers(local, screens)
     helpers = {}
     for path, items in functions.items():
-        imports = dict(named_imports(path, sources[path], screens))
+        imports = bindings[path]
         for name, body, calls, _ in items:
             if not body:
                 continue
             key = path + "/" + name
             definitions[key] = script_definition(path, name, body, screens[path], imports)
+            for line, _, _, url in calls:
+                if refs := sites.get((path, line, url)):
+                    definitions[key].setdefault("references", {}).update(refs)
             wrapped = list(wrapped_calls(screens[path], body, local, screens, imports, path, getters))
             if wrapped and imports.get("api", (path, "api")) in getters:
                 calls = [c for c in calls if not re.search(r"\bapi(?:<[^;()]+>)?\(", screens[path][c[0]-1])]
@@ -283,7 +265,7 @@ def screen_flows(screens, sources, routes, used, definitions):
     # Traverse named calls from each UI entry point. Keep the shortest path to a shared helper.
     linked = set()
     for path, items in functions.items():
-        imports = dict(named_imports(path, sources[path], screens))
+        imports = bindings[path]
         for name, body, _, triggers in items:
             if not triggers:
                 continue
@@ -400,7 +382,21 @@ def source_flow(entries):
 
     used = set()
     flows = []
-    for flow in screen_flows(screens, sources, routes, used, definitions):
+    bindings = module_imports(screens, sources)
+    normalized, url_sites = resolve_urls(screens, bindings, definitions)
+    for flow in screen_flows(screens, routes, used, definitions, bindings, normalized, url_sites):
+        link = flow.get("link")
+        if link:
+            send = flow["steps"][link["send"]]
+            refs = url_sites.get((send["path"], send["start"], link["url"]), {})
+            for name, key in refs.items():
+                fn = definitions[key]
+                info = step(fn["path"], fn["start"], fn["end"], f"{name} の定義を確認する",
+                            f"{send['path'].split('/')[-1]} の{send['start']}行目では、この定数を使って送り先を指定します。")
+                flow["steps"].insert(link["send"], dict(info, definition=key))
+                link["send"] += 1
+                if link["receive"] is not None:
+                    link["receive"] += 1
         flows.append(flow)
         if len(flows) > MAX_FLOWS:
             break

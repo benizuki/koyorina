@@ -20,7 +20,7 @@ def append_response(flow, definitions, screens):
     stack = []
     for item in steps[:link["receive"]]:
         key = item.get("definition")
-        if key and (not stack or key != stack[-1]):
+        if key and not definitions[key].get("constant") and (not stack or key != stack[-1]):
             stack.append(key)
     if not stack:
         return
@@ -68,14 +68,17 @@ def append_response(flow, definitions, screens):
             code = lines[n-1].strip()
             if code.startswith(("//", "/*", "*")):
                 continue
-            if decoded := re.search(r"\b(\w+)\s*=\s*await\s+" + re.escape(variable) + r"\.json\(", code):
-                variable = decoded[1]
-                add(n, "応答の中身を読み取る", f"JSONを読み取り、{variable} として使えるようにします。")
             if update := STATE.search(code):
                 if update[2] == variable:
                     state = update[1]
-                    add(n, "画面の状態を更新する", f"受け取った値を {state} に反映します。")
+                    detail = f"受け取った値を {state} に反映します。"
+                    if re.search(r"\b" + re.escape(variable) + r"\.json\(", code):
+                        detail = f"応答をJSONとして読み取り、{state} に反映します。"
+                    add(n, "画面の状態を更新する", detail)
                     break
+            if decoded := re.search(r"\b(\w+)\s*=\s*await\s+" + re.escape(variable) + r"\.json\(", code):
+                variable = decoded[1]
+                add(n, "応答の中身を読み取る", f"JSONを読み取り、{variable} として使えるようにします。")
             if re.match(r"return\s+(?:await\s+)?" + re.escape(variable) + r"\b", code):
                 returned = True
                 break

@@ -37,7 +37,7 @@ function linkCalls(root: HTMLElement, links: Record<string, string>) {
     for (const match of node.data.matchAll(/\b[A-Za-z_]\w*\b/g)) {
       const word = match[0]
       const at = start + (match.index ?? 0)
-      const prefix = props.path.endsWith('.py') && props.text[at - 1] === '.'
+      const prefix = props.text[at - 1] === '.'
         ? props.text.slice(Math.max(0, at - 4000), at).match(/[\w.]+$/)?.[0] ?? '' : ''
       const name = prefix + word
       if (!Object.prototype.hasOwnProperty.call(links, name)) continue

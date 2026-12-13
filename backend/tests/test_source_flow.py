@@ -252,3 +252,93 @@ def test(read):
         return hidden()
     return read()""")])
     assert set(data["definitions"]) == {"api/test"}
+
+
+def test_vue_fetch_imported_url_through_ts_reexport_and_response():
+    vue = """<v-data-table :items="rows" />
+import { manufacturingOrdersApi } from '@/api'
+async function refresh() {
+  const response = await fetch(manufacturingOrdersApi, { cache: 'no-store' })
+  if (!response.ok) throw new Error()
+  rows.value = await response.json()
+}
+onMounted(refresh)"""
+    api = """const prefix = '/api'
+export const orders: string = `${prefix}/manufacturing-orders` as const"""
+    server = """@app.get("/api/manufacturing-orders")
+def orders():
+    return []"""
+    entries = [("frontend/src/components/ProcessInventory.vue", vue),
+               ("frontend/src/api/index.ts", "export { orders as manufacturingOrdersApi } from './routes'"),
+               ("frontend/src/api/routes.ts", api), ("backend/api/orders.py", server)]
+    result = source_flow(entries)
+    flow, = result["flows"]
+    steps, link = flow["steps"], flow["link"]
+    assert link["method"] == "GET" and link["url"] == "/api/manufacturing-orders"
+    assert steps[link["send"]]["start"] == 4
+    assert steps[link["receive"]]["path"] == entries[3][0]
+    url = steps[link["send"] - 1]
+    assert (url["path"], url["start"]) == (entries[2][0], 2)
+    fn = result["definitions"][steps[1]["definition"]]
+    assert fn["references"]["manufacturingOrdersApi"] == url["definition"]
+    assert result["definitions"][url["definition"]]["constant"]
+    assert steps[-1]["title"] == "画面に反映する" and steps[-1]["start"] == 1
+
+    from backend.domain.flow_analysis import structure_batches, StructureAnswer, organize_batch
+    for focus in (None, 0):
+        _, evidence = next(structure_batches(result, focus))
+        answer = StructureAnswer(flows=[dict(feature=0, title="一覧", summary="取得",
+            client=[dict(id=0, line=4, detail="通信")], server=0, reason="一致", response="表示")])
+        analyzed = organize_batch(result, evidence, answer)["0"]
+        assert analyzed["steps"][link["send"] - 1] == url
+        assert analyzed["steps"][-1] == steps[-1]
+
+
+def test_namespace_function_import_and_alias_url_in_ts():
+    vue = """import * as orders from './api'
+async function save() {
+  await orders.create()
+}
+onMounted(save)"""
+    ts = """import { endpoint as url } from './routes.js'
+export async function create() {
+  return fetch(url + '/new', { method: 'POST' })
+}"""
+    data = source_flow([("frontend/App.vue", vue), ("frontend/api.ts", ts),
+                        ("frontend/routes.ts", "export const endpoint = '/orders';"),
+                        ("backend/main.py", '@app.post("/orders/new")\ndef create(): return 1')])
+    flow, = data["flows"]
+    assert flow["link"]["method"] == "POST"
+    assert flow["link"]["receive"] is not None
+    assert data["definitions"]["frontend/App.vue/save"]["calls"]["orders.create"] == "frontend/api.ts/create"
+    assert flow["steps"][2]["path"] == "frontend/api.ts"
+    assert flow["steps"][3]["path"] == "frontend/routes.ts"
+
+
+def test_unknown_shadowed_or_circular_ts_url_is_not_guessed():
+    for source, params in [("const url = '/orders'", ""), ("export const url = '/orders'", "url: string"),
+                           ("export const url = other\nconst other = url", "")]:
+        vue = f"""import {{ url }} from './api'
+async function load({params}) {{
+  return fetch(url)
+}}
+onMounted(load)"""
+        result = source_flow([("frontend/App.vue", vue), ("frontend/api.ts", source),
+                              ("backend/main.py", '@app.get("/orders")\ndef orders(): return []')])
+        assert len(result["flows"]) == 2
+        assert not result["flows"][0].get("link")
+
+
+def test_default_ts_function_and_typed_arrow_handler():
+    data = source_flow([("frontend/src/App.vue", """import read from '@/client'
+const refresh = async (): Promise<void> => {
+  await read()
+}
+onMounted(refresh)"""),
+                        ("frontend/src/client.ts", """export default async function load() {
+  return fetch('/data')
+}"""), ("backend/main.py", '@app.get("/data")\ndef data(): return []')])
+    flow, = data["flows"]
+    assert flow["steps"][0]["startup"]
+    assert flow["steps"][2]["definition"] == "frontend/src/client.ts/load"
+    assert flow["link"]["receive"] is not None

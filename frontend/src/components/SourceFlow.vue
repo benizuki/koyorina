@@ -88,7 +88,7 @@ const rows = computed(() => (result.value?.flows ?? []).map((source, i) => {
   return { i, title: item.title, front: front?.path ?? (paths.join('、') || '呼び出し元未特定'),
     server: server?.path, api, summary: item.summary, scope: item.individual ? "個別解析" : "" }
 }).filter(row => Object.values(row).join(' ').toLowerCase().includes(search.value.trim().toLowerCase())))
-const { open: confirmAI, chooseAI, provider, model, models, loading: loadingModels, retry, warning,
+const { open: confirmAI, chooseAI, provider, model, models, effort, effortItems, loading: loadingModels, retry, warning,
   error: jobError, job, running: analyzing, items: providers, poll, start } = useStructure(props, () => refresh(true))
 function openAnalysis(id?: number) {
   focus.value = id
@@ -97,7 +97,7 @@ function openAnalysis(id?: number) {
 function functionName(i: number) {
   const step = steps.value?.[i]
   const fn = step?.definition && result.value?.definitions?.[step.definition]
-  return fn ? fn.name + '()' : step?.path.split('/').pop()
+  return fn ? fn.name + (fn.constant ? '' : '()') : step?.path.split('/').pop()
 }
 const steps = computed<SourceFlowStep[] | undefined>(() => initial.value ? guide.value : flow.value?.steps)
 const link = computed(() => flow.value?.link)
@@ -186,7 +186,7 @@ watch(showAI, () => selectStep(0))
         <v-card-actions><v-btn @click="overview = false">閉じる</v-btn></v-card-actions>
       </v-card>
     </v-dialog>
-    <v-dialog v-model="confirmAI" max-width="530">
+    <v-dialog v-model="confirmAI" max-width="530" scrollable>
       <v-card :title="focus != null ? 'この機能を詳しく解析' : previous ? 'プロジェクト全体の構造を再解析' : 'プロジェクト全体の構造を解析'">
         <v-card-text class="analysis-fields">
           <div v-if="focus != null">
@@ -195,7 +195,7 @@ watch(showAI, () => selectStep(0))
           </div>
           <p v-else>検出した {{ result?.flows.length }} 件の処理を対象に、画面の関数とAPIのコードの一部を選択したAIへ分けて送信します。複数回のAI利用が発生する場合があります。</p>
           <div v-if="lastChoice">
-            <p>前回の解析　{{ providerNames[lastChoice.provider] }} · {{ lastChoice.model || 'AIの既定モデル' }}</p>
+            <p>前回の解析　{{ providerNames[lastChoice.provider] }} · {{ lastChoice.model || 'AIの既定モデル' }}{{ lastChoice.effort ? ' · ' + lastChoice.effort.toUpperCase() : '' }}</p>
             <p v-if="providers.length && !providers.some(p => p.value === lastChoice?.provider)">前回のAIは現在利用できません。</p>
             <p>今回使うAIとモデルを選んでください。解析に成功すると結果を更新します。</p>
           </div>
@@ -203,6 +203,9 @@ watch(showAI, () => selectStep(0))
           <v-select v-model="provider" :items="providers" label="使用するAI" density="compact" />
           <v-select v-model="model" :items="models" label="使用するモデル" density="compact"
             :loading="loadingModels" :disabled="!provider || loadingModels" />
+          <v-select v-if="effortItems.length" v-model="effort" :items="effortItems" label="思考レベル"
+            hint="高くすると解析に時間がかかる場合があります。" persistent-hint density="compact"
+            :disabled="loadingModels || analyzing" />
           <p v-if="!providers.length">利用できるAIがありません。テナントのAI設定を確認してください。</p>
           <p v-if="warning">{{ warning }} <v-btn variant="text" @click="retry++">一覧を再取得</v-btn></p>
           <p>機密情報の候補を一部除きます。送信できない情報が含まれる場合はキャンセルしてください。解析結果はプロジェクトに保存し、ファイルを閲覧できる人と共有します。</p>
@@ -217,7 +220,7 @@ watch(showAI, () => selectStep(0))
     </v-dialog>
     <div v-if="saved" class="meta-text">
       保存済み　{{ Object.keys(saved.analyses).length }} / {{ result?.flows.length }} 件をAIで整理 · 最終更新（{{ saved.feature != null ? '個別解析' : '全体解析' }}）
-      {{ providerNames[saved.provider] }} {{ saved.model }} · {{ new Date(saved.saved * 1000).toLocaleString('ja-JP') }}
+      {{ providerNames[saved.provider] }} {{ saved.model }}{{ saved.effort ? ' · ' + saved.effort.toUpperCase() : '' }} · {{ new Date(saved.saved * 1000).toLocaleString('ja-JP') }}
     </div>
     <p v-if="result?.stale" class="tip">保存時からコードまたは解析方法が変わりました。最新コードの図を表示中です。対象の機能を選んで個別解析するか、全体を再解析してください。</p>
     <p v-if="analyzing" class="tip">{{ job?.feature != null ? '個別解析中 · ' + (features[job.feature]?.title ?? '') : 'プロジェクト全体を解析中' }} {{ job?.total ? job.completed + ' / ' + job.total + ' 組完了' : '・準備中' }}。この画面を閉じても続きます。</p>
@@ -238,7 +241,7 @@ watch(showAI, () => selectStep(0))
         <v-btn size="small" variant="text" @click="showAI = !showAI">{{ showAI ? '元の図を見る' : '解析結果を見る' }}</v-btn>
       </div>
       <template v-if="showAI">
-        <p v-if="individual" class="layer">個別解析 · {{ providerNames[individual.provider] }} {{ individual.model }} · {{ new Date(individual.saved * 1000).toLocaleString('ja-JP') }}</p>
+        <p v-if="individual" class="layer">個別解析 · {{ providerNames[individual.provider] }} {{ individual.model }}{{ individual.effort ? ' · ' + individual.effort.toUpperCase() : '' }} · {{ new Date(individual.saved * 1000).toLocaleString('ja-JP') }}</p>
         <p>{{ flow?.summary }}</p>
         <details v-if="activeFeature !== feature && selectedAnalysis">
           <summary>APIの解析結果</summary>

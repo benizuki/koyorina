@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
 from backend.api.projects import RevisionInput, editable, working
-from backend.api.spec_review import check, check_provider, model_choices, review_providers, sources
+from backend.api.spec_review import check, check_provider, model_choices, review_providers, sources, validate_analysis_choice
 from backend.api.tenant_llm import default_provider, generation_settings, require_provider
 from backend.core.auth import actor, get_db
 from backend.core.db import Audit, Project
@@ -26,6 +26,7 @@ BATCH_LIMIT = source_specification.SOURCE_ANALYSIS_TIMEOUT + 65
 
 class StructureRequest(RevisionInput):
     feature: int | None = Field(default=None, ge=0, lt=MAX_FLOWS)
+    effort: str = Field(default="", max_length=20)
     provider: Provider
     model: str = Field(default="", max_length=100)
     hash: str = Field(pattern=r"^[0-9a-f]{64}$")
@@ -68,7 +69,7 @@ def start(project_id: UUID, payload: StructureRequest, request: Request,
     if existing and existing["status"] == "running":
         raise HTTPException(409, "このプロジェクトの構造を解析中です。")
     job = dict(id=str(uuid4()), tenant=project.tenant_id, status="running", provider=payload.provider,
-               model=payload.model, feature=payload.feature, completed=0, total=0, updated=time.time())
+               model=payload.model, effort=payload.effort, feature=payload.feature, completed=0, total=0, updated=time.time())
     project.structure_job = job
     db.commit()
     tasks.add_task(run, request, project_id, payload, job)
@@ -104,10 +105,9 @@ async def run(request, project_id, payload, job):
                     and saved["snapshot"]["hash"] == payload.hash):
                 prior = saved["analyses"]
             effective = check_provider(request, db, tenant, user, payload.provider)
-        if payload.model:
+        if payload.model or payload.effort:
             choices = await model_choices(effective, uid, tenant, payload.provider)
-            if choices["preparing"] or payload.model not in choices["models"]:
-                raise HTTPException(422, "選択したモデルを確認できません。モデル一覧を更新してください。")
+            validate_analysis_choice(choices, payload.model, payload.effort)
         entries = await sources(request, project_id, tenant)
         snapshot = await run_in_threadpool(source_flow, entries)
         if snapshot["hash"] != payload.hash:
@@ -120,13 +120,13 @@ async def run(request, project_id, payload, job):
         for n, (context, evidence) in enumerate(batches):
             await run_in_threadpool(progress, request, project_id, job, completed=n, total=len(batches))
             body = source_specification.SourceAnalysisInput(structure=True, provider=payload.provider,
-                                                            model=payload.model, context=context)
+                                                            model=payload.model, effort=payload.effort, context=context)
             answer = await controller(request.app.state.settings, uid, "POST", f"/projects/{project_id}/analyze-sources",
                                       body.model_dump(), tenant_id=tenant, timeout=BATCH_LIMIT)
             model = answer.get("model") or model
             parsed = flow_analysis.StructureAnswer.model_validate(answer)
             results.update(flow_analysis.organize_batch(snapshot, evidence, parsed))
-        stamp = dict(provider=payload.provider, model=model, saved=time.time())
+        stamp = dict(provider=payload.provider, model=model, effort=payload.effort, saved=time.time())
         if payload.feature is not None:
             key = str(payload.feature)
             if key not in results:

@@ -91,14 +91,18 @@ def script_definition(path, name, body, lines, imports):
     params = re.search(r"\(([^()]*)\)", header)
     inputs = (params[1].strip() or "なし") if params else "定義を確認してください"
     calls = {}
-    for line in lines[start-1:end]:
-        for other in re.findall(r"(?<![.\w])(\w+)(?:<[^;()]+>)?\s*\(", line):
+    sites = []
+    for n, line in enumerate(lines[start-1:end], start):
+        if line.lstrip().startswith(("//", "/*", "*")):
+            continue
+        for other in re.findall(r"(?<![.\w])(\w+(?:\.\w+)?)(?:<[^;()]+>)?\s*\(", line):
             if other != name:
+                sites.append(dict(name=other, line=n, end=n))
                 calls[other] = "/".join(imports.get(other, (path, other)))
     annotation = re.search(r"\)\s*:\s*([^={]+)", header)
     return dict(path=path, name=name, start=start, end=end, inputs=inputs,
                 output=annotation[1].strip() if annotation else "return や矢印（=>）の後の式を確認してください。",
-                calls=calls)
+                calls=calls, sites=sites)
 
 
 def reachable_definitions(definitions, steps):
@@ -108,9 +112,12 @@ def reachable_definitions(definitions, steps):
         by_path.setdefault(fn["path"], []).append(key)
     pending = []
     for step in steps:
+        if step.get("definition"):
+            pending.append(step["definition"])
+            continue
         for key in by_path.get(step["path"], []):
             fn = definitions[key]
-            if fn["start"] <= step["start"] <= step["end"] <= fn["end"]:
+            if not fn.get("constant") and fn["start"] <= step["start"] <= step["end"] <= fn["end"]:
                 step["definition"] = key
                 pending.append(key)
                 break
@@ -130,4 +137,5 @@ def reachable_definitions(definitions, steps):
         if "sites" in fn:
             found[key]["sites"] = [site for site in fn["sites"] if site["name"] in calls]
         pending.extend(calls.values())
+        pending.extend(fn.get("references", {}).values())
     return found

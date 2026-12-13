@@ -1,5 +1,6 @@
 import { computed, onScopeDispose, ref, watch } from 'vue'
-import type { AIProvider } from '@/types'
+import { useAnalysisEffort, type ModelChoices } from './useAnalysisEffort'
+import type { AIProvider, AnalysisChoice } from '@/types'
 import { api } from './useApi'
 
 export const providerNames: Record<AIProvider, string> = {
@@ -8,13 +9,12 @@ export const providerNames: Record<AIProvider, string> = {
 type Job = { feature?: number | null; status: 'running' | 'failed' | 'done'; id: string; completed: number; total: number
   provider: AIProvider; model: string; error?: string }
 type Status = { job: Job | null; preferred: AIProvider | null; providers: AIProvider[] }
-type Models = { models: string[]; default: string; preparing: boolean }
 
 export function useStructure(props: { projectId: string; revision: number; readonly: boolean }, reload: () => void) {
   const status = ref<Status>()
   const open = ref(false)
-  const previous = ref<{ provider: AIProvider; model: string }>()
-  function chooseAI(last?: { provider: AIProvider; model: string }) {
+  const previous = ref<AnalysisChoice>()
+  function chooseAI(last?: AnalysisChoice) {
     previous.value = last
     const current = status.value
     provider.value = current?.providers.find(p => p === last?.provider)
@@ -24,6 +24,7 @@ export function useStructure(props: { projectId: string; revision: number; reado
   const error = ref('')
   const provider = ref<AIProvider>()
   const model = ref('')
+  const { effort, effortItems, restore } = useAnalysisEffort(model)
   const models = ref<{ title: string; value: string }[]>([])
   const loading = ref(false), starting = ref(false), retry = ref(0)
   const warning = ref('')
@@ -67,6 +68,7 @@ export function useStructure(props: { projectId: string; revision: number; reado
   onScopeDispose(stop)
 
   watch([open, provider, retry], ([visible, ai], _, onCleanup) => {
+    effort.value = ''
     model.value = ''
     models.value = [{ title: 'AIの既定モデル', value: '' }]
     warning.value = ''
@@ -76,7 +78,7 @@ export function useStructure(props: { projectId: string; revision: number; reado
     onCleanup(() => { cancelled = true; window.clearTimeout(wait) })
     async function load(attempt = 0) {
       try {
-        const data = await api<Models>(`/api/projects/${props.projectId}/spec/models?provider=${ai}`)
+        const data = await api<ModelChoices>(`/api/projects/${props.projectId}/spec/models?provider=${ai}`)
         if (cancelled) return
         if (data.preparing && attempt < 10) {
           wait = window.setTimeout(() => void load(attempt + 1), 3000)
@@ -91,6 +93,7 @@ export function useStructure(props: { projectId: string; revision: number; reado
           model.value = data.default
           if (last?.provider === ai && !warning.value) warning.value = '前回のモデルは一覧にありません。今回のモデルを確認してください。'
         }
+        restore(data, last && last.provider === ai && last.model === model.value ? last.effort : '')
       } catch (e) {
         if (!cancelled) warning.value = (e as Error).message
       }
@@ -106,7 +109,7 @@ export function useStructure(props: { projectId: string; revision: number; reado
     error.value = ''
     try {
       const next = await api<Job>(`/api/projects/${props.projectId}/structure`, 'POST',
-        { revision: props.revision, provider: provider.value, model: model.value, hash, feature })
+        { revision: props.revision, provider: provider.value, model: model.value, effort: effort.value, hash, feature })
       if (id !== version) return
       status.value.job = next
       open.value = false
@@ -115,5 +118,5 @@ export function useStructure(props: { projectId: string; revision: number; reado
       if (id === version) error.value = (e as Error).message
     } finally { starting.value = false }
   }
-  return { open, chooseAI, error, provider, model, models, loading, retry, warning, job, running, items, poll, start }
+  return { open, chooseAI, error, provider, model, models, effort, effortItems, loading, retry, warning, job, running, items, poll, start }
 }
