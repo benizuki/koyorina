@@ -107,7 +107,7 @@ spec:
         - name: app
           # metadata-20260913-41: 生成アプリからメタデータサーバへ出られないようにする。
           # 生成アプリを /apps/<id>/ で公開するプレビュー実行基盤を追加する。
-          image: "${REGISTRY}/${APP_NAME}@sha256:fabb3c2c3058ecf535e1ece594c41cfdb8a301480a95d38ddb145e4a1aeb3da7"
+          image: "${REGISTRY}/${APP_NAME}@sha256:afdcc86de5b352b8f441d0d8427a3522ce3d88ad73a8a931d1b1e7a9ab249224"
           securityContext:
             readOnlyRootFilesystem: true
             allowPrivilegeEscalation: false
