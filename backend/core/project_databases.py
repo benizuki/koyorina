@@ -17,15 +17,15 @@ def address_options(address):
     return {} if SERVICE_NAME.fullmatch(str(address)) else {"hostaddr": str(address)}
 
 
-def connection_params(host, address, port, user, password, tls_enabled=True):
+def connection_params(host, address, port, user, password, tls_enabled=True, tls_prefer=False):
     return dict(host=host, **address_options(address), port=port, dbname="postgres",
                 user=user, password=password,
-                **transport_options(tls_enabled), connect_timeout=5,
+                **transport_options(tls_enabled, tls_prefer), connect_timeout=5,
                 options="-c statement_timeout=30000 -c lock_timeout=5000")
 
 
-def probe_connection(host, address, port, user, password, tls_enabled=True):
-    params = connection_params(host, address, port, user, password, tls_enabled)
+def probe_connection(host, address, port, user, password, tls_enabled=True, tls_prefer=False):
+    params = connection_params(host, address, port, user, password, tls_enabled, tls_prefer)
     with psycopg.connect(**params, autocommit=True) as conn:
         conn.execute("SELECT 1").fetchone()
 
@@ -40,7 +40,8 @@ def runtime_url(db, project_id, environment, key):
         raise RuntimeError("データベースの割り当てが一致しません。")
     return URL.create("postgresql+psycopg", username=app_role(target), password=open_(key, target.password_encrypted),
                       host=instance.host, port=instance.port, database=target.name,
-                      query={**address_options(instance.address), **transport_options(instance.tls_enabled)}
+                      query={**address_options(instance.address),
+                             **transport_options(instance.tls_enabled, instance.tls_prefer)}
                       ).render_as_string(hide_password=False)
 
 
@@ -50,7 +51,7 @@ def provision(instance, target, key):
     role_id, db_id = sql.Identifier(role), sql.Identifier(target.name)
     marker = "koyorina:" + target.id
     params = connection_params(instance.host, instance.address, instance.port, instance.admin_user,
-                               open_(key, instance.password_encrypted), instance.tls_enabled)
+                               open_(key, instance.password_encrypted), instance.tls_enabled, instance.tls_prefer)
     password = open_(key, target.password_encrypted)
     with psycopg.connect(**params, autocommit=True) as conn:
         with conn.transaction():

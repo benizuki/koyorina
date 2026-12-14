@@ -393,6 +393,7 @@ class PostgresInstance(Base):
     address: Mapped[str] = mapped_column(String(253))
     port: Mapped[int] = mapped_column(Integer)
     tls_enabled: Mapped[bool] = mapped_column(Boolean, default=True, server_default=true())
+    tls_prefer: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
     admin_user: Mapped[str] = mapped_column(String(63))
     password_encrypted: Mapped[str] = mapped_column(Text)
     __table_args__ = (UniqueConstraint("address", "port"), UniqueConstraint("host", "port"))

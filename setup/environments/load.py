@@ -66,6 +66,9 @@ def values(name: str = DEFAULT) -> dict[str, str]:
     # 書き足さなくても配備が止まらないように、ここで既定を補う）。
     for key in ("PREVIEW_SHELL_ENABLED", "LOCAL_CODEX_ENABLED"):
         result[key] = result.get(key) or "false"
+    result.setdefault("CODEX_PACKAGE_PROXY_SECRET", "")
+    result.setdefault("CODEX_PACKAGE_PROXY_CIDRS", "")
+    result.setdefault("CODEX_PACKAGE_PROXY_PORT", "3128")
     return result
 
 

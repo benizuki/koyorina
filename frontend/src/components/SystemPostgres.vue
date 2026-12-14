@@ -4,13 +4,35 @@ import { api } from '@/composables/useApi'
 
 const path = '/api/system/postgres-instances'
 const environments = [{ title: '開発用（プレビュー）', value: 'preview' }, { title: '本番用（公開）', value: 'published' }]
-type Instance = { tls_enabled: boolean; id: string; name: string; environment: string; host: string; address: string; port: number; admin_user: string }
+type TlsMode = 'verify-full' | 'prefer' | 'disable'
+const tlsModes: { title: string; value: TlsMode }[] = [
+  { title: '証明書を検証（verify-full）', value: 'verify-full' },
+  { title: 'TLS を優先（prefer）', value: 'prefer' },
+  { title: 'TLS を使わない（disable）', value: 'disable' },
+]
+type Instance = { tls_enabled: boolean; tls_prefer: boolean; id: string; name: string; environment: string; host: string; address: string; port: number; admin_user: string }
 const instances = ref<Instance[]>([])
-const empty = () => ({ name: '', tls_enabled: true, environment: 'preview', host: '', address: '', port: 5432, admin_user: '', password: '' })
+const empty = () => ({ name: '', tls_enabled: true, tls_prefer: false, environment: 'preview', host: '', address: '', port: 5432, admin_user: '', password: '' })
 const editing = ref<string>()
 const form = ref(empty()), adding = ref(false), busy = ref(false), error = ref('')
 const testing = ref(false), probeMessage = ref(''), probeOk = ref(false)
 const selectedInstance = computed(() => instances.value.find(row => row.id === editing.value))
+function modeOf({ tls_enabled, tls_prefer }: Pick<Instance, 'tls_enabled' | 'tls_prefer'>): TlsMode {
+  if (!tls_enabled) return 'disable'
+  return tls_prefer ? 'prefer' : 'verify-full'
+}
+const tlsMode = computed<TlsMode>({
+  get: () => modeOf(form.value),
+  set(mode) {
+    form.value.tls_enabled = mode !== 'disable'
+    form.value.tls_prefer = mode === 'prefer'
+  },
+})
+const tlsHint = computed(() => {
+  if (tlsMode.value === 'prefer') return '証明書を検証せず、TLS 接続に失敗すると平文接続を試みます。'
+  if (tlsMode.value === 'disable') return 'この接続の通信は暗号化されません。'
+  return ''
+})
 const serviceAddress = computed(() => form.value.address.endsWith('.svc'))
 watch(serviceAddress, service => { if (service) form.value.host = '' })
 const needsPassword = computed(() => {
@@ -23,14 +45,15 @@ async function testConnection() {
   if (testing.value || busy.value) return
   testing.value = true; probeMessage.value = ''; error.value = ''
   try {
-    const { host, address, port, admin_user, password, tls_enabled } = form.value
-    if (editing.value) {
-      await api(path + '/' + editing.value + '/test', 'POST', { host, address, port, admin_user, password: password || null, tls_enabled })
-    } else {
-      await api(path + '/test', 'POST', { host, address, port, admin_user, password, tls_enabled })
-    }
+    const { host, address, port, admin_user, password, tls_enabled, tls_prefer } = form.value
+    const endpoint = editing.value ? path + '/' + editing.value + '/test' : path + '/test'
+    await api(endpoint, 'POST', { host, address, port, admin_user, password: password || null, tls_enabled, tls_prefer })
     probeOk.value = true
-    probeMessage.value = tls_enabled ? 'TLS接続と認証に成功しました。' : 'TLSなしで接続し、認証に成功しました。'
+    if (tls_prefer) {
+      probeMessage.value = '接続と認証に成功しました。'
+    } else {
+      probeMessage.value = tls_enabled ? 'TLS接続と認証に成功しました。' : 'TLSなしで接続し、認証に成功しました。'
+    }
   } catch (e) {
     probeOk.value = false; probeMessage.value = (e as Error).message
   } finally { testing.value = false }
@@ -50,6 +73,7 @@ async function save() {
     if (editing.value) {
       const updated = await api<Instance>(path + '/' + editing.value, 'PATCH', {
         host: form.value.host, address: form.value.address, port: form.value.port, tls_enabled: form.value.tls_enabled,
+        tls_prefer: form.value.tls_prefer,
         name: form.value.name, admin_user: form.value.admin_user, password: form.value.password || null })
       instances.value = instances.value.map(i => i.id === updated.id ? updated : i)
     } else {
@@ -65,10 +89,10 @@ async function save() {
     <v-card-text class="pg-section">
       <p>開発用と本番用に別々のインスタンスを登録します。</p>
       <v-alert v-if="error" type="error">{{ error }}</v-alert>
-      <v-table><thead><tr><th>インスタンス名</th><th>用途</th><th>接続先</th><th>TLS 証明書のホスト名</th><th>操作</th></tr></thead>
+      <v-table><thead><tr><th>インスタンス名</th><th>用途</th><th>接続先</th><th>TLS モード</th><th>TLS 証明書のホスト名</th><th>操作</th></tr></thead>
         <tbody><tr v-for="row in instances" :key="row.id"><td>{{ row.name }}</td>
-          <td>{{ row.environment === 'preview' ? '開発用' : '本番用' }}</td><td>{{ row.address }}:{{ row.port }}</td><td>{{ row.tls_enabled ? row.host : "—" }}</td><td><v-btn variant="text" size="small" :disabled="adding" @click="start(row)">編集</v-btn></td></tr>
-          <tr v-if="!instances.length"><td colspan="5">登録済みのインスタンスはありません。</td></tr></tbody>
+          <td>{{ row.environment === 'preview' ? '開発用' : '本番用' }}</td><td>{{ row.address }}:{{ row.port }}</td><td>{{ modeOf(row) }}</td><td>{{ modeOf(row) === 'verify-full' ? row.host : "—" }}</td><td><v-btn variant="text" size="small" :disabled="adding" @click="start(row)">編集</v-btn></td></tr>
+          <tr v-if="!instances.length"><td colspan="6">登録済みのインスタンスはありません。</td></tr></tbody>
       </v-table>
       <v-btn v-if="!adding" variant="outlined" @click="start()">インスタンスを追加</v-btn>
       <form v-else @submit.prevent="save">
@@ -77,9 +101,8 @@ async function save() {
           <v-select v-model="form.environment" label="用途" :disabled="!!editing || testing || busy" :items="environments" />
           <v-text-field v-model.trim="form.address" label="接続先（Service名または IPv4）" hint="例：postgresql.postgresql-dev.svc または 192.168.110.70" persistent-hint required />
           <v-text-field v-model.number="form.port" label="TCP ポート" required type="number" min="1" max="65535" />
-          <v-switch v-model="form.tls_enabled" label="TLSを使用する（証明書を検証）" color="primary" :disabled="testing || busy"
-            :hint="form.tls_enabled ? '' : 'この接続の通信は暗号化されません。'" persistent-hint />
-          <v-text-field v-if="form.tls_enabled && !serviceAddress" v-model.trim="form.host" label="TLS 証明書のホスト名（任意）"
+          <v-select v-model="tlsMode" label="TLS モード" :items="tlsModes" :hint="tlsHint" persistent-hint />
+          <v-text-field v-if="tlsMode === 'verify-full' && !serviceAddress" v-model.trim="form.host" label="TLS 証明書のホスト名（任意）"
             hint="空欄の場合は接続先のIPv4で証明書を照合します。" persistent-hint />
           <v-text-field v-model.trim="form.admin_user" label="DB・ロール作成用ユーザー" required />
           <v-text-field v-model="form.password" :label="editing && !needsPassword ? 'パスワード（空欄で保持）' : 'パスワード'"

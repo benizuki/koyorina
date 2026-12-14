@@ -9,6 +9,7 @@ import os
 import signal
 import time
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from backend.domain.toolchain import (INSTALL_TIMEOUT, VERIFY_TIMEOUT, Step, argv_for,
                                       failure_detail, failure_summary, install_steps,
@@ -120,13 +121,29 @@ def install_environment(base: dict, packages: dict, cache: Path | None = None) -
 async def install(workspace: Path, packages: dict, report=None, cache: Path | None = None) -> list[str]:
     """宣言どおりに依存を入れる。戻り値は失敗の詳細（空なら成功）。"""
     environment = install_environment(dict(os.environ), packages, cache)
+    proxy = environment.pop("KOYORINA_PACKAGE_PROXY", "").strip()
+    network_environment = environment
+    if proxy:
+        try:
+            address = urlsplit(proxy)
+            if (any(char.isspace() for char in proxy) or address.scheme not in {"http", "https"}
+                    or not address.hostname or address.port == 0
+                    or address.username is not None or address.query or address.fragment):
+                raise ValueError
+        except ValueError:
+            return ["依存パッケージ用プロキシには、認証情報を含まない HTTP(S) URL を指定してください。"]
+        network_environment = {**environment, **dict.fromkeys(
+            ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy",
+             "NPM_CONFIG_PROXY", "NPM_CONFIG_HTTPS_PROXY"), proxy)}
     problems = []
     for step in install_steps(workspace):
         if report:
             report(step.label)
-        code, output = await _run(workspace, step, environment, INSTALL_TIMEOUT,
+        code, output = await _run(workspace, step, network_environment if step.network else environment, INSTALL_TIMEOUT,
                                   writable=(cache,) if cache else ())
         if code:
+            if proxy and step.network:
+                output = output.replace(proxy, "[package proxy]")
             problems.append(failure_detail(step, code, output))
             if report:
                 report(failure_summary(step), failed=True)

@@ -44,6 +44,9 @@ forge_audit_gcp_log_name: koyorina-network-audit
 
 forge_npm_registry: ""
 forge_pypi_index: ""
+forge_codex_package_proxy_secret: ""
+forge_codex_package_proxy_cidrs: []
+forge_codex_package_proxy_port: 3128
 
 forge_preview_cpu_request: 100m
 forge_preview_cpu_limit: "2"

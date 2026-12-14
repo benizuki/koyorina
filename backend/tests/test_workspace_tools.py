@@ -3,6 +3,34 @@ import pytest
 from backend.domain.workspace_tools import collect_sources, list_sources, read_source, write_source
 
 
+def test_dependency_proxy_is_passed_only_to_downloads(tmp_path, monkeypatch):
+    import asyncio
+    from backend.worker import toolchain_runner
+
+    (tmp_path / "pyproject.toml").write_text("[project]\n", encoding="utf-8")
+    (tmp_path / "frontend").mkdir()
+    (tmp_path / "frontend" / "package.json").write_text("{}", encoding="utf-8")
+    calls = []
+    proxy = "http://proxy.example.test:8080"
+
+    async def run(_workspace, step, environment, _timeout, **_kwargs):
+        calls.append((step.argv, environment))
+        return (1, proxy) if step.network else (0, "")
+
+    monkeypatch.setattr(toolchain_runner, "_run", run)
+    failures = asyncio.run(toolchain_runner.install(tmp_path, {"KOYORINA_PACKAGE_PROXY": proxy}))
+    assert [args[0:2] for args, _ in calls] == [["uv", "venv"], ["uv", "pip"], ["npm", "install"]]
+    assert "HTTPS_PROXY" not in calls[0][1]
+    for _, env in calls[1:]:
+        assert env["HTTP_PROXY"] == env["https_proxy"] == env["NPM_CONFIG_HTTPS_PROXY"] == proxy
+        assert "KOYORINA_PACKAGE_PROXY" not in env
+    assert len(failures) == 2 and all(proxy not in failure for failure in failures)
+
+    calls.clear()
+    asyncio.run(toolchain_runner.install(tmp_path, {}))
+    assert all("HTTPS_PROXY" not in env for _, env in calls)
+
+
 @pytest.fixture
 def workspace(tmp_path):
     root = tmp_path / "workspace"

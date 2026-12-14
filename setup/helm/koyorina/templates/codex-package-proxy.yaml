@@ -1,0 +1,22 @@
+{{- $proxy := .Values.codexPackageProxy -}}
+{{- if $proxy.secretName }}
+{{- if not $proxy.egressCidrs }}{{ fail "codexPackageProxy.egressCidrs must name the proxy hosts" }}{{ end }}
+{{- $port := int $proxy.port }}
+{{- if or (lt $port 1) (gt $port 65535) }}{{ fail "codexPackageProxy.port must be between 1 and 65535" }}{{ end }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: codex-agent-package-proxy
+  namespace: {{ .Release.Name }}-codex
+spec:
+  podSelector:
+    matchLabels: {app: {{ .Release.Name }}-codex-agent, forge-route: shared}
+  policyTypes: [Egress]
+  egress:
+    - to:
+        {{- range $proxy.egressCidrs }}
+        {{- if not (regexMatch "^([0-9.]+/32|[0-9A-Fa-f:]+/128)$" .) }}{{ fail "codexPackageProxy.egressCidrs requires individual hosts (/32 or /128)" }}{{ end }}
+        - ipBlock: {cidr: {{ . | quote }}}
+        {{- end }}
+      ports: [{protocol: TCP, port: {{ $port }}}]
+{{- end }}

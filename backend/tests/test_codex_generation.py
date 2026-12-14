@@ -1029,6 +1029,21 @@ def test_shared_codex_key_reaches_authentication_and_generation_pods():
                 != other["metadata"]["annotations"][LLM_ANNOTATION])
 
 
+def test_package_proxy_secret_is_scoped_to_generation_workers():
+    plain = ControllerSettings(token="x" * 40,
+                               agent_image="registry.example.com/koyorina-agent@sha256:" + "a" * 64)
+    configured = plain.model_copy(update={"package_proxy_secret": "generation-package-proxy"})
+    user = uuid4()
+    generation = resources(user, configured)["pods"]
+    auth = resources(user, configured, auth_only=True)["pods"]
+    default = resources(user, plain)["pods"]
+    assert generation["metadata"]["annotations"][LLM_ANNOTATION] != default["metadata"]["annotations"][LLM_ANNOTATION]
+    assert {"name": "AGENT_PACKAGE_PROXY", "valueFrom": {"secretKeyRef": {
+        "name": "generation-package-proxy", "key": "url"}}} in generation["spec"]["containers"][0]["env"]
+    for pod in (auth, default):
+        assert all(env["name"] != "AGENT_PACKAGE_PROXY" for env in pod["spec"]["containers"][0]["env"])
+
+
 def test_bridge_forwards_token_usage_to_the_agent(tmp_path):
     """本物の読み取り処理を通す。偽のブリッジでは、転送の抜けに気づけなかった。"""
     async def run():

@@ -3,6 +3,7 @@ import argparse
 import base64
 import hashlib
 import importlib.util
+from ipaddress import ip_network
 import json
 import os
 from pathlib import Path
@@ -36,6 +37,24 @@ def apply(document):
     kubectl(["apply", "-f", "-"], document)
 
 
+def package_proxy_policy(app_name, config):
+    rules = []
+    if config["CODEX_PACKAGE_PROXY_SECRET"]:
+        try:
+            hosts = [ip_network(value.strip()) for value in config["CODEX_PACKAGE_PROXY_CIDRS"].split(",")]
+            port = int(config["CODEX_PACKAGE_PROXY_PORT"])
+            if not (1 <= port <= 65535) or any(host.num_addresses != 1 for host in hosts):
+                raise ValueError
+        except ValueError:
+            raise RuntimeError("依存取得プロキシに個別のIP CIDRと有効なTCPポートを指定してください。") from None
+        rules = [{"to": [{"ipBlock": {"cidr": str(host)}} for host in hosts],
+                  "ports": [{"protocol": "TCP", "port": port}]}]
+    return {"apiVersion": "networking.k8s.io/v1", "kind": "NetworkPolicy",
+            "metadata": {"name": "codex-agent-package-proxy", "namespace": f"{app_name}-codex"},
+            "spec": {"podSelector": {"matchLabels": {"app": f"{app_name}-codex-agent", "forge-route": "shared"}},
+                     "policyTypes": ["Egress"], "egress": rules}}
+
+
 # probe の終了コード。待てば済むもの（WAITING）と、人が見ないと直らないものを分ける。
 REASONS = {2: "生成中です", 5: "ChatGPTのログイン手続き中です",
            3: "稼働状態を返しませんでした", 4: "応答がありません"}
@@ -52,6 +71,7 @@ def main():
     registry = environments.required(args.environment, "REGISTRY")
     app_name = environments.required(args.environment, "APP_NAME")
     codex_ns = f"{app_name}-codex"
+    proxy_policy = package_proxy_policy(app_name, environments.values(args.environment))
     for image, repository in [(args.app_image, app_name), (args.agent_image, f"{app_name}-agent")]:
         if not re.fullmatch(re.escape(f"{registry}/{repository}") + r"(?::[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}|@sha256:[0-9a-f]{64})", image):
             parser.error(f"{registry} のビルド済みイメージを、タグまたはsha256 digestで指定してください。")
@@ -95,6 +115,7 @@ def main():
                 "NETWORK_POLICY_MODE=cilium ですが、生成Pod用CiliumNetworkPolicyがありません: "
                 + ", ".join(missing)
                 + "。監査基盤を構築していない場合は NETWORK_POLICY_MODE=legacy にしてください。")
+    apply(proxy_policy)
     apply(configmap)
     # envFromで読むConfigMapは既存Podへ自動反映されない。内容のdigestをPod templateへ
     # 入れ、agent imageや生成設定が変わったときだけcontrollerを再起動する。

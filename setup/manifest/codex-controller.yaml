@@ -100,7 +100,7 @@ data:
   # 生成を実行するイメージ。apply.sh の引数で上書きできるが、既定はここ。
   # 本体と同じく make pin が差し替える。ここに書いていないと、いまクラスタに
   # 入っているものを引き継ぐだけになり、agentだけ何度applyしても更新されない。
-  CONTROLLER_AGENT_IMAGE: "${REGISTRY}/${APP_NAME}-agent@sha256:f1c3250cc553c5e79a5ae98b153ea85b92db740f945423b46b36ef7ef750a46f"
+  CONTROLLER_AGENT_IMAGE: "${REGISTRY}/${APP_NAME}-agent@sha256:b2d778161eabba2e74c1fbf66239ac3f4add0bdd5bf1cf0dcecf6f7d0405bb80"
   # ──────────────────────────────────────────────────────────
   # CONTROLLER_CODEX_MODEL / CONTROLLER_CODEX_EFFORT は未指定。Codexの既定に任せる。
   CONTROLLER_VERTEX_PROJECT: "${GCP_PROJECT}"
@@ -122,6 +122,7 @@ data:
   CONTROLLER_NPM_REGISTRY: "${NPM_REGISTRY}"
   CONTROLLER_NPM_MIN_RELEASE_AGE: "7"
   CONTROLLER_PYPI_INDEX: "${PYPI_INDEX}"
+  CONTROLLER_PACKAGE_PROXY_SECRET: "${CODEX_PACKAGE_PROXY_SECRET}"
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -148,7 +149,7 @@ spec:
           # 適用前に検証済みの管理イメージdigestへ差し替える。
           # 生成規約(AGENTS.md)はエージェント側のイメージに入るため、規約を更新したら
           # ${APP_NAME}-agent も必ず作り直し、CONTROLLER_AGENT_IMAGE を更新する。
-          image: "${REGISTRY}/${APP_NAME}@sha256:afdcc86de5b352b8f441d0d8427a3522ce3d88ad73a8a931d1b1e7a9ab249224"
+          image: "${REGISTRY}/${APP_NAME}@sha256:23ab291c64fa91241719da570dfae5602b06abe36f5af15488edb50039c25d96"
           command: [python, -m, uvicorn, "backend.worker.controller:create_controller", --factory, --host, "0.0.0.0", --port, "8080", --no-access-log, --no-proxy-headers]
           securityContext:
             readOnlyRootFilesystem: true

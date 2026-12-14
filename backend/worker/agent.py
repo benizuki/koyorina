@@ -168,6 +168,7 @@ class AgentSettings(BaseSettings):
     npm_registry: str = ""
     npm_min_release_age: str = ""
     pypi_index: str = ""
+    package_proxy: SecretStr = SecretStr("")
     # 検査が落ちたときに直させる回数。0 なら検査するだけで直させない。
     repair_attempts: int = Field(default=2, ge=0, le=5)
     # 1ターンの上限（秒）。段階を分けたので、実装ターンは検査まで走る。
@@ -180,7 +181,10 @@ class AgentSettings(BaseSettings):
         return self
 
     def package_source(self) -> dict:
-        return package_source(self.npm_registry, self.npm_min_release_age, self.pypi_index)
+        source = package_source(self.npm_registry, self.npm_min_release_age, self.pypi_index)
+        if proxy := self.package_proxy.get_secret_value():
+            source["KOYORINA_PACKAGE_PROXY"] = proxy
+        return source
 
 
 class AttachmentInput(BaseModel):

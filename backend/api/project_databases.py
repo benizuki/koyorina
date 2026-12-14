@@ -26,6 +26,7 @@ CertificateHost = Annotated[str, Field(pattern=r"^(?:[a-zA-Z0-9]([a-zA-Z0-9.-]{0
 
 class ConnectionInput(BaseModel):
     tls_enabled: bool = True
+    tls_prefer: bool = False
     host: CertificateHost | None = None
     address: str = Field(min_length=1, max_length=253)
     port: int = Field(default=5432, ge=1, le=65535)
@@ -40,6 +41,7 @@ class InstanceInput(ConnectionInput):
 
 class ProbeCredentials(BaseModel):
     tls_enabled: bool | None = None
+    tls_prefer: bool | None = None
     address: str | None = Field(default=None, min_length=1, max_length=253)
     host: CertificateHost | None = None
     port: int | None = Field(default=None, ge=1, le=65535)
@@ -72,7 +74,8 @@ def encrypt(request, value):
 
 
 def instance_view(row):
-    return {field: getattr(row, field) for field in ("id", "name", "environment", "host", "address", "port", "admin_user", "tls_enabled")}
+    return {field: getattr(row, field) for field in ("id", "name", "environment", "host", "address", "port",
+                                                      "admin_user", "tls_enabled", "tls_prefer")}
 
 
 @router.get("/system/postgres-instances")
@@ -103,9 +106,15 @@ def edited_endpoint(row, payload):
     return host, address, port
 
 
-def check_connection(host, address, port, user, password, tls_enabled):
+def edited_tls(row, payload):
+    enabled = row.tls_enabled if payload.tls_enabled is None else payload.tls_enabled
+    prefer = row.tls_prefer if payload.tls_prefer is None else payload.tls_prefer
+    return enabled, enabled and prefer
+
+
+def check_connection(host, address, port, user, password, tls_enabled, tls_prefer):
     try:
-        probe_connection(host, address, port, user, password, tls_enabled)
+        probe_connection(host, address, port, user, password, tls_enabled, tls_prefer)
     except PostgresError:
         raise HTTPException(502, "接続できませんでした。接続先・ポート、TLS設定、ユーザー名とパスワードを確認してください。") from None
     return {"ok": True}
@@ -116,7 +125,8 @@ def probe_new(payload: ConnectionInput, request: Request, db: Session = Depends(
     administrator(request, db)
     validate_address(payload.address, payload.port, payload.host)
     return check_connection(payload.host or str(payload.address), payload.address, payload.port,
-                            payload.admin_user, payload.password.get_secret_value(), payload.tls_enabled)
+                            payload.admin_user, payload.password.get_secret_value(),
+                            payload.tls_enabled, payload.tls_enabled and payload.tls_prefer)
 
 
 @router.post("/system/postgres-instances/{instance_id}/test")
@@ -130,8 +140,7 @@ def probe_saved(instance_id: UUID, payload: ProbeCredentials, request: Request, 
         password = payload.password.get_secret_value() if payload.password else open_(secret_key(request), row.password_encrypted)
     except SecretBoxUnavailable as exc:
         raise HTTPException(503, str(exc)) from None
-    tls_enabled = row.tls_enabled if payload.tls_enabled is None else payload.tls_enabled
-    return check_connection(host, address, port, payload.admin_user, password, tls_enabled)
+    return check_connection(host, address, port, payload.admin_user, password, *edited_tls(row, payload))
 
 
 @router.post("/system/postgres-instances", status_code=201)
@@ -140,6 +149,7 @@ def register(payload: InstanceInput, request: Request, db: Session = Depends(get
     validate_address(payload.address, payload.port, payload.host)
     row = PostgresInstance(name=payload.name, environment=payload.environment, host=(payload.host or str(payload.address)).lower(),
                            address=str(payload.address), port=payload.port, admin_user=payload.admin_user, tls_enabled=payload.tls_enabled,
+                           tls_prefer=payload.tls_enabled and payload.tls_prefer,
                            password_encrypted=encrypt(request, payload.password.get_secret_value()))
     db.add(row)
     try:
@@ -158,8 +168,7 @@ def update_instance(instance_id: UUID, payload: InstanceCredentials, request: Re
     if not row:
         raise HTTPException(404, "インスタンスが見つかりません。")
     row.host, row.address, row.port = edited_endpoint(row, payload)
-    if payload.tls_enabled is not None:
-        row.tls_enabled = payload.tls_enabled
+    row.tls_enabled, row.tls_prefer = edited_tls(row, payload)
     row.name, row.admin_user = payload.name, payload.admin_user
     if payload.password:
         row.password_encrypted = encrypt(request, payload.password.get_secret_value())

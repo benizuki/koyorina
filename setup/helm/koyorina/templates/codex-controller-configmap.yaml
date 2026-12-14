@@ -48,3 +48,4 @@ data:
   CONTROLLER_NPM_REGISTRY: {{ .Values.npmRegistry | quote }}
   CONTROLLER_NPM_MIN_RELEASE_AGE: "7"
   CONTROLLER_PYPI_INDEX: {{ .Values.pypiIndex | quote }}
+  CONTROLLER_PACKAGE_PROXY_SECRET: {{ .Values.codexPackageProxy.secretName | quote }}

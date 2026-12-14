@@ -8,7 +8,9 @@ from sqlalchemy.engine import make_url
 from backend.domain.app_egress import Destination, write_policy
 
 
-def transport_options(tls_enabled):
+def transport_options(tls_enabled, tls_prefer=False):
+    if tls_enabled and tls_prefer:
+        return {"sslmode": "prefer"}
     if tls_enabled:
         return {"sslmode": "verify-full", "sslrootcert": "system"}
     return {"sslmode": "disable"}
@@ -40,7 +42,8 @@ def destination(value):
         options = dict(url.query)
         address = options.pop("hostaddr", None)
         if (url.drivername != "postgresql+psycopg" or not all((url.host, url.username, url.password, url.database))
-                or options not in (transport_options(True), transport_options(False))):
+                or options not in (transport_options(True), transport_options(True, True),
+                                   transport_options(False))):
             raise ValueError
         if address is not None:
             address = str(IPv4Address(address))

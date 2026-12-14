@@ -87,6 +87,12 @@ previewImagePullSecret: ""
 npmRegistry: ""
 pypiIndex: ""
 
+# Dependency downloads during generation. Secret key url in <release>-codex.
+codexPackageProxy:
+  secretName: ""
+  egressCidrs: []
+  port: 3128
+
 preview:
   # <release>-preview 名前空間のSecret。urlキーにHTTP(S)プロキシのURLを置く。
   packageProxy:

@@ -53,11 +53,11 @@ def test_separate_preparation_activation_and_environment(sessions, monkeypatch, 
     provision = Mock()
     monkeypatch.setattr(api, "provision", provision)
     client = TestClient(app)
-    def register(env, ip):
+    def register(env, ip, **options):
         return client.post("/api/system/postgres-instances", json={"name": env, "host": "",
-            "address": ip, "admin_user": "provisioner", "password": "secret-password", "environment": env})
+            "address": ip, "admin_user": "provisioner", "password": "secret-password", "environment": env, **options})
     dev = register("preview", "10.0.0.9").json()
-    prod = register("published", prod_address).json()
+    prod = register("published", prod_address, tls_prefer=True).json()
     assert "password" not in str(dev)
     assert register("published", dev["address"]).status_code == 409
     path = f"/api/projects/{PROJECT}/databases/published"
@@ -74,6 +74,7 @@ def test_separate_preparation_activation_and_environment(sessions, monkeypatch, 
     assert result["instances"][0]["database"] == "quality_prod_" + result["prepared_id"][:6]
     assert result["app_slug"] == "quality"
     assert provision.call_count == 1
+    assert provision.call_args.args[0].tls_prefer is True
     preview = path.replace("/published", "/preview")
     shared = client.put(preview, json={"instance_id": dev["id"]}).json()
     assert shared["instances"][0]["database"].startswith("quality_dev_")
@@ -89,6 +90,7 @@ def test_separate_preparation_activation_and_environment(sessions, monkeypatch, 
         url = runtime_url(db, PROJECT, "published", key.get_secret_value())
         if prod_address.endswith(".svc"):
             assert f"@{prod_address}:5432/" in url and "hostaddr" not in url
+        assert "sslmode=prefer" in url and "sslrootcert" not in url
         assert "provisioner" not in url and "secret-password" not in url
         assert result["instances"][0]["database"] in url
         assert runtime_url(db, PROJECT, "preview", key.get_secret_value()) is None
@@ -99,32 +101,34 @@ def test_separate_preparation_activation_and_environment(sessions, monkeypatch, 
     assert client.get("/api/system/postgres-instances").status_code == 403
 
 
-@pytest.mark.parametrize("tls_enabled", [True, False])
-def test_transport_mode_for_provisioning_and_runtime(tls_enabled):
+@pytest.mark.parametrize(("tls_enabled", "tls_prefer", "ssl_options"), [
+    (True, False, {"sslmode": "verify-full", "sslrootcert": "system"}),
+    (True, True, {"sslmode": "prefer"}),
+    (False, False, {"sslmode": "disable"}),
+])
+def test_transport_mode_for_provisioning_and_runtime(tls_enabled, tls_prefer, ssl_options):
     from backend.core.project_databases import connection_params
     from backend.domain.runtime_database import destination
     from sqlalchemy.engine import make_url
-    params = connection_params("db.example.com", "10.0.0.9", 5432, "admin", "secret", tls_enabled)
-    query = {"hostaddr": params["hostaddr"], "sslmode": params["sslmode"]}
-    if tls_enabled:
-        assert params["sslmode"] == "verify-full"
-        query["sslrootcert"] = params["sslrootcert"]
-    else:
-        assert params["sslmode"] == "disable" and "sslrootcert" not in params
+    params = connection_params("db.example.com", "10.0.0.9", 5432, "admin", "secret", tls_enabled, tls_prefer)
+    options = {key: value for key, value in params.items() if key.startswith("ssl")}
+    assert options == ssl_options
+    query = {"hostaddr": params["hostaddr"], **options}
     url = make_url(URL).set(query=query)
     assert destination(url.render_as_string(hide_password=False)).cidr.with_prefixlen == "10.0.0.9/32"
     with pytest.raises(ValueError):
-        destination(url.update_query_dict({"sslmode": "prefer"}).render_as_string(hide_password=False))
+        destination(url.update_query_dict({"sslcert": "/tmp/client.pem"}).render_as_string(hide_password=False))
 
 
-def test_runtime_uses_scoped_network_and_secrets(tmp_path):
+@pytest.mark.parametrize("url", [URL, URL.replace("sslmode=verify-full&sslrootcert=system", "sslmode=prefer")])
+def test_runtime_uses_scoped_network_and_secrets(tmp_path, url):
     async def run():
         preview = Provisioner(controller_settings(tmp_path))
         fake = FakeKube(preview)
         kube = AsyncMock(wraps=fake.kube)
         preview.kube = kube
         payload = launch(BUNDLE["files"]).model_dump()
-        payload["secret_env"] = {"DATABASE_URL": URL}
+        payload["secret_env"] = {"DATABASE_URL": url}
         await preview.start(TENANT, PROJECT, LaunchInput.model_validate(payload))
         calls = [c for c in kube.await_args_list if c.args[:1] == ("PATCH",)]
         policy = next(c.kwargs["body"] for c in calls if c.kwargs.get("resource") == "networkpolicies")
@@ -134,23 +138,23 @@ def test_runtime_uses_scoped_network_and_secrets(tmp_path):
         env = deployment["spec"]["template"]["spec"]["containers"][0]["env"]
         db_vars = [e for e in env if e["name"] == "DATABASE_URL"]
         assert len(db_vars) == 1 and "secretKeyRef" in db_vars[0]["valueFrom"]
-        assert URL not in str(deployment)
+        assert url not in str(deployment)
         publication = FakeController()
         build = await publication.submit(BUILD, source())
         build.update(status="succeeded", digest=SHA)
         await publication.record("build-" + BUILD, build)
         await publication.publish(PROJECT, PublishInput(tenant_id=TENANT, build_id=BUILD,
             image=build["image"].rsplit(":",1)[0]+"@"+SHA, app_origin="https://app.example.com",
-            forward_secret="s"*40, environment={"DATABASE_URL":URL}))
+            forward_secret="s"*40, environment={"DATABASE_URL": url}))
         saved = publication.store[True,"networkpolicies","app-database-"+PROJECT]
         assert saved["spec"]["podSelector"]["matchLabels"] == {"koyorina-published":"published-"+PROJECT}
         secrets = [v for (runtime, kind, _),v in publication.store.items() if runtime and kind == "secrets"]
-        assert any(base64.b64decode(v["data"].get("DATABASE_URL","")).decode() == URL for v in secrets)
+        assert any(base64.b64decode(v["data"].get("DATABASE_URL","")).decode() == url for v in secrets)
         await publication.stop(PROJECT)
         assert (True,"networkpolicies","app-database-"+PROJECT) not in publication.store
     asyncio.run(run())
     with pytest.raises(InvalidEnvironment):
-        parse([{"name":"DATABASE_URL", "value":URL}])
+        parse([{"name":"DATABASE_URL", "value":url}])
 
 
 def test_connection_probe_uses_draft_or_saved_credentials(sessions, monkeypatch):
@@ -176,11 +180,11 @@ def test_connection_probe_uses_draft_or_saved_credentials(sessions, monkeypatch)
     endpoint = path + "/" + row["id"] + "/test"
     for password in ("replacement", None):
         assert client.post(endpoint, json={"admin_user": "trial_user", "password": password}).status_code == 200
-        probe.assert_called_with("db.example.com", draft["address"], 5432, "trial_user", password or draft["password"], True)
+        probe.assert_called_with("db.example.com", draft["address"], 5432, "trial_user", password or draft["password"], True, False)
     assert client.get(path).json()[0]["admin_user"] == draft["admin_user"]
     assert row["tls_enabled"] is True
     assert client.post(endpoint, json={"admin_user": "db_admin", "tls_enabled": False}).status_code == 200
-    probe.assert_called_with("db.example.com", draft["address"], 5432, "db_admin", draft["password"], False)
+    probe.assert_called_with("db.example.com", draft["address"], 5432, "db_admin", draft["password"], False, False)
     assert client.get(path).json()[0]["tls_enabled"] is True
     changes = {"address": "10.0.1.8", "host": "", "port": 5433, "admin_user": "db_admin"}
     edit_path = path + "/" + row["id"]
@@ -188,19 +192,27 @@ def test_connection_probe_uses_draft_or_saved_credentials(sessions, monkeypatch)
     assert client.patch(edit_path, json={**changes, "name": "QA"}).status_code == 422
     changes["password"] = "updated-password"
     assert client.post(endpoint, json=changes).status_code == 200
-    probe.assert_called_with("10.0.1.8", "10.0.1.8", 5433, "db_admin", "updated-password", True)
+    probe.assert_called_with("10.0.1.8", "10.0.1.8", 5433, "db_admin", "updated-password", True, False)
     assert client.get(path).json()[0]["host"] == "db.example.com"
     assert client.patch(edit_path, json={**changes, "name": "QA", "address": "127.0.0.1"}).status_code == 422
     saved = client.patch(edit_path, json={**changes, "name": "QA", "host": "updated.example.com"})
     assert saved.status_code == 200
     assert client.post(endpoint, json={"admin_user": "db_admin"}).status_code == 200
-    probe.assert_called_with("updated.example.com", "10.0.1.8", 5433, "db_admin", "updated-password", True)
+    probe.assert_called_with("updated.example.com", "10.0.1.8", 5433, "db_admin", "updated-password", True, False)
+    prefer = {"name": "QA", "admin_user": "db_admin", "tls_prefer": True}
+    assert client.post(endpoint, json=prefer).status_code == 200
+    assert probe.call_args.args[-2:] == (True, True)
+    assert client.get(path).json()[0]["tls_prefer"] is False
+    assert client.patch(edit_path, json=prefer).json()["tls_prefer"] is True
+    assert client.post(endpoint, json={"admin_user": "db_admin"}).status_code == 200
+    assert probe.call_args.args[-2:] == (True, True)
     client.post(path, json={**draft, "environment": "published", "name": "Production"})
     assert client.patch(edit_path, json={**draft, "name": "QA", "port": 5432}).status_code == 409
     saved = client.patch(edit_path, json={"name": "QA", "admin_user": "db_admin", "tls_enabled": False})
     assert saved.json()["tls_enabled"] is False
+    assert saved.json()["tls_prefer"] is False
     assert client.post(endpoint, json={"admin_user": "db_admin"}).status_code == 200
-    assert probe.call_args.args[-1] is False
+    assert probe.call_args.args[-2:] == (False, False)
     probe.side_effect = api.PostgresError("sensitive diagnostic")
     failure = client.post(endpoint, json={"admin_user": "db_admin"})
     assert failure.status_code == 502 and "sensitive diagnostic" not in failure.text

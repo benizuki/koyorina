@@ -101,6 +101,7 @@ class ControllerSettings(BaseSettings):
     npm_registry: str = Field(default="", max_length=300)
     npm_min_release_age: str = Field(default="", max_length=20)
     pypi_index: str = Field(default="", max_length=300)
+    package_proxy_secret: str = Field(default="", pattern=r"^[a-z0-9.-]*$", max_length=253)
     # 生成Podを載せるノードと、作業領域のストレージクラス。クラスタごとに違う。
     # seccompプロファイルを置いたノードを指すこと（setup/manifest/seccomp/README.md）。
     # ノード固定型ストレージ（RWO）の既定はホスト名で1台へ寄せる。RWX（Filestore/NFS）
@@ -342,6 +343,8 @@ def llm_fingerprint(settings: ControllerSettings, wif: dict | None = None) -> st
     material = {"codex_revision": settings.codex_key_revision, "env": gemini_environment(settings, wif) + codex_environment(settings),
                 "generator": settings.generator,
                 "gemini_model": settings.gemini_model, "wif": (wif or {}).get("audience", "")}
+    if settings.package_proxy_secret:
+        material["package_proxy_secret"] = settings.package_proxy_secret
     return hashlib.sha256(json.dumps(material, sort_keys=True).encode()).hexdigest()[:16]
 
 
@@ -349,12 +352,16 @@ LLM_ANNOTATION = "koyorina/llm-settings"
 AGENT_SECCOMP_PROFILE = "koyorina/codex-bwrap-amd64-v2.json"
 
 
-def package_environment(settings: ControllerSettings):
+def package_environment(settings: ControllerSettings, *, include_proxy=True):
     """依存の取得元。値を持つものだけ渡す（未設定なら既定の公開レジストリ）。"""
     values = {"AGENT_NPM_REGISTRY": settings.npm_registry,
               "AGENT_NPM_MIN_RELEASE_AGE": settings.npm_min_release_age,
               "AGENT_PYPI_INDEX": settings.pypi_index}
-    return [{"name": name, "value": value} for name, value in values.items() if value]
+    env = [{"name": name, "value": value} for name, value in values.items() if value]
+    if include_proxy and settings.package_proxy_secret:
+        env.append({"name": "AGENT_PACKAGE_PROXY", "valueFrom": {"secretKeyRef": {
+            "name": settings.package_proxy_secret, "key": "url"}}})
+    return env
 
 
 def conventions_environment(settings: ControllerSettings):
@@ -697,7 +704,7 @@ def resources(user_id: UUID, settings: ControllerSettings, route=None,
                         {"name": "AGENT_NAMESPACE", "valueFrom": {"fieldRef": {
                             "fieldPath": "metadata.namespace"}}},
                         {"name": "AGENT_GEMINI_MODEL", "value": settings.gemini_model},
-                        *package_environment(settings),
+                        *package_environment(settings, include_proxy=not auth_only),
                         *(gemini_environment(settings, wif if vertex_wif else None) if not auth_only else []),
                         *codex_environment(settings),
                         *conventions_environment(settings)],
