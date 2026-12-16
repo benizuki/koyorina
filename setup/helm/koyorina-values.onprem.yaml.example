@@ -23,15 +23,16 @@ registry: registry.example.com
 # 空にすると setup/helm/koyorina/values.yaml の images.*.digest（make pin が更新）を使う。
 imageTag: ""
 
-# 公開の入口。MetalLB + NGINX Gateway Fabric + cert-manager を使う場合。
+# 公開の入口。管理画面と、*.<domain> で配信する生成アプリをネットワークへ開く。
+# MetalLB + NGINX Gateway Fabric + cert-manager を使う場合はgateway、
+# k3s同梱のTraefikで受ける場合はingressを有効にする（どちらか一方）。
 gateway:
   enabled: true
   loadBalancerIP: 192.0.2.10   # MetalLBのプール内の未使用IP
   clusterIssuer: letsencrypt-dns-prod
-# k3s同梱のTraefikで受ける場合は、gatewayの代わりにこちらを使う。
-# ingress:
-#   enabled: true
-#   className: traefik
+ingress:
+  enabled: false
+  className: traefik
 
 # クラスタ内のPostgreSQL。資格情報のSecretを先に作る。
 postgresql:
@@ -55,7 +56,39 @@ agentToleration: false
 # AppArmorの無いRHEL系では空のまま。
 apparmorProfile: ""
 
-# 生成アプリのイメージ置き場。公開基盤（docs/deployment/publication.md）を有効にするまでは未設定のままにする。
+# ── 有効にすると、利用者やネットワークへ機能が開かれる設定 ──────────────
+# 既定値に任せず、この環境で使うかどうかをすべてここで明示する（入口は上の gateway/ingress）。
+codex:
+  enabled: true                 # 仕様からのアプリ生成。仕様やコードを生成AIへ送る
+previewShellEnabled: false      # 実行管理から、動作中のプレビューの中でコマンドを実行できる（調査用）
+localCodexEnabled: false        # 手元のCodexで作ったアプリのZIP登録と、作業パッケージの取得
+auditLogRequestContent: false   # 生成Podの通信監査ログに、要求の中身まで記録する
+
+# 生成アプリの公開基盤（docs/deployment/publication.md）。
+# 有効にすると、生成アプリをビルドして、利用者向けの公開アプリとして *.<domain> で配信する。
+publication:
+  enabled: false
+  # 内部Registryを作る。LoadBalancer（またはNodePort）で、クラスタの外にも開く。
+  internalRegistry:
+    enabled: false
+  # 内部Registryを平文HTTPで使う（ノードとの間のパスワードも暗号化されない）。
+  registryHttp: false
+# 公開基盤を有効にする場合は、ほかに次の値が要る（作業手順は docs/deployment/publication.md）。
+#   appRegistryKind: private           # 内部Registry。Artifact Registryなら artifact
+#   appRegistryHost: registry.internal.example:30500
+#   publication:
+#     ciliumEnabled: false             # Cilium導入済みなら true
+#     buildkitImage: moby/buildkit@sha256:...   # setup/publication/resolve_images.py で解決
+#     helperImage: python@sha256:...
+#     kubernetesApiCidr: 192.0.2.11/32          # setup/publication/resolve_api_cidr.py で解決
+#     registryCidr: 192.0.2.40/32               # 内部Registryの場合
+#     dataStorageClass: local-path              # 公開アプリのデータ（SQLite）の置き場
+#     internalRegistry:
+#       loadBalancerIP: 192.0.2.40
+#       storageClass: local-path
+#       storageSize: 50Gi
+
+# 生成アプリのイメージ置き場。公開基盤を有効にするまでは未設定のままにする。
 appRegistryKind: unconfigured
 appRegistryHost: ""
 

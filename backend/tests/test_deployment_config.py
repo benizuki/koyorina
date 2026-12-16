@@ -373,3 +373,27 @@ def pod_memory_limit():
         agent_image="registry.example.com/koyorina-agent@sha256:" + "a" * 64)
     pod = resources(uuid4(), settings, "codex")["pods"]
     return pod["spec"]["containers"][0]["resources"]["limits"]["memory"]
+
+
+# 有効にすると、利用者やネットワークへ機能が開かれる設定。既定値に任せると、
+# その環境で何が開いているのかを設定ファイルから読み取れなくなる。
+EXPOSURE_SETTINGS = (
+    ("gateway", "enabled"), ("ingress", "enabled"), ("codex", "enabled"),
+    ("previewShellEnabled",), ("localCodexEnabled",), ("auditLogRequestContent",),
+    ("publication", "enabled"), ("publication", "internalRegistry", "enabled"),
+    ("publication", "registryHttp"),
+)
+
+
+def test_example_values_state_every_setting_that_opens_something():
+    """見本のvaluesは、公開に関わる設定をすべて明示する（コピーした実ファイルにも残る）。"""
+    for name in ("koyorina-values.onprem.yaml.example", "koyorina-values.gce.yaml.example"):
+        values = yaml.safe_load((ROOT / "setup/helm" / name).read_text())
+        for path in EXPOSURE_SETTINGS:
+            node = values
+            for key in path:
+                assert isinstance(node, dict) and key in node, (name, ".".join(path))
+                node = node[key]
+            assert isinstance(node, bool), (name, ".".join(path), node)
+        # 入口はどちらか一方だけ。
+        assert values["gateway"]["enabled"] != values["ingress"]["enabled"], name

@@ -13,6 +13,7 @@
 # terraform.tfvars の domain と同じ値。Ingressのhostにもなる。
 domain: app.koyorina.example.com
 
+# 公開の入口。管理画面と、*.<domain> で配信する生成アプリをGCP LBの後ろへ開く。
 # GCEはk3s同梱のTraefikで受ける。TLSはGCP LBで終端し、LBからTraefikへは
 # HTTP(80番、entrypoint web)で流す。
 ingress:
@@ -20,6 +21,8 @@ ingress:
   className: traefik
   annotations:
     traefik.ingress.kubernetes.io/router.entrypoints: web
+gateway:
+  enabled: false
 
 # terraform output -raw platform_registry の値（ホスト名だけでなくパスまで）。
 registry: asia-northeast1-docker.pkg.dev/your-project/koyorina
@@ -73,6 +76,23 @@ vertexAuth: adc
 appImagePullSecret: ""
 generationImagePullSecret: ""
 previewImagePullSecret: ""
+
+# ── 有効にすると、利用者やネットワークへ機能が開かれる設定 ──────────────
+# 既定値に任せず、この環境で使うかどうかをすべてここで明示する（入口は上の ingress/gateway）。
+codex:
+  enabled: true                 # 仕様からのアプリ生成。仕様やコードを生成AIへ送る
+previewShellEnabled: false      # 実行管理から、動作中のプレビューの中でコマンドを実行できる（調査用）
+localCodexEnabled: false        # 手元のCodexで作ったアプリのZIP登録と、作業パッケージの取得
+auditLogRequestContent: false   # 生成Podの通信監査ログに、要求の中身まで記録する
+
+# 生成アプリの公開基盤（docs/deployment/publication.md）。
+# 有効にすると、生成アプリをビルドして、利用者向けの公開アプリとして *.<domain> で配信する。
+# 有効にする場合は buildkitImage・helperImage・kubernetesApiCidr なども要る。
+publication:
+  enabled: false
+  internalRegistry:
+    enabled: false              # GCEではArtifact Registryを使う
+  registryHttp: false
 
 # 生成アプリのイメージはArtifact Registryへ取り込む（脆弱性検査が付く）。
 appRegistryKind: artifact
