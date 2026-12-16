@@ -148,7 +148,8 @@ Geminiの接続方式・APIキー・Vertex AIのプロジェクトは、配備�
 ## 4. 配備する
 
 ```sh
-make deploy VALUES=setup/helm/koyorina-values.onprem.yaml
+# 初回は、Secretを入れるnamespaceをHelmに作らせるため、Podの準備を待たずに終える。
+make deploy VALUES=setup/helm/koyorina-values.onprem.yaml DEPLOY_WAIT=
 # 同じこと: helm upgrade --install koyorina setup/helm/koyorina \
 #   --namespace koyorina --create-namespace -f setup/helm/koyorina-values.onprem.yaml
 
@@ -156,6 +157,7 @@ kubectl apply --server-side -f setup/helm/koyorina-secrets.yaml
 ```
 
 初回は、Secretを適用するまでPodが `CreateContainerConfigError` で待つ。適用後は自動で起動する。
+2回目からの `make deploy` は、すべてのPodが準備できるまで待つ（[更新](#更新)）。
 管理アプリのPodは、起動前にinitContainer `migrate` でDBマイグレーションを当て、初期管理者を登録する。
 PostgreSQLの起動が済むまでは、5秒おきに再試行する。
 `koyorina-secrets.yaml` は、適用後に安全な場所へ移すか消す。
@@ -192,6 +194,10 @@ make deploy VALUES=setup/helm/koyorina-values.onprem.yaml IMAGE_TAG=v1.0.1
 Chartが、管理アプリ・生成controller・プレビューcontrollerを1つのリリースとしてまとめて更新する。
 マイグレーションは、新しい管理アプリPodの起動前に流れる。失敗した場合は新しいPodが起動せず、
 旧Podが動き続ける。原因は `kubectl -n koyorina logs <新しいPod> -c migrate` で確認する。
+
+`make deploy` は `--wait` で、すべてのPodが準備できるまで待つ（既定10分、`DEPLOY_TIMEOUT=15m` で変更）。
+マイグレーションの失敗などで間に合わなければ、エラーで終わり、リリースは `failed` になる。
+`helm rollback` はDBのスキーマを戻さないので、原因を直して `make deploy` をやり直す。
 
 Secretだけを変えた場合は、Podが自動では再起動しない。
 `kubectl -n koyorina rollout restart deployment/koyorina` などで再起動する。

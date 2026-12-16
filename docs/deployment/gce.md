@@ -175,9 +175,13 @@ Secretは次のように埋める。
 
 ```sh
 export KUBECONFIG=./k3s-gce.yaml
-make deploy VALUES=setup/helm/koyorina-values.gce.yaml
+# 初回は、Secretを入れるnamespaceをHelmに作らせるため、Podの準備を待たずに終える。
+make deploy VALUES=setup/helm/koyorina-values.gce.yaml DEPLOY_WAIT=
 kubectl apply --server-side -f setup/helm/koyorina-secrets.yaml
 ```
+
+2回目からの `make deploy` は、すべてのPodが準備できるまで待ち（既定10分）、
+マイグレーションの失敗などで間に合わなければエラーで終わる。
 
 初回は、Secretを適用するまでPodが待つ。管理アプリのPodは、起動前にinitContainer `migrate` で
 Cloud SQLへマイグレーションを当て、初期管理者を登録する。

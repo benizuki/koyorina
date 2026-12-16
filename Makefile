@@ -214,6 +214,10 @@ RELEASE ?= koyorina
 VALUES ?= setup/helm/koyorina-values.onprem.yaml
 KUBE_CONTEXT ?= default
 HELM ?= helm
+# すべてのPodが準備できるまで待ち、間に合わなければ失敗にする。マイグレーションは最大5分待ち直すので、
+# それより長く待つ。Secretをまだ入れていない初回だけは DEPLOY_WAIT= で待たずに終える。
+DEPLOY_WAIT ?= --wait
+DEPLOY_TIMEOUT ?= 10m
 
 helm-lint:
 	$(HELM) lint setup/helm/koyorina $(if $(wildcard $(VALUES)),-f $(VALUES))
@@ -225,7 +229,8 @@ deploy:
 	@test -f "$(VALUES)" || { echo "$(VALUES) がありません。setup/helm/koyorina-values.*.yaml.example をコピーして値を埋めてください。" >&2; exit 1; }
 	$(HELM) upgrade --install $(RELEASE) setup/helm/koyorina \
 		--kube-context $(KUBE_CONTEXT) --namespace $(RELEASE) --create-namespace \
-		-f $(VALUES) $(if $(IMAGE_TAG),--set-string imageTag=$(IMAGE_TAG))
+		-f $(VALUES) $(if $(IMAGE_TAG),--set-string imageTag=$(IMAGE_TAG)) \
+		$(if $(DEPLOY_WAIT),$(DEPLOY_WAIT) --timeout $(DEPLOY_TIMEOUT))
 
 # Per-service shortcuts, for example: make build-push-agent.
 define SERVICE_RULES
