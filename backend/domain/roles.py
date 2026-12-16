@@ -70,14 +70,29 @@ def tenant_role(db, user, tenant_id) -> str | None:
     return next((role for role in TENANT_ROLES if role in roles), None)
 
 
+def tenant_active(db, tenant_id) -> bool:
+    """テナントが停止されていないか。
+
+    停止したテナントで残すのは、片付けと管理の操作だけ:
+    システム管理者による閲覧・削除・共有設定、テナントのマスター管理、
+    動いている公開アプリの停止と削除、動いているプレビューの停止。
+    開発（仕様・生成・プレビュー）、公開の開始・変更、公開アプリの利用は止める。
+    """
+    from backend.core.db import Tenant
+    tenant = db.get(Tenant, str(tenant_id))
+    # テナントの区分ができる前の利用者（テストやオフラインの取り込み）は既定テナントの行を持たない。
+    return tenant is None or bool(tenant.enabled)
+
+
 def can_develop_in(db, user, tenant_id) -> bool:
-    """そのテナントでアプリを作れるか（仕様・生成・共同開発・オーナー）。"""
-    return "developer" in tenant_role_set(db, user, tenant_id)
+    """そのテナントでアプリを作れるか（仕様・生成・共同開発・オーナー）。停止中のテナントでは誰も作れない。"""
+    return "developer" in tenant_role_set(db, user, tenant_id) and tenant_active(db, tenant_id)
 
 
 def developer_tenant_ids(db, user) -> set[str]:
-    """アプリを作れるテナント。"""
-    return {tenant_id for tenant_id, roles in tenant_role_sets(db, user).items() if 'developer' in roles}
+    """アプリを作れるテナント。停止中のテナントは含めない。"""
+    return {tenant_id for tenant_id, roles in tenant_role_sets(db, user).items()
+            if 'developer' in roles and tenant_active(db, tenant_id)}
 
 
 def can_develop_somewhere(db, user) -> bool:

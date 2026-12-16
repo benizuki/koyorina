@@ -2,8 +2,8 @@
   "backend/api/app_handoff/handoff": {
     "path": "backend/api/app_handoff.py",
     "name": "handoff",
-    "start": 25,
-    "end": 45,
+    "start": 35,
+    "end": 56,
     "inputs": "project は対象のアプリ、kind はプレビューか公開版か、request はブラウザの要求、next は戻り先です。",
     "output": "許可されたらアプリへ移動する応答を返します。未ログインや権限不足のときは案内を返します。",
     "calls": {
@@ -12,19 +12,19 @@
       "viewable": "backend/api/published_proxy/viewable",
       "notice": "backend/api/app_proxy/notice"
     },
-    "code": "@router.get(\"/auth/app-handoff\", include_in_schema=False)\ndef handoff(project: UUID, kind: str, request: Request, next: str = \"\"):\n    settings = request.app.state.settings\n    if kind not in app_hosts.KINDS or placement(request) is not None:\n        raise HTTPException(404, \"見つかりません。\")\n    with request.app.state.sessions() as db:\n        try:\n            user = actor(request, db)\n        except HTTPException as exc:\n            if exc.status_code != 401:\n                raise\n            return notice(f'<a href=\"{settings.app_origin}/\" target=\"_top\">Koyorinaにログイン</a>'\n                          \"してから、アプリを開き直してください。\", 401)\n        allowed = (previewable if kind == \"preview\" else viewable)(db, project, user)\n        if allowed is None:\n            return notice(\"アプリが見つかりません。\", 404)\n        user_id = user.id\n    token = app_hosts.sign(settings.app_session_secret, \"handoff\", user_id, project, kind)\n    origin = origin_of(settings, project, kind)\n    query = urlencode({\"token\": token, \"next\": app_hosts.safe_next(next, entrance(project, kind))})\n    return RedirectResponse(f\"{origin}{app_hosts.HANDOFF_PATH}?{query}\", status_code=303, headers=NO_STORE)"
+    "code": "@router.get(\"/auth/app-handoff\", include_in_schema=False)\ndef handoff(project: UUID, kind: str, request: Request, next: str = \"\"):\n    settings = request.app.state.settings\n    if kind not in app_hosts.KINDS or placement(request) is not None:\n        raise HTTPException(404, \"見つかりません。\")\n    with request.app.state.sessions() as db:\n        try:\n            user = actor(request, db)\n        except HTTPException as exc:\n            if exc.status_code != 401:\n                raise\n            return notice(f'<a href=\"{settings.app_origin}/\" target=\"_top\">Koyorinaにログイン</a>'\n                          \"してから、アプリを開き直してください。\", 401)\n        allowed = (previewable if kind == \"preview\" else viewable)(db, project, user)\n        if allowed is None:\n            return notice(\"アプリが見つかりません。\", 404)\n        login_id = login_sessions.current(request, db, user)\n        token = login_sessions.issue_handoff(db, user.id, login_id, project, kind)\n        db.commit()\n    origin = origin_of(settings, project, kind)\n    fragment = urlencode({\"token\": token, \"next\": app_hosts.safe_next(next, entrance(project, kind))})\n    return RedirectResponse(f\"{origin}{app_hosts.HANDOFF_PATH}#{fragment}\", status_code=303, headers=NO_STORE)"
   },
   "backend/api/app_handoff/receive": {
     "path": "backend/api/app_handoff.py",
     "name": "receive",
-    "start": 48,
-    "end": 69,
+    "start": 84,
+    "end": 119,
     "inputs": "request はブラウザの要求、token は引き継ぎの証明、next は戻り先です。",
     "output": "専用Cookieを設定した応答、または引き継げない場合の案内を返します。",
     "calls": {
       "notice": "backend/api/app_proxy/notice"
     },
-    "code": "@router.get(app_hosts.HANDOFF_PATH, include_in_schema=False)\ndef receive(request: Request, token: str = \"\", next: str = \"\"):\n    settings = request.app.state.settings\n    where = placement(request)\n    if where is None:\n        raise HTTPException(404, \"見つかりません。\")\n    project_id, kind = where\n    user_id = app_hosts.verify(settings.app_session_secret, \"handoff\", token, project_id, kind,\n                               app_hosts.HANDOFF_MAX_AGE)\n    if user_id is None:\n        return notice(\"ログインの引き継ぎに失敗しました。Koyorinaの画面からアプリを開き直してください。\", 401)\n    with request.app.state.sessions() as db:\n        user = db.get(User, user_id)\n        if user is None or not user.enabled:\n            return notice(\"アプリが見つかりません。\", 404)\n    response = RedirectResponse(app_hosts.safe_next(next, entrance(project_id, kind)), status_code=303,\n                                headers=NO_STORE)\n    response.set_cookie(cookie_name(settings),\n                        app_hosts.sign(settings.app_session_secret, \"session\", user_id, project_id, kind),\n                        max_age=app_hosts.SESSION_MAX_AGE, path=\"/\", httponly=True,\n                        secure=settings.app_origin.startswith(\"https://\"), samesite=\"lax\")\n    return response"
+    "code": "@router.post(app_hosts.HANDOFF_PATH, include_in_schema=False)\nasync def receive(request: Request):\n    settings = request.app.state.settings\n    where = placement(request)\n    if where is None:\n        raise HTTPException(404, \"見つかりません。\")\n    project_id, kind = where\n    # 他のサイトから自分のトークンを送りつけ、別人としてログインさせる（ログインCSRF）のを防ぐ。\n    if request.headers.get(\"origin\") != origin_of(settings, project_id, kind):\n        return notice(FAILED, 403)\n    raw = await request.body()\n    if len(raw) > MAX_BODY:\n        return notice(FAILED, 413)\n    form = parse_qs(raw.decode(\"utf-8\", \"replace\"), max_num_fields=4)\n    token = (form.get(\"token\") or [\"\"])[0]\n    next = (form.get(\"next\") or [\"\"])[0]\n\n    def take():\n        with request.app.state.sessions() as db:\n            found = login_sessions.consume_handoff(db, token, project_id, kind)\n            db.commit()\n            if found is None:\n                return None\n            user = db.get(User, found[0])\n            return found if user is not None and user.enabled else None\n    found = await run_in_threadpool(take)\n    if found is None:\n        return notice(FAILED, 401)\n    user_id, login_id = found\n    response = RedirectResponse(app_hosts.safe_next(next, entrance(project_id, kind)), status_code=303,\n                                headers=NO_STORE)\n    response.set_cookie(cookie_name(settings),\n                        app_hosts.sign(settings.app_session_secret, \"session\", user_id, project_id, kind, login_id),\n                        max_age=app_hosts.SESSION_MAX_AGE, path=\"/\", httponly=True,\n                        secure=settings.app_origin.startswith(\"https://\"), samesite=\"lax\")\n    return response"
   },
   "backend/api/app_proxy/notice": {
     "path": "backend/api/app_proxy.py",
@@ -89,12 +89,12 @@
   "backend/api/projects/may_edit": {
     "path": "backend/api/projects.py",
     "name": "may_edit",
-    "start": 43,
-    "end": 51,
+    "start": 44,
+    "end": 52,
     "inputs": "db はデータベース、project は対象のプロジェクト、user は利用者です。",
     "output": "編集やプレビューができる場合に True、できない場合に False を返します。",
     "calls": {},
-    "code": "def may_edit(db, project, user) -> bool:\n    \"\"\"仕様・生成・プレビューを触れるか。オーナーと共同開発者だけ。\n\n    管理者は見るだけ。全員のアプリを書き換えられると、誰が変えたのか辿れなくなる。\n    \"\"\"\n    if project.owner_id == user.id and can_manage(user):\n        return True\n    return can_develop_in(db, user, project.tenant_id) and tenant_member(db, user.id, project.tenant_id) and (\n        project.owner_id == user.id or user.id in collaborator_ids(db, project.id))"
+    "code": "def may_edit(db, project, user) -> bool:\n    \"\"\"仕様・生成・プレビューを触れるか。オーナーと共同開発者だけ。\n\n    管理者は見るだけ。全員のアプリを書き換えられると、誰が変えたのか辿れなくなる。\n    \"\"\"\n    if project.owner_id == user.id and can_manage(user):\n        return tenant_active(db, project.tenant_id)\n    return can_develop_in(db, user, project.tenant_id) and tenant_member(db, user.id, project.tenant_id) and (\n        project.owner_id == user.id or user.id in collaborator_ids(db, project.id))"
   },
   "backend/domain/publication/permitted": {
     "path": "backend/domain/publication.py",
@@ -119,13 +119,13 @@
   "backend/core/app_session/viewer": {
     "path": "backend/core/app_session.py",
     "name": "viewer",
-    "start": 65,
-    "end": 75,
+    "start": 67,
+    "end": 78,
     "inputs": "ブラウザの要求、データベース、アプリの識別子と種類を受け取ります。",
     "output": "確認できた利用者を返します。確認できない場合は処理を止めます。",
     "calls": {
       "actor": "backend/core/auth/actor"
     },
-    "code": "def viewer(request: Request, db, project_id, kind: str) -> User:\n    settings = request.app.state.settings\n    if settings.app_env == \"local\":\n        return actor(request, db)\n    user_id = app_hosts.verify(settings.app_session_secret, \"session\",\n                               request.cookies.get(cookie_name(settings), \"\"), project_id, kind,\n                               app_hosts.SESSION_MAX_AGE)\n    user = db.get(User, user_id) if user_id else None\n    if user is None or not user.enabled:\n        raise HTTPException(401, \"ログインしてください。\")\n    return user"
+    "code": "def viewer(request: Request, db, project_id, kind: str) -> User:\n    settings = request.app.state.settings\n    if settings.app_env == \"local\":\n        return actor(request, db)\n    found = app_hosts.claims(settings.app_session_secret, \"session\",\n                             request.cookies.get(cookie_name(settings), \"\"), project_id, kind,\n                             app_hosts.SESSION_MAX_AGE)\n    # 本体でログアウトしたら、このCookieも効かない。ログインIDを持たない以前のCookieは引き渡しからやり直す。\n    user = db.get(User, found[0]) if found and login_sessions.active(db, found[1], found[0]) else None\n    if user is None or not user.enabled:\n        raise HTTPException(401, \"ログインしてください。\")\n    return user"
   }
 }

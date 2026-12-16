@@ -19,7 +19,7 @@ from itsdangerous import BadSignature, URLSafeTimedSerializer
 
 KINDS = ("preview", "published")
 PREVIEW_MARK = "-dev"
-# 本人の引き渡しに使う一時トークンの寿命。リダイレクト1往復で使い切る。
+# 本人の引き渡しに使う一時トークンの寿命。1回使えば消える（backend/core/login_sessions.py）。
 HANDOFF_MAX_AGE = 60
 # アプリ側ホストのセッション。Koyorina本体のセッションと揃える。
 SESSION_MAX_AGE = 28800
@@ -76,13 +76,16 @@ def _serializer(secret: str, purpose: str) -> URLSafeTimedSerializer:
     return URLSafeTimedSerializer(secret or "koyorina-local", salt="koyorina-app-" + purpose)
 
 
-def sign(secret: str, purpose: str, user_id: str, project_id, kind: str) -> str:
-    return _serializer(secret, purpose).dumps({"u": str(user_id), "p": str(UUID(str(project_id))),
-                                               "k": kind})
+def sign(secret: str, purpose: str, user_id: str, project_id, kind: str, login_session: str | None = None) -> str:
+    data = {"u": str(user_id), "p": str(UUID(str(project_id))), "k": kind}
+    if login_session:
+        # 本体のログイン1回分。本体でログアウトすると、このCookieも効かなくなる。
+        data["s"] = login_session
+    return _serializer(secret, purpose).dumps(data)
 
 
-def verify(secret: str, purpose: str, token: str, project_id, kind: str, max_age: int):
-    """署名・期限・対象（プロジェクトと種別）が合うときだけ利用者IDを返す。"""
+def claims(secret: str, purpose: str, token: str, project_id, kind: str, max_age: int):
+    """署名・期限・対象（プロジェクトと種別）が合うときだけ (利用者ID, ログインID) を返す。"""
     if not token:
         return None
     try:
@@ -92,7 +95,14 @@ def verify(secret: str, purpose: str, token: str, project_id, kind: str, max_age
     if (not isinstance(data, dict) or data.get("p") != str(UUID(str(project_id)))
             or data.get("k") != kind or not isinstance(data.get("u"), str)):
         return None
-    return data["u"]
+    login_session = data.get("s")
+    return data["u"], login_session if isinstance(login_session, str) else None
+
+
+def verify(secret: str, purpose: str, token: str, project_id, kind: str, max_age: int):
+    """署名・期限・対象（プロジェクトと種別）が合うときだけ利用者IDを返す。"""
+    found = claims(secret, purpose, token, project_id, kind, max_age)
+    return found[0] if found else None
 
 
 def safe_next(path: str, base: str) -> str:

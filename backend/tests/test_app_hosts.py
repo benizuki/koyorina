@@ -1,6 +1,7 @@
 """生成アプリを管理画面と別オリジンで配信する。閲覧者のKoyorina権限をアプリへ渡さない。"""
+from datetime import timedelta
 from types import SimpleNamespace
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, urlencode, urlsplit
 from uuid import UUID, uuid4
 import httpx
 import pytest
@@ -109,6 +110,19 @@ def platform(monkeypatch):
     engine.dispose()
 
 
+def post_handoff(client, token, next="", origin=APP):
+    """アプリ側ホストのページが、フラグメントのトークンをPOSTの本文で送り直す。"""
+    return client.post(f"{APP}{app_hosts.HANDOFF_PATH}", content=urlencode({"token": token, "next": next}),
+                       headers={"Origin": origin, "Content-Type": "application/x-www-form-urlencoded"},
+                       follow_redirects=False)
+
+
+def handoff_token(client):
+    first = client.get(f"{APP}/records", headers={"Sec-Fetch-Mode": "navigate"}, follow_redirects=False)
+    second = client.get(first.headers["location"], follow_redirects=False)
+    return parse_qs(urlsplit(second.headers["location"]).fragment)["token"][0]
+
+
 def open_published_app(client):
     """利用者がKoyorinaから公開版を開いたときの往復を、リダイレクトごとに辿る。"""
     # アプリ専用ホストの直下で開く（IDをパスに重ねない）。
@@ -121,8 +135,14 @@ def open_published_app(client):
     assert second.status_code == 303, second.text
     back = urlsplit(second.headers["location"])
     assert f"{back.scheme}://{back.netloc}{back.path}" == f"{APP}{app_hosts.HANDOFF_PATH}"
-    assert parse_qs(back.query)["next"] == ["/records?x=1"]
-    third = client.get(second.headers["location"], follow_redirects=False)
+    # トークンはクエリに載せない（ロードバランサーのログに残る）。フラグメントだけで渡す。
+    assert back.query == "" and "token" not in second.headers["location"].split("#")[0]
+    carried = parse_qs(back.fragment)
+    assert carried["next"] == ["/records?x=1"]
+    relay = client.get(f"{APP}{app_hosts.HANDOFF_PATH}", follow_redirects=False)
+    assert relay.status_code == 200 and "method=\"post\"" in relay.text
+    assert "script-src 'nonce-" in relay.headers["content-security-policy"]
+    third = post_handoff(client, carried["token"][0], carried["next"][0])
     assert third.status_code == 303
     assert third.headers["location"] == "/records?x=1"
     assert "__Host-koyorina_app=" in third.headers["set-cookie"]
@@ -184,9 +204,9 @@ def test_handoff_refuses_strangers_and_foreign_tokens(platform):
     client.post("/auth/google", json={"credential": "stranger@example.test"})
     refused = client.get(f"/auth/app-handoff?project={PROJECT}&kind=published", follow_redirects=False)
     assert refused.status_code == 404
-    # 別のアプリ宛てのトークンは、このアプリのホストでは使えない。
-    token = app_hosts.sign("s" * 40, "handoff", ids["viewer"], OTHER, "published")
-    foreign = client.get(f"{APP}{app_hosts.HANDOFF_PATH}?token={token}", follow_redirects=False)
+    # 署名だけのトークン（以前の形）や、作り話のトークンは使えない。
+    token = app_hosts.sign("s" * 40, "handoff", ids["viewer"], PROJECT, "published")
+    foreign = post_handoff(client, token)
     assert foreign.status_code == 401 and "set-cookie" not in foreign.headers
     # 未ログインならログインを促すだけで、トークンは出さない。
     client.post("/auth/logout", json={})
@@ -233,3 +253,54 @@ def test_cookies_and_redirects_follow_the_shape_of_the_request(platform, monkeyp
     legacy = client.get(f"{APP}/published-apps/{PROJECT}/records", follow_redirects=False)
     assert legacy.headers["location"] == f"/published-apps/{PROJECT}/login"
     assert f"Path=/published-apps/{PROJECT}/" in legacy.headers["set-cookie"]
+
+
+def test_handoff_tokens_work_once_and_only_from_the_app_page(platform):
+    client, sessions, sent, ids = platform
+    client.post("/auth/google", json={"credential": "viewer@example.test"})
+    token = handoff_token(client)
+    # 他のサイトから送られたもの（ログインCSRF）は受け付けない。トークンも消費しない。
+    assert post_handoff(client, token, origin="https://evil.example").status_code == 403
+    assert post_handoff(client, token, origin=f"https://{OTHER}.koyorina.test").status_code == 403
+    assert post_handoff(client, token).status_code == 303
+    # ログに残っても、同じトークンは2回目から使えない。
+    again = post_handoff(client, token)
+    assert again.status_code == 401 and "set-cookie" not in again.headers
+    # クエリで渡しても受け付けない（以前の形）。送り直しのページを返すだけで、Cookieは出さない。
+    client.cookies.clear(domain=f"{PROJECT}.koyorina.test")
+    fresh = handoff_token(client)
+    legacy = client.get(f"{APP}{app_hosts.HANDOFF_PATH}?token={fresh}", follow_redirects=False)
+    assert legacy.status_code == 200 and "set-cookie" not in legacy.headers
+    assert post_handoff(client, fresh).status_code == 303
+
+
+def test_handoff_tokens_expire(platform, monkeypatch):
+    from backend.core import login_sessions
+    client, sessions, sent, ids = platform
+    client.post("/auth/google", json={"credential": "viewer@example.test"})
+    token = handoff_token(client)
+    later = login_sessions.now() + timedelta(seconds=app_hosts.HANDOFF_MAX_AGE + 1)
+    monkeypatch.setattr(login_sessions, "now", lambda: later)
+    assert post_handoff(client, token).status_code == 401
+
+
+def test_logging_out_of_koyorina_signs_out_of_the_app_host(platform):
+    client, sessions, sent, ids = platform
+    client.post("/auth/google", json={"credential": "viewer@example.test"})
+    assert open_published_app(client).status_code == 200
+    # 本体でログアウトしただけで、アプリ側ホストのCookieはブラウザに残っている。
+    assert client.post("/auth/logout", json={}).status_code == 200
+    assert client.cookies.get("__Host-koyorina_app", domain=f"{PROJECT}.koyorina.test")
+    gone = client.get(f"{APP}/records", headers={"Sec-Fetch-Mode": "cors"})
+    assert gone.status_code == 401
+    # 本体へ引き渡しを取りに行っても、ログインを求められるだけ。
+    page = client.get(f"{APP}/records", headers={"Sec-Fetch-Mode": "navigate"}, follow_redirects=False)
+    assert client.get(page.headers["location"], follow_redirects=False).status_code == 401
+
+
+def test_app_cookies_without_a_login_session_are_refused(platform):
+    """この仕組みより前に発行したCookie（ログインIDなし）は、引き渡しからやり直させる。"""
+    client, sessions, sent, ids = platform
+    old = app_hosts.sign("s" * 40, "session", ids["viewer"], PROJECT, "published")
+    client.cookies.set("__Host-koyorina_app", old, domain=f"{PROJECT}.koyorina.test")
+    assert client.get(f"{APP}/records", headers={"Sec-Fetch-Mode": "cors"}).status_code == 401

@@ -241,6 +241,33 @@ class ProjectSession(Base):
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
 
+class LoginSession(Base):
+    """Koyorina本体へのログイン1回分。本体のログアウトで取り消し、生成アプリ側のCookieも道連れにする。
+
+    本体のセッションCookieは署名付きでサーバー側に状態を持たない。生成アプリ側のCookieは
+    このIDを含み、要求ごとに取り消されていないかを確かめる。
+    """
+    __tablename__ = "login_sessions"
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, index=True)
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class AppHandoff(Base):
+    """生成アプリ側ホストへ本人を引き渡す一時トークン。1回使えば消える。
+
+    トークンそのものは保存せず、SHA-256だけを持つ（DBを読めてもトークンは作れない）。
+    """
+    __tablename__ = "app_handoffs"
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    login_session_id: Mapped[str] = mapped_column(ForeignKey("login_sessions.id", ondelete="CASCADE"))
+    project_id: Mapped[str] = mapped_column(String(36))
+    kind: Mapped[str] = mapped_column(String(20))
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+
+
 class Audit(Base):
     __tablename__ = "audit_events"
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))

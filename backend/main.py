@@ -43,7 +43,7 @@ from backend.api.support import router as support_router
 from backend.core import gemini_client
 from backend.core.gemini_client import available as gemini_available
 from backend.domain import app_hosts, google_drive, system_gemini, system_llm, tenant_ai
-from backend.core import app_session
+from backend.core import app_session, login_sessions
 from backend.api.support import expire_sessions
 from backend.api.tenant_migrations import router as tenant_migration_router
 from backend.api.tenant_migrations import abandon_interrupted_moves, cleanup_retained_sources
@@ -308,13 +308,17 @@ def create_app(settings: Settings | None = None):
         if not user.google_subject and subject:
             user.google_subject = subject  # 初回ログインで控える。次回からはこれと突き合わせる。
         request.session.clear()
-        request.session.update({"user_id": user.id, "email": user.email, "client": hashlib.sha256(settings.google_oauth_client_id.encode()).hexdigest()})
+        request.session.update({"user_id": user.id, "email": user.email, "client": hashlib.sha256(settings.google_oauth_client_id.encode()).hexdigest(),
+                                login_sessions.SESSION_KEY: login_sessions.start(db, user.id)})
         db.add(Audit(actor_id=user.id, action="login.succeeded"))
         db.commit()
         return {"ok": True}
 
     @app.post("/auth/logout")
-    def logout(request: Request):
+    def logout(request: Request, db: Session = Depends(get_db)):
+        # 生成アプリ側ホストのCookieは本体から消せない。ログインIDを取り消して、そちらも無効にする。
+        login_sessions.revoke(db, request.session.get(login_sessions.SESSION_KEY))
+        db.commit()
         request.session.clear()
         return {"ok": True}
 

@@ -27,7 +27,7 @@ from backend.domain import departments as hierarchy, preview_env, tenant_ai
 from backend.domain.publication import (published_secret, ACTIVE_BUILDS, image_reference, permitted, retention,
                                         snapshot, PublicationResources)
 from backend.domain.preview import forward_secret
-from backend.domain.roles import can_manage, can_operate_tenant, operator_tenant_ids, tenant_role_set
+from backend.domain.roles import can_manage, can_operate_tenant, operator_tenant_ids, tenant_active, tenant_role_set
 
 from backend.domain import system_registry
 
@@ -63,11 +63,14 @@ def mutable(db, request, project_id):
     return project
 
 
-def operational(db, request, project_id, *, mutation=False):
+def operational(db, request, project_id, *, mutation=False, winding_down=False):
+    """公開運用の操作。停止中のテナントでは、止める・消す（winding_down）以外の変更を受け付けない。"""
     user = actor(request, db)
     project = db.get(Project, str(project_id))
     if not project or not can_operate_tenant(db, user, project.tenant_id):
         raise HTTPException(404, '公開アプリが見つかりません。')
+    if mutation and not winding_down and not tenant_active(db, project.tenant_id):
+        raise HTTPException(409, 'テナントが停止中のため、公開アプリの停止と削除だけができます。')
     if mutation and db.scalar(select(TenantMigration.id).where(TenantMigration.project_id == project.id,
             TenantMigration.status == 'copying')):
         raise HTTPException(409, 'テナント移行中は公開操作を変更できません。')
@@ -523,7 +526,7 @@ async def publish_build(request, project, user, row, *, action):
 @router.delete('/api/projects/{project_id}/publication')
 async def stop(project_id: UUID, request: Request):
     with request.app.state.sessions() as db:
-        project, user = operational(db, request, project_id, mutation=True)
+        project, user = operational(db, request, project_id, mutation=True, winding_down=True)
     result = await call(request.app.state.settings, 'DELETE', f'/projects/{project.id}')
     def save():
         with request.app.state.sessions() as db:
@@ -717,7 +720,7 @@ async def operation_stop(project_id: UUID, request: Request):
 @router.delete('/api/publication-operations/{project_id}')
 async def operation_delete(project_id: UUID, request: Request):
     with request.app.state.sessions() as db:
-        project, user = operational(db, request, project_id, mutation=True)
+        project, user = operational(db, request, project_id, mutation=True, winding_down=True)
     await sync(request, project)
     with request.app.state.sessions() as db:
         pub = db.get(AppPublication, project.id)

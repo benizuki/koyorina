@@ -664,6 +664,14 @@ def test_operator_starts_only_released_version_with_saved_environment(sessions, 
     assert client.post(f'/api/publication-operations/{PROJECT}/start', json={}).status_code == 202
     assert captured[-1]['environment'] == expected
     assert captured[-1]['resources'] == configured
+    # テナントを停止したら、公開の開始・変更は止め、停止と削除だけを残す。
+    with sessions.begin() as db:
+        db.get(Tenant, TENANT).enabled = False
+    refused = client.put(resources_path, json=configured)
+    assert refused.status_code == 409 and 'テナントが停止中' in refused.json()['error']
+    assert 'テナントが停止中' in client.post(f'/api/publication-operations/{PROJECT}/start', json={}).json()['error']
+    stopping = client.post(f'/api/publication-operations/{PROJECT}/stop', json={})
+    assert 'テナントが停止中' not in stopping.text
 
 
 def test_proxy_replaces_identity_headers_and_scopes_cookies(sessions, monkeypatch):

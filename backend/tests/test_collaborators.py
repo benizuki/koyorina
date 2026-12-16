@@ -268,3 +268,33 @@ def test_one_project_can_be_read_again_by_the_same_people_as_the_list(context):
     share(app, pid, mate_id, owner_id)
     login(client, "mate@example.com")
     assert client.get(f"/api/projects/{pid}").status_code == 200
+
+
+def test_the_list_follows_the_same_rule_as_one_project_when_the_developer_role_is_removed(context):
+    """開発者ロールを外した後も、一覧の応答に仕様本文・要件・生成指示が残っていた。"""
+    client, app, (pid, _, owner_id, mate_id) = context
+    share(app, pid, mate_id, owner_id)
+    with app.state.sessions.begin() as db:
+        membership = db.get(UserTenant, (mate_id, db.get(Project, pid).tenant_id))
+        membership.role = "user"
+    login(client, "mate@example.com")
+    assert client.get(f"/api/projects/{pid}").status_code == 404
+    assert client.get("/api/projects").json() == []
+
+
+def test_a_disabled_tenant_keeps_only_tidying_up_and_administration(context):
+    """テナントを停止したら、開発と利用は止め、管理者の閲覧と片付けだけを残す。"""
+    client, app, (pid, _, owner_id, mate_id) = context
+    share(app, pid, mate_id, owner_id)
+    with app.state.sessions.begin() as db:
+        db.get(Tenant, db.get(Project, pid).tenant_id).enabled = False
+    for email in ("owner@example.com", "mate@example.com"):
+        login(client, email)
+        assert client.get("/api/projects").json() == [], email
+        assert client.get(f"/api/projects/{pid}").status_code == 404, email
+        assert client.post(f"/api/projects/{pid}/approve", json={"revision": 1}).status_code == 404, email
+    login(client, "admin@example.com")
+    listed = client.get("/api/projects").json()
+    assert [item["id"] for item in listed] == [pid]
+    assert listed[0]["can_edit"] is False and listed[0]["can_administer"] is True
+    assert client.get(f"/api/projects/{pid}").status_code == 200

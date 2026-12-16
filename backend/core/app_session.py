@@ -4,6 +4,7 @@ Koyorina本体のセッションCookieは生成アプリのホストへ送られ
 そこで初回だけKoyorina本体へ寄って本人と権限を確かめ、短命の署名付きトークンを
 持ってアプリ側ホストへ戻り、そのホスト専用のCookieを発行する（backend/api/app_handoff.py）。
 権限そのものはCookieに頼らず、要求のたびにDBで確かめ直す（取り消しを即座に効かせる）。
+Cookieは本体のログインIDにひも付け、本体でログアウトすると効かなくなる（core/login_sessions）。
 
 ローカル検証（APP_ENV=local）は本人確認がCookieではなく接続元で決まるので、
 引き渡しを挟まずに同じ判定（actor）を使う。
@@ -11,6 +12,7 @@ Koyorina本体のセッションCookieは生成アプリのホストへ送られ
 from urllib.parse import urlencode
 from fastapi import HTTPException, Request
 from fastapi.responses import RedirectResponse
+from backend.core import login_sessions
 from backend.core.auth import actor
 from backend.core.db import User
 from backend.domain import app_hosts
@@ -66,10 +68,11 @@ def viewer(request: Request, db, project_id, kind: str) -> User:
     settings = request.app.state.settings
     if settings.app_env == "local":
         return actor(request, db)
-    user_id = app_hosts.verify(settings.app_session_secret, "session",
-                               request.cookies.get(cookie_name(settings), ""), project_id, kind,
-                               app_hosts.SESSION_MAX_AGE)
-    user = db.get(User, user_id) if user_id else None
+    found = app_hosts.claims(settings.app_session_secret, "session",
+                             request.cookies.get(cookie_name(settings), ""), project_id, kind,
+                             app_hosts.SESSION_MAX_AGE)
+    # 本体でログアウトしたら、このCookieも効かない。ログインIDを持たない以前のCookieは引き渡しからやり直す。
+    user = db.get(User, found[0]) if found and login_sessions.active(db, found[1], found[0]) else None
     if user is None or not user.enabled:
         raise HTTPException(401, "ログインしてください。")
     return user

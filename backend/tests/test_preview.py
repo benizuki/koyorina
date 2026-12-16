@@ -1,5 +1,6 @@
 """生成コードの展開とプレビュー操作。Dockerは呼ばず、実行基盤は差し替える。"""
 import json
+from urllib.parse import urlsplit
 import httpx
 import pytest
 from sqlalchemy import select
@@ -207,7 +208,14 @@ def enter(client, project_id):
     handoff = client.get(f"/auth/app-handoff?project={project_id}&kind=preview", follow_redirects=False)
     if handoff.status_code != 303:
         return handoff
-    return client.get(handoff.headers["location"], follow_redirects=False)
+    # トークンはフラグメントで届き、アプリ側ホストのページがPOSTの本文で送り直す。
+    target = urlsplit(handoff.headers["location"])
+    assert not target.query
+    return client.post(f"{target.scheme}://{target.netloc}{target.path}",
+                       content=target.fragment,
+                       headers={"Origin": f"{target.scheme}://{target.netloc}",
+                                "Content-Type": "application/x-www-form-urlencoded"},
+                       follow_redirects=False)
 
 
 def test_proxy_requires_login_and_project_access(proxy):

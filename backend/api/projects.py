@@ -8,7 +8,8 @@ from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 from backend.core.auth import actor, get_db, audit as write_audit
-from backend.domain.roles import can_develop_in, can_develop_somewhere, can_manage, developer_tenant_ids, tenant_role
+from backend.domain.roles import (can_develop_in, can_develop_somewhere, can_manage, developer_tenant_ids,
+                                  tenant_active, tenant_role)
 from backend.core.db import (AppBuild, AppPublication, Audit, GenerationJob, Project, ProjectCollaborator, SpecVersion,
                              ProjectSession, PublicationEvent, PublicationGrant, Tenant, User, UserTenant)
 from backend.domain.publication import ACTIVE_BUILDS
@@ -46,7 +47,7 @@ def may_edit(db, project, user) -> bool:
     管理者は見るだけ。全員のアプリを書き換えられると、誰が変えたのか辿れなくなる。
     """
     if project.owner_id == user.id and can_manage(user):
-        return True
+        return tenant_active(db, project.tenant_id)
     return can_develop_in(db, user, project.tenant_id) and tenant_member(db, user.id, project.tenant_id) and (
         project.owner_id == user.id or user.id in collaborator_ids(db, project.id))
 
@@ -223,9 +224,12 @@ def list_projects(request: Request, db: Session = Depends(get_db)):
     user = actor(request, db)
     query = select(Project, User).join(User, Project.owner_id == User.id)
     if not can_manage(user):
+        # 詳細（may_read → may_edit）と同じ条件に揃える。一覧も仕様本文・要件・生成指示を返すので、
+        # 開発者ロールを外された人や停止中のテナントのアプリは、ここにも出さない。
         shared = select(ProjectCollaborator.project_id).where(ProjectCollaborator.user_id == user.id)
         memberships = select(UserTenant.tenant_id).where(UserTenant.user_id == user.id)
         query = query.where(Project.tenant_id.in_(memberships),
+                            Project.tenant_id.in_(developer_tenant_ids(db, user)),
                             (Project.owner_id == user.id) | Project.id.in_(shared))
     return [{**output(project, user=user, db=db), "owner_name": owner.display_name or owner.email,
              "owner_email": owner.email}
