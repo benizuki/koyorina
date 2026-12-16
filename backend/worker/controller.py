@@ -20,6 +20,7 @@ from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic import BaseModel
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 from backend.domain.app_images import matches_repository, pull_policy
+from backend.worker.package_proxy import no_proxy_environment
 from backend.config.settings import SECRETS_DIR
 from backend.core.request_log import RequestLogMiddleware, configure_logging
 from backend.domain.generation import model_settings
@@ -101,6 +102,7 @@ class ControllerSettings(BaseSettings):
     npm_registry: str = Field(default="", max_length=300)
     npm_min_release_age: str = Field(default="", max_length=20)
     pypi_index: str = Field(default="", max_length=300)
+    package_no_proxy: str = ""
     package_proxy_secret: str = Field(default="", pattern=r"^[a-z0-9.-]*$", max_length=253)
     # 生成Podを載せるノードと、作業領域のストレージクラス。クラスタごとに違う。
     # seccompプロファイルを置いたノードを指すこと（setup/manifest/seccomp/README.md）。
@@ -344,7 +346,7 @@ def llm_fingerprint(settings: ControllerSettings, wif: dict | None = None) -> st
                 "generator": settings.generator,
                 "gemini_model": settings.gemini_model, "wif": (wif or {}).get("audience", "")}
     if settings.package_proxy_secret:
-        material["package_proxy_secret"] = settings.package_proxy_secret
+        material["package_proxy_env"] = package_environment(settings)
     return hashlib.sha256(json.dumps(material, sort_keys=True).encode()).hexdigest()[:16]
 
 
@@ -359,8 +361,11 @@ def package_environment(settings: ControllerSettings, *, include_proxy=True):
               "AGENT_PYPI_INDEX": settings.pypi_index}
     env = [{"name": name, "value": value} for name, value in values.items() if value]
     if include_proxy and settings.package_proxy_secret:
-        env.append({"name": "AGENT_PACKAGE_PROXY", "valueFrom": {"secretKeyRef": {
-            "name": settings.package_proxy_secret, "key": "url"}}})
+        # kubectl exec からも利用できるよう、各変数に同じ Secret を参照させる。
+        for name in ("AGENT_PACKAGE_PROXY", "HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"):
+            env.append({"name": name, "valueFrom": {"secretKeyRef": {
+                "name": settings.package_proxy_secret, "key": "url"}}})
+        env.extend(no_proxy_environment(settings.package_no_proxy))
     return env
 
 

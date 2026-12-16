@@ -12,6 +12,7 @@ def test_dependency_proxy_is_passed_only_to_downloads(tmp_path, monkeypatch):
     (tmp_path / "frontend" / "package.json").write_text("{}", encoding="utf-8")
     calls = []
     proxy = "http://proxy.example.test:8080"
+    monkeypatch.setenv("NO_PROXY", "localhost,.corp.example")
 
     async def run(_workspace, step, environment, _timeout, **_kwargs):
         calls.append((step.argv, environment))
@@ -23,6 +24,7 @@ def test_dependency_proxy_is_passed_only_to_downloads(tmp_path, monkeypatch):
     assert "HTTPS_PROXY" not in calls[0][1]
     for _, env in calls[1:]:
         assert env["HTTP_PROXY"] == env["https_proxy"] == env["NPM_CONFIG_HTTPS_PROXY"] == proxy
+        assert env["NO_PROXY"] == env["no_proxy"] == "localhost,.corp.example"
         assert "KOYORINA_PACKAGE_PROXY" not in env
     assert len(failures) == 2 and all(proxy not in failure for failure in failures)
 

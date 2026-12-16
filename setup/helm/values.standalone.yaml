@@ -25,6 +25,14 @@ ingress:
 # 同じノードに配置する。例: {kubernetes.io/hostname: k3s-agent-1}
 nodeSelector: {}
 
+#codexPackageProxy:
+#  secretName: codex-package-proxy
+#  egressCidrs:
+#    - "192.0.2.10/32"
+#  port: 8080
+#  noProxy:
+#    - ".corp.example.com"
+#    - ".internal.example.net"
 
 #preview:
 #  packageProxy:

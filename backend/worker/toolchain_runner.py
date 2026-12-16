@@ -135,6 +135,8 @@ async def install(workspace: Path, packages: dict, report=None, cache: Path | No
         network_environment = {**environment, **dict.fromkeys(
             ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy",
              "NPM_CONFIG_PROXY", "NPM_CONFIG_HTTPS_PROXY"), proxy)}
+        if no_proxy := os.environ.get("NO_PROXY") or os.environ.get("no_proxy"):
+            network_environment.update(NO_PROXY=no_proxy, no_proxy=no_proxy)
     problems = []
     for step in install_steps(workspace):
         if report:

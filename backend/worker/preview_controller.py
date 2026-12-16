@@ -22,6 +22,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 from backend.domain.app_images import matches_repository, pull_policy
+from backend.worker.package_proxy import no_proxy_environment
 from backend.core.request_log import RequestLogMiddleware, configure_logging
 from backend.domain.generation import CodeBundle, artifact_is_binary
 from backend.domain.tenant_copy import copy_script
@@ -235,8 +236,8 @@ def manifests(project_id, tenant_id, settings: ControllerSettings = None, enviro
               "koyorina/tenant": canonical_tenant_id(tenant_id)}
     meta = {"name": name, "namespace": settings.namespace, "labels": labels}
     env = gemini_env(environment, secret_names, secret_env_name(project_id))
-    if settings.package_no_proxy:
-        env.append({"name": "no_proxy", "value": settings.package_no_proxy})
+    if settings.package_proxy_secret or settings.package_no_proxy:
+        env.extend(no_proxy_environment(settings.package_no_proxy))
     if settings.package_proxy_secret:
         env.append({"name": "KOYORINA_PACKAGE_PROXY", "valueFrom": {"secretKeyRef": {
             "name": settings.package_proxy_secret, "key": "url"}}})

@@ -87,8 +87,12 @@ previewImagePullSecret: ""
 npmRegistry: ""
 pypiIndex: ""
 
-# Dependency downloads during generation. Secret key url in <release>-codex.
+# Secret key url in <release>-codex: HTTP(S) proxy URL without credentials.
+# Shared generation Pods expose HTTP_PROXY, HTTPS_PROXY, NO_PROXY and lowercase
+# variants to interactive shells. Model sandbox network restrictions still apply.
 codexPackageProxy:
+  # Codex と Preview の共通既定値（ループバック、クラスタ内、169.254.169.254、metadata.google.internal）に追加。
+  noProxy: []
   secretName: ""
   egressCidrs: []
   port: 3128
@@ -97,7 +101,7 @@ preview:
   # <release>-preview 名前空間のSecret。urlキーにHTTP(S)プロキシのURLを置く。
   packageProxy:
     secretName: ""
-    # プロキシを経由せず直接接続する宛先（ホスト名、ドメイン接尾辞、CIDR）。
+    # Codex と同じ既定値に追加。追加先は Preview 用に個別指定する。
     noProxy: []
     # 外部プロキシへの通信許可が必要な場合、到達先IPごとに /32 または /128 を指定する。
     egressCidrs: []

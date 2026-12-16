@@ -58,6 +58,22 @@ def test_preview_proxy_is_an_optional_secret_reference(tmp_path, secret):
     proxy = [item for item in env if item["name"] == "KOYORINA_PACKAGE_PROXY"]
     assert proxy == ([{"name": "KOYORINA_PACKAGE_PROXY",
                        "valueFrom": {"secretKeyRef": {"name": secret, "key": "url"}}}] if secret else [])
+    exclusions = [item for item in env if item["name"].lower() == "no_proxy"]
+    assert len(exclusions) == (2 if secret else 0)
+
+
+def test_preview_no_proxy_merges_defaults(tmp_path):
+    settings = controller_settings(tmp_path).model_copy(update={
+        "package_proxy_secret": "preview-package-proxy",
+        "package_no_proxy": " localhost, .corp.example, ,169.254.169.254,.corp.example",
+    })
+    deployment = manifests(PROJECT, TENANT, settings, {})["deployments"]
+    env = deployment["spec"]["template"]["spec"]["containers"][0]["env"]
+    values = {item["name"]: item["value"] for item in env if item["name"].lower() == "no_proxy"}
+    assert values["NO_PROXY"] == values["no_proxy"] == (
+        "localhost,127.0.0.1,::1,.svc,.cluster.local,kubernetes.default,"
+        "169.254.169.254,metadata.google.internal,.corp.example"
+    )
 
 
 def test_manifests_are_fixed_and_least_privilege(tmp_path):

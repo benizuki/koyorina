@@ -1038,10 +1038,25 @@ def test_package_proxy_secret_is_scoped_to_generation_workers():
     auth = resources(user, configured, auth_only=True)["pods"]
     default = resources(user, plain)["pods"]
     assert generation["metadata"]["annotations"][LLM_ANNOTATION] != default["metadata"]["annotations"][LLM_ANNOTATION]
-    assert {"name": "AGENT_PACKAGE_PROXY", "valueFrom": {"secretKeyRef": {
-        "name": "generation-package-proxy", "key": "url"}}} in generation["spec"]["containers"][0]["env"]
+    env = {item["name"]: item for item in generation["spec"]["containers"][0]["env"]}
+    proxies = {"AGENT_PACKAGE_PROXY", "HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"}
+    for name in proxies:
+        assert env[name] == {"name": name, "valueFrom": {"secretKeyRef": {
+            "name": "generation-package-proxy", "key": "url"}}}
+    assert env["NO_PROXY"]["value"] == env["no_proxy"]["value"]
+    assert env["NO_PROXY"]["value"] == (
+        "localhost,127.0.0.1,::1,.svc,.cluster.local,kubernetes.default,"
+        "169.254.169.254,metadata.google.internal"
+    )
+    extended = configured.model_copy(update={"package_no_proxy": " localhost, .corp.example, ,10.0.0.1,.corp.example"})
+    updated = resources(user, extended)["pods"]
+    assert updated["metadata"]["annotations"][LLM_ANNOTATION] != generation["metadata"]["annotations"][LLM_ANNOTATION]
+    merged = {item["name"]: item["value"] for item in updated["spec"]["containers"][0]["env"]
+              if item["name"].lower() == "no_proxy"}
+    assert merged["NO_PROXY"] == merged["no_proxy"] == env["NO_PROXY"]["value"] + ",.corp.example,10.0.0.1"
     for pod in (auth, default):
-        assert all(env["name"] != "AGENT_PACKAGE_PROXY" for env in pod["spec"]["containers"][0]["env"])
+        assert (proxies | {"NO_PROXY", "no_proxy"}).isdisjoint(
+            item["name"] for item in pod["spec"]["containers"][0]["env"])
 
 
 def test_bridge_forwards_token_usage_to_the_agent(tmp_path):

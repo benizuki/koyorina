@@ -18,7 +18,12 @@ unset KOYORINA_PACKAGE_PROXY
 
 # コンテナがプロキシ設定を継承した場合も、ループバック宛は直接接続する。
 if [ -n "$package_proxy${HTTP_PROXY:-}${HTTPS_PROXY:-}${ALL_PROXY:-}${http_proxy:-}${https_proxy:-}${all_proxy:-}${no_proxy:-}${NO_PROXY:-}" ]; then
-  bypass="localhost,127.0.0.1,::1${NO_PROXY:+,$NO_PROXY}"
+  bypass=${NO_PROXY:-}
+  # Controller が設定済みの場合はループバックを重ねない。
+  case "$bypass," in
+    localhost,127.0.0.1,::1,*) ;;
+    *) bypass="localhost,127.0.0.1,::1${bypass:+,$bypass}" ;;
+  esac
   if [ "${no_proxy:-}" != "${NO_PROXY:-}" ]; then
     bypass="$bypass${no_proxy:+,$no_proxy}"
   fi
