@@ -195,3 +195,45 @@ Chartが、管理アプリ・生成controller・プレビューcontrollerを1つ
 
 Secretだけを変えた場合は、Podが自動では再起動しない。
 `kubectl -n koyorina rollout restart deployment/koyorina` などで再起動する。
+
+## 旧配備（Ansible・kubectl apply）からの移行
+
+以前の手順（Ansible、または生マニフェストの `kubectl apply`）で動いているクラスタは、
+リソースがHelmの管理下にない。そのまま `make deploy` を実行すると、所有情報の無い既存リソースを
+Helmが上書きしないため失敗する。次の順で取り込む。データ・PVC・Secretはそのまま引き継がれる。
+
+1. valuesを作る。稼働中の設定と食い違わないよう、ConfigMapやDeploymentの環境変数と突き合わせる。
+   特にクラスタ内PostgreSQLは、`postgresql.storageClass` を稼働中のPVCと同じにする。
+   StatefulSetのPVCテンプレートは、あとから変更できない。
+   必要なSecret（[3.](#3-valuesとsecretを用意する)）が既にそろっていれば、作り直さなくてよい。
+
+2. 差分を確認する（サーバ側のドライランで、何も変更しない）。
+
+   ```sh
+   helm template koyorina setup/helm/koyorina -n koyorina -f setup/helm/koyorina-values.onprem.yaml > /tmp/koyorina-rendered.yaml
+   kubectl diff -f /tmp/koyorina-rendered.yaml
+   ```
+
+3. 既存リソースにHelmの所有情報を付ける。変わるのはラベルとアノテーションだけで、Podは再起動しない。
+   まだ無いリソースは `NotFound` と表示されるが、そのまま続けてよい（`make deploy` が作る）。
+
+   ```sh
+   kubectl label -f /tmp/koyorina-rendered.yaml --overwrite app.kubernetes.io/managed-by=Helm
+   kubectl annotate -f /tmp/koyorina-rendered.yaml --overwrite \
+     meta.helm.sh/release-name=koyorina meta.helm.sh/release-namespace=koyorina
+   ```
+
+4. 初回だけ `--force-conflicts` を付けて配備する。Helm 4 はサーバ側適用を使うため、
+   以前の `kubectl apply` が持つ項目の所有と衝突する。このオプションで、所有をHelmへ移す。
+   2回目以降の `make deploy` には不要。
+
+   ```sh
+   helm upgrade --install koyorina setup/helm/koyorina --namespace koyorina \
+     -f setup/helm/koyorina-values.onprem.yaml --force-conflicts
+   ```
+
+   付けずに実行すると、`conflict with "kubectl-client-side-apply"` で止まる。止まるまでに一部のリソース
+   （管理アプリのDeploymentなど）は更新されていることがあるが、上のコマンドで再実行すれば揃う。
+
+5. [5.](#5-確認する) の手順で確認する。旧手順のマイグレーションJob（`koyorina-migrate-*`）や、
+   valuesで無効にした機能のリソース（例: 内部Registry）はリリースの外に残る。不要なら手で削除する。
