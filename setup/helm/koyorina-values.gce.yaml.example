@@ -23,6 +23,12 @@ ingress:
     traefik.ingress.kubernetes.io/router.entrypoints: web
 gateway:
   enabled: false
+# 管理アプリ（8080番）へ接続できる相手を、公開の入口と生成アプリだけに絞る。
+appNetworkPolicy:
+  enabled: true
+  # Traefik以外のIngressコントローラーなら、そのnamespaceとPodのラベルに変える。
+  ingressControllerNamespace: kube-system
+  ingressControllerPodLabels: {app.kubernetes.io/name: traefik}
 
 # terraform output -raw platform_registry の値（ホスト名だけでなくパスまで）。
 registry: asia-northeast1-docker.pkg.dev/your-project/koyorina

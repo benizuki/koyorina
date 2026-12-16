@@ -25,7 +25,7 @@ def test_digest_override_needs_no_network():
 
 
 @pytest.mark.parametrize('image,repository', [('python:3.14-slim', 'library/python'),
-    ('moby/buildkit:v0.25.2-rootless', 'moby/buildkit')])
+    ('moby/buildkit:v0.35.1-rootless', 'moby/buildkit')])
 def test_resolves_manifest_index_and_verifies_digest(image, repository):
     content = b'{"mediaType":"application/vnd.oci.image.index.v1+json","manifests":[]}'
     digest = 'sha256:' + hashlib.sha256(content).hexdigest()

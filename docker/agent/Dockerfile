@@ -1,15 +1,15 @@
 FROM node:24-alpine AS cli
 
 # Codexの版は固定し、上げるときは再検証してから変更する。
-# AlpineではClaude SDKのwheelにCLIが同梱されない。SDK 0.2.163の同梱CLIと同じ版を固定する。
+# AlpineではClaude SDKのwheelにCLIが同梱されない。SDK 0.2.190の同梱CLI（2.1.337）と同じ版を固定する。
 # npm はベースイメージ同梱の版だと同梱ライブラリの脆弱性が多い。版を固定して上げる。
 # 上げた npm で CLI を入れるため、先に npm だけを入れ替える。
-RUN npm install --global --no-audit --no-fund npm@12.2.1
+RUN npm install --global --no-audit --no-fund npm@12.2.3
 
 # npm 12 は既定で install スクリプトを止める。Claude Code は postinstall で実行部を置くので、
 # それだけを許可する。
 RUN npm install --global --no-audit --no-fund --allow-scripts=@anthropic-ai/claude-code \
-    @openai/codex@0.174.0 @anthropic-ai/claude-code@2.1.310 \
+    @openai/codex@0.174.0 @anthropic-ai/claude-code@2.1.337 \
  && npm cache clean --force
 
 COPY docker/agent/dom/package*.json /opt/koyorina-dom/
@@ -17,7 +17,7 @@ RUN npm ci --prefix /opt/koyorina-dom --omit=dev --ignore-scripts --no-audit --n
 
 # ---
 # uv の版は固定する。本体の Dockerfile と揃える。
-FROM ghcr.io/astral-sh/uv:0.13.4 AS uv
+FROM ghcr.io/astral-sh/uv:0.13.13 AS uv
 
 # ---
 # Python の依存は uv.lock のとおりに venv へ入れる。

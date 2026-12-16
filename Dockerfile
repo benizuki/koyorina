@@ -8,7 +8,7 @@ WORKDIR /build
 
 # 依存の取得はベースイメージ同梱の古い npm ではなく、版を固定して上げた npm で行う。
 # 実行用のイメージには npm を入れないので、ここはビルド時の安全のため。
-RUN npm install --global --no-audit --no-fund npm@12.2.1 && npm cache clean --force
+RUN npm install --global --no-audit --no-fund npm@12.2.3 && npm cache clean --force
 
 COPY frontend/package*.json ./
 
@@ -23,7 +23,7 @@ RUN VITE_APP_NAME="$VITE_APP_NAME" npm run build
 
 # ---
 # uv の版は固定する。上げるときはここだけ変える。
-FROM ghcr.io/astral-sh/uv:0.13.4 AS uv
+FROM ghcr.io/astral-sh/uv:0.13.13 AS uv
 
 # ---
 # Python の依存は uv.lock のとおりに venv へ入れる。uv 自体は実行用の段に残さない。

@@ -6,7 +6,7 @@ import re
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
-DEFAULT_BUILDKIT = 'moby/buildkit:v0.25.2-rootless'
+DEFAULT_BUILDKIT = 'moby/buildkit:v0.35.1-rootless'
 DEFAULT_HELPER = 'python:3.14-slim'
 ACCEPT = ', '.join(['application/vnd.oci.image.index.v1+json',
     'application/vnd.docker.distribution.manifest.list.v2+json',

@@ -33,6 +33,9 @@ gateway:
 ingress:
   enabled: false
   className: traefik
+# 管理アプリ（8080番）へ接続できる相手を、公開の入口と生成アプリだけに絞る。
+appNetworkPolicy:
+  enabled: true
 
 # クラスタ内のPostgreSQL。資格情報のSecretを先に作る。
 postgresql:

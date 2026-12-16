@@ -27,6 +27,15 @@ gateway:
 
 # 管理アプリの起動前に、DBマイグレーションと初期管理者の登録を行う
 # （管理アプリPodのinitContainer）。DBの準備ができるまで5秒おきに再試行する。
+# 管理アプリ（8080番）へ接続できる相手を、公開の入口と生成アプリだけに絞る。
+# ingressを使う場合は、そのコントローラーのnamespaceとPodのラベルを指定する（既定はk3s同梱のTraefik）。
+# ほかに管理アプリへ直接つなぐものがあれば、NetworkPolicyのfrom要素の形で extraFrom に足す。
+appNetworkPolicy:
+  enabled: true
+  ingressControllerNamespace: kube-system
+  ingressControllerPodLabels: {app.kubernetes.io/name: traefik}
+  extraFrom: []
+
 migration:
   enabled: true
   retries: 60

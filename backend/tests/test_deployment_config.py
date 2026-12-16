@@ -381,7 +381,7 @@ EXPOSURE_SETTINGS = (
     ("gateway", "enabled"), ("ingress", "enabled"), ("codex", "enabled"),
     ("previewShellEnabled",), ("localCodexEnabled",), ("auditLogRequestContent",),
     ("publication", "enabled"), ("publication", "internalRegistry", "enabled"),
-    ("publication", "registryHttp"),
+    ("publication", "registryHttp"), ("appNetworkPolicy", "enabled"),
 )
 
 
@@ -397,3 +397,32 @@ def test_example_values_state_every_setting_that_opens_something():
             assert isinstance(node, bool), (name, ".".join(path), node)
         # 入口はどちらか一方だけ。
         assert values["gateway"]["enabled"] != values["ingress"]["enabled"], name
+
+
+def test_only_the_entrance_and_generated_apps_can_reach_the_app():
+    """管理アプリへは、公開の入口と生成アプリ（内部API）だけがつなげる。"""
+    def sources(settings=(), files=()):
+        policy = find(render(settings, files), "NetworkPolicy", "koyorina-ingress")
+        assert policy["spec"]["podSelector"] == {"matchLabels": {"app": "koyorina"}}
+        assert policy["spec"]["policyTypes"] == ["Ingress"]
+        (rule,) = policy["spec"]["ingress"]
+        assert rule["ports"] == [{"protocol": "TCP", "port": 8080}]
+        return rule["from"]
+
+    preview = {"namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "koyorina-preview"}},
+               "podSelector": {"matchLabels": {"app.kubernetes.io/part-of": "koyorina-preview"}}}
+    published = {"namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "koyorina-published"}}}
+    gateway = {"podSelector": {"matchLabels": {"gateway.networking.k8s.io/gateway-name": "koyorina"}}}
+    traefik = {"namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "kube-system"}},
+               "podSelector": {"matchLabels": {"app.kubernetes.io/name": "traefik"}}}
+
+    assert sources() == [preview]
+    assert sources(files=("setup/helm/koyorina-values.onprem.yaml.example",)) == [gateway, preview]
+    assert sources(files=("setup/helm/koyorina-values.gce.yaml.example",)) == [traefik, preview]
+    from backend.tests.chart import PUBLICATION
+    assert published in sources(PUBLICATION)
+    # 生成Pod・各controllerは管理アプリへつながない（つなぐ必要が無い）。
+    everything = str(sources(PUBLICATION + (("gateway.enabled", "true"), ("gateway.loadBalancerIP", "192.0.2.10"))))
+    assert "koyorina-codex" not in everything and "koyorina-build" not in everything
+    assert not [d for d in render((("appNetworkPolicy.enabled", "false"),))
+                if d["kind"] == "NetworkPolicy" and d["metadata"]["name"] == "koyorina-ingress"]

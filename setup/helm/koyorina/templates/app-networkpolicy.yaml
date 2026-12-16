@@ -1,0 +1,40 @@
+{{- if .Values.appNetworkPolicy.enabled }}
+# 管理アプリへの接続を、必要な相手だけに絞る。
+# - 公開の入口（Gatewayのnginx、またはIngressコントローラー）
+# - 生成アプリ（プレビュー・公開アプリ）からの内部API（Googleドライブ連携）
+# kubeletのヘルスチェックはノードから来るため、ここに書かなくても届く（Cilium・kube-routerとも）。
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ .Release.Name }}-ingress
+  namespace: {{ .Release.Namespace }}
+spec:
+  podSelector:
+    matchLabels: {app: {{ .Release.Name }}}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        {{- if .Values.gateway.enabled }}
+        # NGINX Gateway Fabricが、このGateway用に同じnamespaceへ作るnginxのPod
+        - podSelector:
+            matchLabels: {gateway.networking.k8s.io/gateway-name: {{ .Release.Name }}}
+        {{- end }}
+        {{- if .Values.ingress.enabled }}
+        - namespaceSelector:
+            matchLabels: {kubernetes.io/metadata.name: {{ .Values.appNetworkPolicy.ingressControllerNamespace }}}
+          podSelector:
+            matchLabels: {{ .Values.appNetworkPolicy.ingressControllerPodLabels | toJson }}
+        {{- end }}
+        - namespaceSelector:
+            matchLabels: {kubernetes.io/metadata.name: {{ .Release.Name }}-preview}
+          podSelector:
+            matchLabels: {app.kubernetes.io/part-of: {{ .Release.Name }}-preview}
+        {{- if .Values.publication.enabled }}
+        - namespaceSelector:
+            matchLabels: {kubernetes.io/metadata.name: {{ .Release.Name }}-published}
+        {{- end }}
+        {{- range .Values.appNetworkPolicy.extraFrom }}
+        - {{ toJson . }}
+        {{- end }}
+      ports: [{protocol: TCP, port: 8080}]
+{{- end }}

@@ -168,7 +168,7 @@ BuildKit・Python helperのイメージは、digestで指定する。次のコ�
 （Docker不要）。
 
 ```sh
-python3 setup/publication/resolve_images.py --buildkit moby/buildkit:v0.25.2-rootless --helper python:3.14-slim
+python3 setup/publication/resolve_images.py --buildkit moby/buildkit:v0.35.1-rootless --helper python:3.14-slim
 ```
 
 `publication.kubernetesApiCidr` は、次のコマンドでkubeconfigのAPI接続先から求められる。
