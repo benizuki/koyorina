@@ -41,8 +41,8 @@ Kubernetes版と異なるため、詳細は[README](../../README.md#まず試す
 クラスタService名（`.svc`）はノードのcontainerdから名前解決できる前提にしない。
 
 `publication.internalRegistry.enabled: true` でBasic認証付きのRegistryを作れる。
-Ansibleでは既定でHTTPを使い、証明書は不要。`publication.registryHttp: true` が対応するHelm設定。
-TLSを使う場合はAnsibleの `forge_publication_registry_tls_enabled: true`（HelmではregistryHttp=false）にする。
+HTTPで使う場合は `publication.registryHttp: true` にする。この場合、証明書は不要。
+TLSを使う場合は `publication.registryHttp: false` にする。
 以下のTLS用Secret・CAの設定はTLS使用時のみ必要。
 事前に `<release>-registry` namespaceへ `registry-tls`（tls.crt/tls.key）と
 `registry-auth`（bcrypt形式のhtpasswd）を作る。証明書のSANはRegistryのホスト名に合わせる。
@@ -57,9 +57,19 @@ Basic認証だけのDistribution Registryは利用者別の細かなリポジト
 
 各ノードの `/etc/rancher/k3s/registries.yaml` にHTTPまたはHTTPS endpointと認証を設定する。
 HTTPSの場合のみCAを設定する。HTTPでは通信が暗号化されないため、接続元を基盤に限定する。
-Ansibleでは `forge_publication_enabled: true` と `forge_publication_registry_*` を指定すると
-`publication-node` ロールが既存設定を保持して追加する。パスワードはAnsible Vaultに置く。
-設定変更時にk3s/k3s-agentを再起動するため、メンテナンス時間に実行する。
+この設定はチャートの外で、各ノードに手で行う。既存の `mirrors`・`configs` は残し、Registryの
+ホスト:ポートの項目だけを追加する。パスワードを含むため、ファイルは `0600` にする。
+反映にはk3s/k3s-agentの再起動が要るため、メンテナンス時間に実行する。
+
+```yaml
+mirrors:
+  "registry.internal.example:30500":
+    endpoint: ["http://registry.internal.example:30500"]   # TLSならhttps
+configs:
+  "registry.internal.example:30500":
+    auth: {username: koyorina-builder, password: "<パスワード>"}
+    # TLSの場合: tls: {ca_file: /etc/rancher/k3s/publication/ca.crt}
+```
 
 ## システム設定で保存先を切り替える
 
@@ -67,7 +77,7 @@ Ansibleでは `forge_publication_enabled: true` と `forge_publication_registry_
 保存した設定は次のビルドから適用する。各ビルドに保存先・WIF設定を固定して記録するため、
 設定変更・コントローラー再起動後も旧版の公開・切り戻しに以前の保存先を使う。
 既存イメージのコピーや削除は行わない。過去版を使う間は以前のARリポジトリとWIF/IAMを維持する。
-内部Registryの接続先・HTTP/TLS・認証・PVCはAnsibleで配備する。画面から接続先を変更しない。
+内部Registryの接続先・HTTP/TLS・認証・PVCは、Helmのvaluesとノード側の設定で配備する。画面から接続先を変更しない。
 
 ## Artifact Registry（オンプレ・GCE共通）
 
@@ -129,20 +139,43 @@ gcloud artifacts repositories add-iam-policy-binding <リポジトリ> --project
 
 ## 有効化
 
-既存のk3s配備（生マニフェスト・Helmのどちらでも）に追加する場合:
+既存のHelm配備に追加する場合は、次の順で行う。
+
+1. `publication.*`・`appRegistryKind`・`appRegistryHost` を本体のvalues（`setup/helm/koyorina-values.*.yaml`）へ書き、
+   `make deploy` を実行する。公開基盤のnamespaceとワークロードは、Helmリリースの一部として作られる。
+   Secretがそろうまで、公開コントローラーは起動を待つ。
+2. 同じvaluesファイルを渡して `configure.py` を実行する。このスクリプトは、次のものを作る。
+   - Registryの認証用Secret（htpasswd・Push用・CA）
+   - 公開コントローラーと管理アプリの間のサービス間認証鍵
+   - Registry名のCoreDNSレコード
+   - ノードのPull接続方式の初期値
 
 ```sh
+make deploy VALUES=setup/helm/koyorina-values.onprem.yaml
 python3 setup/publication/configure.py --context YOUR_CONTEXT --release koyorina \
-  --values /path/to/publication-values.yaml --render-only
+  --values setup/helm/koyorina-values.onprem.yaml --render-only
 python3 setup/publication/configure.py --context YOUR_CONTEXT --release koyorina \
-  --values /path/to/publication-values.yaml
+  --values setup/helm/koyorina-values.onprem.yaml \
+  --registry-credentials /secure/path/registry-credentials.json   # 内部Registryの場合
 ```
 
-このスクリプトは公開リソースを適用し、既存の管理Deploymentへ公開用環境変数を追加する。
-サービス間認証鍵は既存値を保持してペアを作り、不一致なら上書きせず停止する。
-Operator側にhelm、kubectl、PythonとPyYAMLが必要。管理コンテナへhelmは不要。
-Helmで運用する場合は、同じvaluesを今後のupgradeにも必ず渡す。
-生マニフェスト運用でapplyし直す場合は、configure.pyも再実行する。
+`registry-credentials.json` には `username`・`password` と、TLSの場合は `ca_file`・`cert_file`・`key_file`
+（実ファイルの絶対パス）を書く。サービス間認証鍵は既存値を保持してペアを作り、不一致なら上書きせず停止する。
+作業端末には `helm`・`kubectl`・`htpasswd`（TLSでは `openssl` も）と、PythonとPyYAMLが要る。
+今後の `make deploy` にも、必ず同じvaluesを渡す。値を渡さないと、公開基盤が既定値（無効）へ戻る。
+
+BuildKit・Python helperのイメージは、digestで指定する。次のコマンドでタグをdigestへ解決できる
+（Docker不要）。
+
+```sh
+python3 setup/publication/resolve_images.py --buildkit moby/buildkit:v0.25.2-rootless --helper python:3.14-slim
+```
+
+`publication.kubernetesApiCidr` は、次のコマンドでkubeconfigのAPI接続先から求められる。
+
+```sh
+python3 setup/publication/resolve_api_cidr.py "$(kubectl config view --minify -o 'jsonpath={.clusters[0].cluster.server}')"
+```
 
 アプリ側の設定は `PUBLICATION_ENABLED`、`PUBLICATION_CONTROLLER_URL`、
 `PUBLICATION_CONTROLLER_TOKEN` と既存の `APP_REGISTRY_KIND` / `APP_REGISTRY_HOST`。
@@ -151,14 +184,13 @@ controllerを再配備する。既定は1件・20分。同一テナントのキ�
 
 ## 公開コントローラーの単独更新
 
-公開コントローラーがある環境では、`setup/manifest/apply.sh` はイメージの更新前に
-通常配備と共通の `setup/helm/koyorina/templates/_publication-rbac.tpl` から
-ServiceAccount と RBAC を生成して適用します。公開先の NetworkPolicy を管理する権限と、
+公開基盤の設定を本体のvaluesに含めておくと、`make deploy` が公開コントローラーと `registry-node` も
+管理アプリと同じイメージへ揃えます。ServiceAccount と RBAC は
+`setup/helm/koyorina/templates/_publication-rbac.tpl` から生成されます。公開先の NetworkPolicy を管理する権限と、
 クラスタ全体の Service と StorageClass を個別に取得する権限を含みます。
 通信ルール自体や Registry の設定はこの手順では変更しません。
 
-オンプレでは実行端末に Helm が必要です。GCE ではサーバ上のチャートを使うため、
-チャート変更時は先に `platform.yml` で更新してください。
+実行端末には Helm が必要です。
 
 ## 配備検証
 
@@ -217,16 +249,17 @@ WIFの方式は [Google Cloudの自己管理Kubernetes向け手順](https://docs
 公開時の起動確認が失敗した場合は、Pod削除前の失敗理由を公開状態へ保存する。
 
 内部Registryの「HTTPで接続する」は、接続テストと公開時に全ノードのPull設定へ反映する。
-`registry-node` DaemonSetがAnsibleで指定したホスト:ポート専用の`hosts.toml`を同期し、
+`registry-node` DaemonSetがHelmのvaluesで指定したホスト:ポート専用の`hosts.toml`を同期し、
 containerdが次のPullから使用する。k3sの再起動は不要。k3sが生成するディレクトリとは別の、
 containerdが優先する`ホスト_ポート_`ディレクトリを使用し、ノード再起動後も設定を保持する。
 CAなど既存設定を保持し、HTTPS指定時は証明書検証を省略しない。
 同期Podには専用ディレクトリの書き込みとcontainerd設定・元のRegistry設定の読み取りだけを与え、
 Docker/CRIソケット、ホストのルート、ホストネットワークは渡さない。
 
-初回は新しい本体イメージを配備してからAnsibleの`site.yml`を再適用する。
+初回は新しい本体イメージで `make deploy` を再実行する。
 公開処理は全ノードの反映報告を確認してからDeploymentを作成し、未配備・反映失敗時は
-具体的な案内を返す。接続先変更はAnsibleも更新する。再適用では画面で選んだ接続方式を保持する。
+具体的な案内を返す。接続先を変更する場合は、Helmのvaluesとノード側の設定も更新する。
+再適用では、画面で選んだ接続方式を保持する。
 ユーザー名・パスワードは実行Podの`imagePullSecrets`で渡し、同期Podには渡さない。
 
 HTTP/HTTPSのエラーが残る場合は、`registry-node`の状態と公開Podの失敗理由を確認する。

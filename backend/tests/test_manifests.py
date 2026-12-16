@@ -1,41 +1,23 @@
-"""開発クラスタのマニフェスト。当てる前に、崩れていないかをここで見る。
+"""Helmチャートが描画するもの。当てる前に、崩れていないかをここで見る。
 
-以前は setup/ に置いていて、テストとして実行されていなかった。動かないテストは
-書いていないのと同じなので、ここへ移した。移した時点で、実際の内容とずれていた
-ところも直している。
+配備はHelmチャート（setup/helm/koyorina）だけで行う。`helm template` の結果を読み、
+実際にクラスタへ当たる形で確かめる。
 """
 import importlib.util
 from pathlib import Path
-import pytest
-import yaml
 
-SETUP = Path(__file__).resolve().parents[2] / "setup"
-ROOT = SETUP / "manifest"
+from backend.tests.chart import DOMAIN, ROOT, failure, find, render
 
-_spec = importlib.util.spec_from_file_location("forge_environments", SETUP / "environments" / "load.py")
-environments = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(environments)
-
-# マニフェストはテンプレート。埋めた形で確かめる。埋める前の ${DOMAIN} を見ても、
-# 実際に当たるものが正しいかは分からない。
-ENVIRONMENT = environments.DEFAULT
-VALUES = environments.values(ENVIRONMENT)
-
-
-def documents(name):
-    text = environments.render((ROOT / name).read_text(), ENVIRONMENT)
-    return [item for item in yaml.safe_load_all(text) if item]
-
-
-def first(name, kind):
-    return next(item for item in documents(name) if item["kind"] == kind)
+DATABASE = (("postgresql.enabled", "true"),)
+GATEWAY = (("gateway.enabled", "true"), ("gateway.loadBalancerIP", "192.0.2.10"))
 
 
 def test_app_is_production_and_probes_match_the_published_host():
-    config = first("app.yaml", "ConfigMap")
+    documents = render()
+    config = find(documents, "ConfigMap", "koyorina-config")
     assert config["data"]["APP_ENV"] == "production"
 
-    deployment = first("app.yaml", "Deployment")
+    deployment = find(documents, "Deployment", "koyorina", "koyorina")
     app = deployment["spec"]["template"]["spec"]["containers"][0]
     # 版はdigestで固定する。タグだと、同じ名前で中身が変わる。
     assert "@sha256:" in app["image"]
@@ -43,92 +25,133 @@ def test_app_is_production_and_probes_match_the_published_host():
     assert app["securityContext"]["capabilities"]["drop"] == ["ALL"]
     # 健全性の確認も公開している名前で行う。名前が違うとTrustedHostに弾かれる。
     for probe in ("readinessProbe", "livenessProbe", "startupProbe"):
-        assert app[probe]["httpGet"]["httpHeaders"] == [
-            {"name": "Host", "value": VALUES["DOMAIN"]}]
+        assert app[probe]["httpGet"]["httpHeaders"] == [{"name": "Host", "value": DOMAIN}]
 
-    service = first("app.yaml", "Service")
+    service = find(documents, "Service", "koyorina", "koyorina")
     assert service["spec"].get("type", "ClusterIP") == "ClusterIP"
+
+
+def test_migration_runs_before_the_app_with_the_same_image_and_settings():
+    """DBを先に更新し、成功した場合だけ新しいアプリを起動する。
+
+    Helmのフックにすると、チャート内のPostgreSQLより先に走って待ち合わせが崩れる。
+    initContainerなら、DBが立ち上がるまで再試行しながら待てる。
+    """
+    deployment = find(render(), "Deployment", "koyorina", "koyorina")
+    spec = deployment["spec"]["template"]["spec"]
+    migrate = next(c for c in spec["initContainers"] if c["name"] == "migrate")
+    app = spec["containers"][0]
+    assert migrate["image"] == app["image"]
+    assert migrate["envFrom"] == app["envFrom"]
+    assert migrate["securityContext"] == app["securityContext"]
+    script = " ".join(migrate["command"] + migrate.get("args", []))
+    assert "python -m alembic upgrade head" in script
+    # 初期管理者の登録はマイグレーションの後。テーブルが無いと登録できない。
+    assert script.index("alembic upgrade head") < script.index("python -m backend.bootstrap")
+
+    disabled = find(render((("migration.enabled", "false"),)), "Deployment", "koyorina", "koyorina")
+    assert "initContainers" not in disabled["spec"]["template"]["spec"]
+
+
+def test_secrets_are_not_part_of_the_chart():
+    """秘密はHelmのリリース履歴へ残さない。運用者が kubectl apply --server-side で入れる。"""
+    for settings in ((), DATABASE + GATEWAY):
+        assert not [d for d in render(settings) if d["kind"] == "Secret"]
+    example = (ROOT / "setup/helm/koyorina-secrets.yaml.example").read_text()
+    assert "kubectl apply --server-side" in example
+    names = {"koyorina-runtime", "koyorina-tenant-secrets", "koyorina-codex-client",
+             "koyorina-preview-client", "postgres-admin", "forge-db-login"}
+    assert all(f"name: {name}" in example for name in names)
 
 
 def test_database_retains_claims_and_has_no_external_port():
-    service = first("postgres.yaml", "Service")
+    assert not [d for d in render() if d["kind"] == "StatefulSet"]  # 既定は外部DB
+    documents = render(DATABASE)
+    service = find(documents, "Service", "postgres")
     assert service["spec"].get("type", "ClusterIP") == "ClusterIP"
 
-    stateful = first("postgres.yaml", "StatefulSet")
+    stateful = find(documents, "StatefulSet", "postgres")
     # 消しても保存領域は残す。取り違えて消したときに、業務データを失わないため。
     assert stateful["spec"]["persistentVolumeClaimRetentionPolicy"] == {
         "whenDeleted": "Retain", "whenScaled": "Retain"}
     container = stateful["spec"]["template"]["spec"]["containers"][0]
-    assert "POSTGRES_PASSWORD" not in {item["name"] for item in container["env"]}
+    # パスワードは環境変数へ展開せず、ファイルで渡す。
+    names = {item["name"] for item in container["env"]}
+    assert "POSTGRES_PASSWORD" not in names and "POSTGRES_PASSWORD_FILE" in names
 
     # 繋げるのは管理アプリと、印を付けたPodだけ。
-    policy = first("postgres.yaml", "NetworkPolicy")
+    policy = find(documents, "NetworkPolicy", "postgres-ingress")
     allowed = policy["spec"]["ingress"][0]["from"]
     assert {"podSelector": {"matchLabels": {"app": "koyorina"}}} in allowed
 
 
 def test_publication_is_separate_and_does_not_reuse_an_existing_certificate():
-    proxy = first("gateway.yaml", "NginxProxy")
+    documents = render(GATEWAY)
+    proxy = find(documents, "NginxProxy")
     assert proxy["spec"]["kubernetes"]["service"]["loadBalancerClass"] == "metallb.io/l2"
-    assert proxy["spec"]["kubernetes"]["service"]["loadBalancerIP"] == VALUES["METALLB_IP"]
+    assert proxy["spec"]["kubernetes"]["service"]["loadBalancerIP"] == "192.0.2.10"
 
-    certificate = first("gateway.yaml", "Certificate")
-    gateway = first("gateway.yaml", "Gateway")
+    certificate = find(documents, "Certificate")
+    gateway = find(documents, "Gateway")
     listener = gateway["spec"]["listeners"][0]
-    assert listener["hostname"] == VALUES["DOMAIN"]
+    assert listener["hostname"] == DOMAIN
     # 証明書はこのGateway専用。他で使っているSecretを指さない。
     assert certificate["spec"]["secretName"] == "koyorina-tls"
     assert listener["tls"]["certificateRefs"][0]["name"] == "koyorina-tls"
 
-    route = first("gateway.yaml", "HTTPRoute")
+    route = find(documents, "HTTPRoute")
     # 生成アプリは管理画面と別オリジン（<id>.DOMAIN / <id>-dev.DOMAIN）で配信する。
-    wildcard = "*." + VALUES["DOMAIN"]
-    assert certificate["spec"]["dnsNames"] == [VALUES["DOMAIN"], wildcard]
-    assert [item["hostname"] for item in gateway["spec"]["listeners"]] == [VALUES["DOMAIN"], wildcard]
-    assert route["spec"]["hostnames"] == [VALUES["DOMAIN"], wildcard]
+    wildcard = "*." + DOMAIN
+    assert certificate["spec"]["dnsNames"] == [DOMAIN, wildcard]
+    assert [item["hostname"] for item in gateway["spec"]["listeners"]] == [DOMAIN, wildcard]
+    assert route["spec"]["hostnames"] == [DOMAIN, wildcard]
     assert {ref["sectionName"] for ref in route["spec"]["parentRefs"]} == {"https", "https-apps"}
+
+    # 入口のIPを書き忘れると、MetalLBが別のIPを配ってDNSとずれる。描画の時点で止める。
+    assert "loadBalancerIP" in failure((("gateway.enabled", "true"),))
 
 
 def test_every_built_image_is_pinned_where_make_pin_can_reach_it():
     """押し込んだのに古いまま動く、を二度と起こさない。
 
     イメージはdigestで固定しているので、pushしただけでは何も変わらない。
-    マニフェストのdigestを差し替えて初めて当たる。その差し替えは make pin が
-    やるが、pin が見ているのは setup/manifest/*.yaml だけ。
-
-    実際に2回やられている。agent はマニフェストに無くクラスタの値を引き継いで
-    いたため何度当てても古いまま、preview-runtime は Secret に手で入れる運用で
-    どのスクリプトも更新していなかった。どちらも「成功したのに直っていない」
-    という形で出るので、いちばん気づきにくい。
-
+    チャートの既定値（values.yaml の images.*.digest）を差し替えて初めて当たる。
     Makefileが作るイメージと、pinが差し替えられる場所を突き合わせる。
     """
-    makefile = (SETUP.parent / "Makefile").read_text(encoding="utf-8")
+    makefile = (ROOT / "Makefile").read_text(encoding="utf-8")
     services = next(line.split(":=")[1].split() for line in makefile.splitlines()
                     if line.startswith("ALL_SERVICES"))
-    # イメージ名自体はAPP_NAME変数なので、ここではpin.pyが使う短い名前
-    # （app/agent/preview-runtime）だけをMakefileのサービスと突き合わせる。
     assert set(services) == {"app", "agent", "preview-runtime"}, (
         "サービスが増えた。ここと pin.py へ足すこと。")
+    assert "setup/helm/pin.py" in makefile
 
-    pin = importlib.util.spec_from_file_location("forge_pin", ROOT / "pin.py")
-    module = importlib.util.module_from_spec(pin)
-    pin.loader.exec_module(module)
+    spec = importlib.util.spec_from_file_location("koyorina_pin", ROOT / "setup/helm/pin.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
     assert set(module.REPOSITORIES) == set(services)
-
+    values = (ROOT / "setup/helm/koyorina/values.yaml").read_text()
     for service in services:
-        repository = module.TEMPLATE[service]
-        assert module.pins(service), (
-            f"{repository} をdigestで固定しているマニフェストがありません。"
-            "マニフェストの外（Secretや引数）に置くと make pin が届かず、"
-            "押し込んでも古いイメージのまま動き続けます。")
-        # make pin のループにも入っていること。片方だけでは差し替わらない。
-        assert service in makefile.split("for service in $(ALL_SERVICES)")[1].split("done")[0]
+        assert module.current(service, values).startswith("sha256:"), service
+
+    # 3つとも描画結果のどこかでdigest付きで使われる。
+    documents = render(DATABASE)
+    text = str(documents)
+    assert "/koyorina@sha256:" in text
+    assert "/koyorina-agent@sha256:" in text
+    assert "/koyorina-preview-runtime@sha256:" in text
 
 
-def test_standalone_publication_runtime_permissions():
-    gce, onprem = (ROOT / 'apply.sh').read_text().split('\nREMOTE\n')
-    for script, target in [(gce, '$RBAC'), (onprem, '$RENDERED/publication-rbac.yaml')]:
-        render = script.index(f'--set publication.rbacOnly=true --show-only templates/publication.yaml > "{target}"')
-        apply = script.index(f'apply -f "{target}"')
-        assert render < apply < script.index('set image "$PUBLICATION_DEPLOYMENT"')
+def test_publication_controller_follows_the_app_image():
+    """公開コントローラーを置き去りにしない。指定が無ければ管理アプリと同じ版で動く。"""
+    from backend.tests.chart import PUBLICATION
+    documents = render(PUBLICATION)
+    app = find(documents, "Deployment", "koyorina", "koyorina")
+    image = app["spec"]["template"]["spec"]["containers"][0]["image"]
+    controllers = [d for d in documents if d["kind"] in ("Deployment", "DaemonSet")
+                   and d["metadata"]["name"] != "registry"]
+    names = {d["metadata"]["name"] for d in controllers}
+    assert {"koyorina-publish-controller", "registry-node", "koyorina-codex-controller",
+            "koyorina-preview-controller"} <= names
+    for controller in controllers:
+        images = {c["image"] for c in controller["spec"]["template"]["spec"]["containers"]}
+        assert images == {image}, controller["metadata"]["name"]

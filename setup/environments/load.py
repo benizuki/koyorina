@@ -1,18 +1,17 @@
 """環境ごとに変わる値の唯一の置き場を読む。
 
-ドメイン・イメージの置き場・GCPプロジェクトは、マニフェスト・Makefile・配備スクリプト・
-テストの4か所から要る。同じ値をそれぞれに書くと、片方だけ直した状態で本番へ出る。
-ここを通すことで、直す場所が1つに決まる。
+イメージの置き場・アプリ名は、Makefile（ビルド・push）と contrib/observability の
+スクリプトから要る。同じ値をそれぞれに書くと、片方だけ直した状態が生まれる。
+ここを通すことで、直す場所が1つに決まる。クラスタへの配備設定はHelmのvaluesが持つ。
 
-標準ライブラリだけで動かす。配備先のVMで、依存を入れずに実行できることが要る。
+標準ライブラリだけで動かす。依存を入れずに実行できることが要る。
 
     python setup/environments/load.py               # dev の値を KEY=value で並べる
     python setup/environments/load.py prod
-    python setup/environments/load.py prod --value DOMAIN
+    python setup/environments/load.py prod --value REGISTRY
     python setup/environments/load.py dev --format shell   # sh の eval 用
 """
 import argparse
-import json
 import re
 import shlex
 from pathlib import Path
@@ -43,32 +42,8 @@ def values(name: str = DEFAULT) -> dict[str, str]:
     # 置き場は環境で持ち方が違う。GCPはArtifact Registry（IMAGE_ROOT）、
     # 手元のk3sは自前のレジストリ（REGISTRY）。使う側で毎回分岐させない。
     root = result.get("IMAGE_ROOT") or result.get("REGISTRY", "")
-    # Build/push callers need one resolved key. Production can keep its externally
-    # reachable Artifact Registry separate from the hostname rendered into manifests.
+    # Build/push callers need one resolved key.
     result["IMAGE_ROOT"] = root
-    app_name = result.get("APP_NAME", "")
-    result.setdefault("AGENT_IMAGE", f"{root}/{app_name}-agent:latest" if root and app_name else "")
-    # マニフェストの nodeSelector に直接埋める、既に解決済みの値。
-    # NODE_SELECTOR（JSON文字列）があればそれを最優先、無ければ AGENT_NODE を
-    # ホスト名指定へ、どちらも無ければ {}（どのノードでもよい）にする。
-    # 2か所（registry.yaml/preview.yaml）に同じ
-    # if/elif を書き写さないための、ここ1か所だけの計算。
-    node_selector = result.get("NODE_SELECTOR", "").strip()
-    agent_node = result.get("AGENT_NODE", "").strip()
-    if node_selector:
-        effective = node_selector
-    elif agent_node:
-        effective = json.dumps({"kubernetes.io/hostname": agent_node})
-    else:
-        effective = "{}"
-    result["EFFECTIVE_NODE_SELECTOR"] = effective
-    # 公開サービスで開けておくと危ない口。書いていない環境では閉じる（既存の環境ファイルを
-    # 書き足さなくても配備が止まらないように、ここで既定を補う）。
-    for key in ("PREVIEW_SHELL_ENABLED", "LOCAL_CODEX_ENABLED"):
-        result[key] = result.get(key) or "false"
-    result.setdefault("CODEX_PACKAGE_PROXY_SECRET", "")
-    result.setdefault("CODEX_PACKAGE_PROXY_CIDRS", "")
-    result.setdefault("CODEX_PACKAGE_PROXY_PORT", "3128")
     return result
 
 

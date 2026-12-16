@@ -105,7 +105,7 @@ class ControllerSettings(BaseSettings):
     package_no_proxy: str = ""
     package_proxy_secret: str = Field(default="", pattern=r"^[a-z0-9.-]*$", max_length=253)
     # 生成Podを載せるノードと、作業領域のストレージクラス。クラスタごとに違う。
-    # seccompプロファイルを置いたノードを指すこと（setup/manifest/seccomp/README.md）。
+    # seccompプロファイルを置いたノードを指すこと（setup/node/seccomp/README.md）。
     # ノード固定型ストレージ（RWO）の既定はホスト名で1台へ寄せる。RWX（Filestore/NFS）
     # ではどのノードでもマウントできるので、node_selector でラベル一致に切り替えられる。
     node: str = Field(default="k3s-agent-2", max_length=253)

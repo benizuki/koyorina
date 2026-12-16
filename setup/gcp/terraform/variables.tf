@@ -185,8 +185,8 @@ variable "allowed_source_ranges" {
 #
 # 既定は無効。生成物とプレビューの作業領域は agent 1台に付いた200GBディスク
 # （local-path、ノード固定）のまま。有効にすると、その代わりに単一の
-# Filestoreインスタンスを1つ作り、setup/ansible の storage ロールが
-# csi-driver-nfs でPVCごとのサブディレクトリへ分割する（PVCの数やサイズが
+# Filestoreインスタンスを1つ作り、csi-driver-nfs（docs/deployment/storage.md）が
+# PVCごとのサブディレクトリへ分割する（PVCの数やサイズが
 # 増えてもFilestore側の費用は変わらない。テナントやPVCごとにインスタンスを
 # 作ることは決してしない）。
 #
@@ -234,5 +234,5 @@ variable "filestore_peer_cidr" {
 variable "publish_join_token" {
   type        = bool
   default     = false
-  description = "trueにするとk3sの参加トークンをSecret Managerへ発行する。setup/ansibleはSSH越しにトークンを直接読むので、既定では不要。"
+  description = "trueにするとk3sの参加トークンをSecret Managerへ発行する。k3sの導入時にSSH越しにトークンを読む場合は不要。"
 }

@@ -183,15 +183,40 @@ preview:
 
 ## デプロイ
 
-デプロイ作業は、特記があるものを除いてローカルPCから実行します。必要な設定値と
-実行コマンドは、配備先ごとの手順にまとめています。
+k3sへの配備は、Helmチャート [`setup/helm/koyorina`](setup/helm/koyorina) に一本化しています。
+k3s・ストレージ・入口・ノードのseccomp/AppArmorプロファイルなど、クラスタ側の基盤はチャートの外で用意します。
+必要な前提と実行コマンドは、配備先ごとの手順にまとめています。
 
 | 配備先 | 手順 |
 |---|---|
 | オンプレミスのk3s | [オンプレミスサーバ k3s への配備](docs/deployment/onprem-k3s.md) |
 | Google Compute Engine | [GCE への配備](docs/deployment/gce.md) |
 
-Ansibleのファイル構成や設定項目は[Ansibleの解説](setup/ansible/README.md)、
+おおまかな流れは次のとおりです（作業端末で実行します）。
+
+```sh
+make build-push && make pin                         # イメージを作り、digestをチャートへ反映
+cp setup/helm/koyorina-values.onprem.yaml.example setup/helm/koyorina-values.onprem.yaml
+cp setup/helm/koyorina-secrets.yaml.example setup/helm/koyorina-secrets.yaml
+# 2つのファイルに値を埋める
+make deploy VALUES=setup/helm/koyorina-values.onprem.yaml   # helm upgrade --install
+kubectl apply --server-side -f setup/helm/koyorina-secrets.yaml
+```
+
+イメージは、digestの代わりにバージョンのタグでも指定できます。
+3イメージに同じタグを付けてpushし、`make deploy` に `IMAGE_TAG` で渡します
+（valuesに `imageTag: v1.0.1` と書いてもかまいません）。
+
+```sh
+make build-push TAG=v1.0.1
+make deploy VALUES=setup/helm/koyorina-values.onprem.yaml IMAGE_TAG=v1.0.1
+```
+
+タグは版ごとに新しく付け、同じタグを上書きpushしないでください。
+生成・プレビューのPodは、イメージ名が変わったときだけ新しい版へ入れ替わります。
+
+DBマイグレーションと初期管理者の登録は、管理アプリの起動前に自動で行われます。
+配備ファイルの構成は[setupの説明](setup/README.md)を参照してください。
 ストレージ方式の選び方は[ストレージ構成](docs/deployment/storage.md)を参照してください。
 
 秘密情報と認証情報の扱いは[Secretの管理](docs/deployment/secrets.md)を参照してください。

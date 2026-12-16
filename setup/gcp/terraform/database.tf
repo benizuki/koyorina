@@ -122,8 +122,8 @@ resource "google_secret_manager_secret_iam_member" "nodes_database_url" {
 # DBに暗号化して保存するAPIキーの鍵(TENANT_SECRET_KEY)。DBと同じ寿命で持つ。
 # クラスタの中にしか無いと、クラスタを作り直した時点で鍵が変わり、Cloud SQLに
 # 残っている暗号化済みのAPIキーが開けなくなる。
-# 置き場だけをここで作り、値は deploy-app-gce.py が生成して入れる
-# （既存クラスタの鍵があればそれを上げる）。tfstateへ鍵を載せないため。
+# 置き場だけをここで作り、値は運用者が生成して入れ、同じ値をKubernetesの
+# <app>-tenant-secrets へ写す（docs/deployment/gce.md）。tfstateへ鍵を載せないため。
 resource "google_secret_manager_secret" "tenant_secret_key" {
   secret_id = "${var.name}-tenant-secret-key"
   replication {

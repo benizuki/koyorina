@@ -145,7 +145,7 @@ def test_the_guide_names_every_variable_the_tenant_provides():
 
 
 def controller_settings():
-    from backend.tests.test_gce_preview import IMAGE
+    from backend.tests.test_node_placement import IMAGE
     from backend.worker.preview_controller import ControllerSettings
     return ControllerSettings(token="x" * 40, image_registry="region-docker.pkg.dev/test-project/repo",
                               runtime_image=IMAGE)

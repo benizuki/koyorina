@@ -8,15 +8,14 @@ APIキー、サービスアカウント鍵、DB接続URL、セッション鍵な
 
 | 値 | 設定・保存先 |
 |---|---|
-| ドメイン、レジストリ | オンプレAnsibleは`setup/ansible/group_vars/onprem/local.yml`、GCE Ansibleは`group_vars/gce/local.yml`。手動配備は`setup/environments/dev.env`または`prod.env` |
-| GCPプロジェクトID | GCEは`terraform.tfvars`と`group_vars/gce/local.yml`。オンプレでVertex AIを使う場合は配備後にGUIで設定する |
-| Google OAuthクライアントID、初期管理者メール | オンプレは`ansible-playbook -e`または`group_vars/onprem/local.yml`。GCEは初回の`bootstrap-gce.py prepare`で対話入力する |
+| ドメイン、レジストリ | Helmのvalues（`setup/helm/koyorina-values.*.yaml`）。イメージのpush先は`setup/environments/<環境>.env`にも書く |
+| GCPプロジェクトID | GCEは`terraform.tfvars`とHelmのvaluesの`vertexProject`。オンプレでVertex AIを使う場合は配備後にGUIで設定する |
+| DB接続URL、セッション鍵、Google OAuthクライアントID、初期管理者メール、controller間トークン | `setup/helm/koyorina-secrets.yaml.example`をコピーして値を埋め、`kubectl apply --server-side`で投入する |
 | 生成AIのAPIキー | 配備後に「マスター管理 → システム設定 → 生成AIの設定」で登録する |
 | Vertex AI認証 | GUIからWorkload Identity連携を設定する。長期のサービスアカウント鍵は不要 |
 | `terraform.tfvars` | `terraform.tfvars.example`をコピーして作る。Git管理対象外 |
-| `terraform-outputs.json` | Terraformの出力から生成する。内部IPなどを含むためGit管理対象外 |
 
-`local.yml`、`*.env`、`terraform.tfvars`、`terraform-outputs.json`は
+`koyorina-values.*.yaml`、`koyorina-secrets*.yaml`、`*.env`、`terraform.tfvars`は
 [`.gitignore`](../../.gitignore)で除外している。公開前には`git status
 --ignored`も確認し、フォルダ全体をZIPで公開しない。
 
@@ -27,7 +26,7 @@ Gemini、Antigravity、OpenAI互換API、Claudeの設定はGUIから登録する
 返さない。生成エージェントで必要なキーはcontrollerが専用のKubernetes Secretへ
 同期し、PodへSecret参照として渡す。
 
-`forge_gemini_api_key`と`koyorina-gemini-api` Secretは、GUI設定前からGemini
+`koyorina-gemini-api` Secret（キー`GEMINI_API_KEY`）は、GUI設定前からGemini
 Developer APIを使う従来の環境変数経路でのみ使用する。通常の新規配備では設定せず、
 GUIから登録する。
 
@@ -42,21 +41,29 @@ Workload Identity連携の識別情報だけを保存し、サービスアカウ
 
 | 環境 | 正本と復旧方法 |
 |---|---|
-| GCE | Secret Managerの`koyorina-tenant-secret-key`が正本。配備時に`koyorina-tenant-secrets` Secretへ同期する |
-| オンプレ | 初回配備時に`koyorina-tenant-secrets` Secretへ自動生成する。DBを残してクラスタを作り直す場合に備え、運用者が安全な場所へバックアップする |
+| GCE | Secret Managerの`koyorina-tenant-secret-key`に保存した値を正本とし、`koyorina-tenant-secrets` Secretへ同じ値を投入する |
+| オンプレ | 初回配備時に運用者が生成して`koyorina-tenant-secrets` Secretへ投入する。DBを残してクラスタを作り直す場合に備え、安全な場所へバックアップする |
 
 オンプレで値をバックアップ・復元するときは、画面やログへ値を貼らず、アクセス権を
 限定した秘密管理基盤を使用する。
 
 ## Kubernetes Secret
 
-初期構築スクリプトはDB接続情報、セッション鍵、OAuth設定、controller間の認証トークンを
-Kubernetes Secretとして作成する。既存値と異なる場合は不用意に上書きせず停止する。
+HelmチャートはSecretを作らない。値をHelmのリリース履歴（`sh.helm.release.v1.*` Secret）へ
+残さないためである。DB接続情報、セッション鍵、OAuth設定、controller間の認証トークンは、
+運用者が[`setup/helm/koyorina-secrets.yaml.example`](../../setup/helm/koyorina-secrets.yaml.example)
+をコピーして値を埋め、Secretごとに投入する。
 
-Secretを作成・更新する処理では`kubectl create`または`kubectl replace`を使い、秘密を
-含むマニフェストに`kubectl apply`を使わない。`apply`は投入内容を
-`kubectl.kubernetes.io/last-applied-configuration`アノテーションへ複製するためである。
-通常のDeploymentやConfigMapなど、秘密を含まないマニフェストには`apply`を使用する。
+```sh
+kubectl apply --server-side -f setup/helm/koyorina-secrets.yaml
+```
+
+秘密を含むマニフェストへ、クライアント側の`kubectl apply`（`--server-side`なし）を使わない。
+`kubectl.kubernetes.io/last-applied-configuration`アノテーションへ、投入内容が複製されるためである。
+`--server-side`はこのアノテーションを残さない。`kubectl create`も使える。
+投入に使ったファイルは、適用後に安全な場所へ移すか消す。
+一度使い始めた値（特に`TENANT_SECRET_KEY`とcontroller間トークン）は、変えるときに両側をそろえる。
+Secretを変えてもPodは自動で再起動しないため、`kubectl rollout restart`で再起動する。
 
 Kubernetes Secretの値は暗号化ではなくbase64エンコードで保存される。Secretの参照権限、
 etcdとバックアップの保護、`kubectl get secret -o yaml`を実行できる運用者の範囲を制限する。

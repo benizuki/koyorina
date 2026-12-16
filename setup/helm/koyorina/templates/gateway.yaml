@@ -1,0 +1,97 @@
+{{- if .Values.gateway.enabled }}
+{{- $gw := .Values.gateway }}
+{{- if not $gw.loadBalancerIP }}{{ fail "gateway.loadBalancerIP を指定してください（MetalLBのプール内の未使用IP）" }}{{ end }}
+# オンプレの公開の入口。MetalLB・NGINX Gateway Fabric・cert-managerを前提にする
+# （チャートでは導入しない）。既存のGateway・証明書は変更しない。
+# GCEなどIngressで受ける構成では ingress.enabled を使い、こちらは無効のままにする。
+apiVersion: gateway.nginx.org/v1alpha2
+kind: NginxProxy
+metadata:
+  name: {{ .Release.Name }}
+  namespace: {{ .Release.Name }}
+spec:
+  ipFamily: ipv4
+  kubernetes:
+    service:
+      type: LoadBalancer
+      loadBalancerClass: {{ $gw.loadBalancerClass | quote }}
+      loadBalancerIP: {{ $gw.loadBalancerIP | quote }}
+      externalTrafficPolicy: Local
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: {{ .Release.Name }}
+  namespace: {{ .Release.Name }}
+spec:
+  # 証明書はこのGateway専用。他で使っているSecretを指さない。
+  secretName: {{ .Release.Name }}-tls
+  # 生成アプリは <id>.<domain> / <id>-dev.<domain> で配信する（管理画面と別オリジン）。
+  # ワイルドカードはDNS-01でしか取れない。
+  dnsNames: [{{ .Values.domain | quote }}, {{ printf "*.%s" .Values.domain | quote }}]
+  issuerRef:
+    name: {{ $gw.clusterIssuer | quote }}
+    kind: ClusterIssuer
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: {{ .Release.Name }}
+  namespace: {{ .Release.Name }}
+spec:
+  gatewayClassName: {{ $gw.className | quote }}
+  infrastructure:
+    labels:
+      app.kubernetes.io/part-of: {{ .Release.Name }}
+    parametersRef:
+      group: gateway.nginx.org
+      kind: NginxProxy
+      name: {{ .Release.Name }}
+  listeners:
+    {{- range $name, $host := dict "https" $.Values.domain "https-apps" (printf "*.%s" $.Values.domain) }}
+    - name: {{ $name }}
+      hostname: {{ $host | quote }}
+      port: 443
+      protocol: HTTPS
+      tls:
+        mode: Terminate
+        certificateRefs:
+          - {kind: Secret, name: {{ $.Release.Name }}-tls}
+      allowedRoutes:
+        namespaces: {from: Same}
+        kinds:
+          - {kind: HTTPRoute}
+    {{- end }}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: {{ .Release.Name }}
+  namespace: {{ .Release.Name }}
+spec:
+  parentRefs:
+    - {name: {{ .Release.Name }}, sectionName: https}
+    - {name: {{ .Release.Name }}, sectionName: https-apps}
+  hostnames: [{{ .Values.domain | quote }}, {{ printf "*.%s" .Values.domain | quote }}]
+  rules:
+    - matches:
+        - path: {type: PathPrefix, value: /}
+      backendRefs:
+        - {name: {{ .Release.Name }}, port: 80}
+---
+# 複数PDFはJSONのBase64化で15MiBより約3割大きくなる。
+# 実データの件数・個別・合計上限はアプリ側でも検証する。
+apiVersion: gateway.nginx.org/v1alpha1
+kind: ClientSettingsPolicy
+metadata:
+  name: {{ .Release.Name }}-upload
+  namespace: {{ .Release.Name }}
+spec:
+  targetRef:
+    group: gateway.networking.k8s.io
+    kind: HTTPRoute
+    name: {{ .Release.Name }}
+  body:
+    maxSize: 24m
+    timeout: 45s
+{{- end }}

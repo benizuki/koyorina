@@ -5,7 +5,7 @@
  * ままにする。有効にすると、その代わりにFilestoreを1つだけ作る。
  *
  * インスタンスは常にちょうど1つ。テナントやPVCの数に連動させない。
- * setup/ansible の storage ロールが csi-driver-nfs でこの1つの共有を
+ * csi-driver-nfs（docs/deployment/storage.md）でこの1つの共有を
  * PVCごとのサブディレクトリへ分割するので、PVCが何個・何Giになっても
  * Filestore側の費用は変わらない（2GiBの利用者PVCも、ただのディレクトリになる）。
  */

@@ -52,7 +52,7 @@ Artifact Registry（platform）の `repository_id`（= `var.name`、Terraform側
 - 各イメージにビルド ID と `latest` を付ける。  
 - 3本ともビルド後、`images` で push し、Cloud Build の結果に digest を記録する。  
 - seccomp プロファイルはイメージにしない。
-- setup/ansible のnode-profilesロールがノードへ置く。
+- `setup/node/seccomp/` のプロファイルを、各ノードへ手で置く（[GCEの手順](gce.md)）。
 
 任意のタグにする場合:
 

@@ -101,19 +101,19 @@ const commands = computed(() => {
   <v-card title="生成アプリのイメージ保存先">
     <v-card-text class="settings-flow">
       <p>オンプレ・GCEのどちらからでもArtifact Registryを利用できます。変更は次のビルドから適用し、公開中の版と過去の成果物は保持します。</p>
-      <v-alert v-if="state && !state.enabled" type="info">公開基盤をAnsibleで有効にしてから、接続確認とビルドを実行してください。</v-alert>
+      <v-alert v-if="state && !state.enabled" type="info">公開基盤をHelmの配備設定で有効にしてから、接続確認とビルドを実行してください。</v-alert>
       <v-alert v-if="error" type="error">{{ error }}</v-alert>
       <v-alert v-if="message" type="success">{{ message }}</v-alert>
       <v-select v-model="form.kind" label="保存先" :items="[{ title: '内部Registry', value: 'private', props: { disabled: state?.environment.kind !== 'private' } }, { title: 'Artifact Registry（WIF）', value: 'artifact', props: { disabled: composeRegistry } }]" />
       <template v-if="!artifact">
         <p v-if="composeRegistry" class="meta">Compose版はローカルRegistryを使います。接続先・ユーザー名・パスワードは空欄のままで利用できます。</p>
         <div class="settings-fields">
-          <v-text-field v-model="form.host" class="wide" label="内部Registryの接続先" :placeholder="state?.environment.host" hint="ホスト名:ポート。空欄ならAnsibleの接続設定を使用します。" persistent-hint />
+          <v-text-field v-model="form.host" class="wide" label="内部Registryの接続先" :placeholder="state?.environment.host" hint="ホスト名:ポート。空欄ならHelmの配備設定の接続先を使用します。" persistent-hint />
           <v-text-field v-model="form.username" label="ユーザー名" autocomplete="off" />
           <v-text-field v-model="form.password" type="password" label="パスワード" autocomplete="new-password" :hint="form.password_configured ? '登録済み。空欄なら保存済みのパスワードを保持します。' : '接続先を指定する場合は入力してください。'" persistent-hint />
         </div>
         <v-checkbox v-model="form.http" label="HTTPで接続する" />
-        <p v-if="!composeRegistry" class="meta">Registry側のユーザー・パスワード設定、ノードの名前解決、接続先への通信許可、保存領域はAnsibleで構成してください。HTTP接続の指定は、接続テスト・公開時に全ノードのPull設定へ自動反映します。接続先の変更はAnsibleの配備設定と揃えてください。ここでRegistryのユーザーは作成されません。</p>
+        <p v-if="!composeRegistry" class="meta">Registry側のユーザー・パスワード設定、ノードの名前解決、接続先への通信許可、保存領域はHelmの配備設定とクラスタ側で構成してください。HTTP接続の指定は、接続テスト・公開時に全ノードのPull設定へ自動反映します。接続先の変更はHelmの配備設定と揃えてください。ここでRegistryのユーザーは作成されません。</p>
       </template>
       <template v-else>
         <div class="settings-fields">

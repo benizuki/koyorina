@@ -32,7 +32,8 @@ until kubectl --context "$KUBE_CONTEXT" get --raw=/readyz >/dev/null 2>&1; do sl
 for target in "${AGENT_SSH[@]}"; do ssh "$target" "sudo systemctl start k3s-agent"; done
 kubectl --context "$KUBE_CONTEXT" wait node --all --for=condition=Ready --timeout=10m
 kubectl --context "$KUBE_CONTEXT" apply -f "$ROOT/contrib/observability/flannel-rollback-policy.yaml"
-ENV=dev KUBE_CONTEXT="$KUBE_CONTEXT" "$ROOT/setup/manifest/apply.sh"
+make -C "$ROOT" deploy KUBE_CONTEXT="$KUBE_CONTEXT" VALUES="${KOYORINA_VALUES:-$ROOT/setup/helm/koyorina-values.onprem.yaml}"
+# 次回のmake deployでも監査CAを使わないよう、valuesの auditCaConfigMap と networkPolicyMode も戻すこと。
 kubectl --context "$KUBE_CONTEXT" -n koyorina-codex patch configmap koyorina-codex-controller \
   --type merge -p '{"data":{"CONTROLLER_AUDIT_CA_CONFIGMAP":""}}'
 kubectl --context "$KUBE_CONTEXT" -n koyorina-codex rollout restart deployment/koyorina-codex-controller

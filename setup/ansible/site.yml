@@ -1,3 +1,0 @@
----
-- ansible.builtin.import_playbook: cluster.yml
-- ansible.builtin.import_playbook: platform.yml

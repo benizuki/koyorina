@@ -31,10 +31,47 @@ spec:
         runAsUser: 10001
         runAsGroup: 10001
         seccompProfile: {type: RuntimeDefault}
+      {{- $image := include "koyorina.image" (list . "app") }}
+      {{- if .Values.migration.enabled }}
+      # 新しいアプリは新しいDB列を前提にする。起動前に未適用のマイグレーションだけを
+      # 当て、初期管理者（runtime SecretのBOOTSTRAP_ADMIN_EMAIL）を登録する。
+      # 失敗すると新しいPodは起動せず、ローリング更新では旧Podが動き続ける。
+      # DBの起動前（初回のhelm install直後）は再試行で待つ。
+      initContainers:
+        - name: migrate
+          image: {{ $image | quote }}
+          imagePullPolicy: {{ ternary "IfNotPresent" "Always" (contains "@sha256:" $image) }}
+          # 実行イメージには alembic コマンドが無いので、python -m で呼ぶ。
+          command: [/bin/sh, -ec]
+          args:
+            - |
+              tries=0
+              until python -m alembic upgrade head; do
+                tries=$((tries + 1))
+                if [ "$tries" -ge {{ .Values.migration.retries }} ]; then
+                  echo 'migration: FAILED' >&2
+                  exit 1
+                fi
+                sleep 5
+              done
+              echo 'migration: OK'
+              python -m backend.bootstrap
+          securityContext:
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities: {drop: [ALL]}
+          envFrom:
+            - configMapRef: {name: {{ .Release.Name }}-config}
+            - secretRef: {name: {{ .Release.Name }}-runtime}
+          resources:
+            requests: {cpu: 100m, memory: 128Mi}
+            limits: {cpu: "1", memory: 512Mi}
+          volumeMounts:
+            - {name: tmp, mountPath: /tmp}
+      {{- end }}
       containers:
         - name: app
           # metadata-20260913-41: 生成アプリからメタデータサーバへ出られないようにする。
-          {{- $image := include "koyorina.image" (list . "app") }}
           image: {{ $image | quote }}
           imagePullPolicy: {{ ternary "IfNotPresent" "Always" (contains "@sha256:" $image) }}
           securityContext:

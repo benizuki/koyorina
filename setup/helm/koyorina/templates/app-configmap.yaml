@@ -13,7 +13,13 @@ data:
   # 規約をイメージ外から読ませるときだけ、マウント先を指す。
   # 空ならイメージ同梱（backend/conventions/）を使う。
   CONVENTIONS_ROOT: ""
-  # 生成アプリのイメージの置き場。private=クラスタ内のRegistry / artifact=Artifact Registry。
+  # 生成アプリのイメージの置き場。private=クラスタ内のRegistry / artifact=Artifact Registry /
+  # unconfigured=未設定。
   # 本番ではartifactにする。取り込んだイメージに脆弱性検査が付くため。
   APP_REGISTRY_KIND: {{ .Values.appRegistryKind | quote }}
+  # unconfigured=未設定（公開基盤を使うまでの初期状態）。privateで接続先が空なら、クラスタ内のServiceを使う。
+  {{- if eq .Values.appRegistryKind "private" }}
   APP_REGISTRY_HOST: {{ .Values.appRegistryHost | default (printf "registry.%s-registry.svc:5000" .Release.Name) | quote }}
+  {{- else }}
+  APP_REGISTRY_HOST: {{ .Values.appRegistryHost | default "" | quote }}
+  {{- end }}

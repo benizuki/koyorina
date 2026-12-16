@@ -283,14 +283,14 @@ class Controller:
         host = (registry or {}).get('host') or self.settings.registry_host
         http = (registry or {}).get('http', self.settings.registry_http)
         if host != self.settings.registry_host:
-            raise HTTPException(422, 'ノードのPull設定を変更できるのはAnsibleで配備した内部Registryです。接続先を変更する場合はAnsibleも更新してください。')
+            raise HTTPException(422, 'ノードのPull設定を変更できるのはHelmで配備した内部Registryです。接続先を変更する場合はHelmのvaluesも更新してください。')
         desired = {'host': host, 'http': http}
         await self.kube('PATCH', 'configmaps', TRANSPORT_CONFIG, body={'apiVersion': 'v1', 'kind': 'ConfigMap',
             'metadata': {'name': TRANSPORT_CONFIG}, 'data': {'transport': json.dumps(desired)}})
         for _ in range(15):
             daemon = await self.kube('GET', 'daemonsets', 'registry-node', group='apis/apps/v1')
             if not daemon:
-                raise HTTPException(422, 'Registryのノード同期基盤が未配備です。新しい本体イメージでAnsibleのsite.ymlを再適用してください。')
+                raise HTTPException(422, 'Registryのノード同期基盤が未配備です。新しい本体イメージでHelmチャートを再適用してください。')
             pods = await self.kube('GET', 'pods', query='?labelSelector=app%3D' + NODE_LABEL)
             nodes = {pod.get('spec', {}).get('nodeName') for pod in (pods or {}).get('items', [])
                      if not pod.get('metadata', {}).get('deletionTimestamp') and pod.get('spec', {}).get('nodeName')}
@@ -314,10 +314,10 @@ class Controller:
         try:
             if registry.kind == 'private':
                 if self.settings.registry_kind != 'private':
-                    return {'ok': False, 'message': '内部RegistryをAnsibleで構成してください。'}
+                    return {'ok': False, 'message': '内部RegistryをHelmの配備設定で構成してください。'}
                 if not registry.host:
                     await self.ensure_transport(registry.model_dump(exclude={'password'}))
-                    return {'ok': True, 'message': 'Ansibleの内部Registry設定を使用し、全ノードへのHTTP/TLS設定の反映を確認しました。'}
+                    return {'ok': True, 'message': 'Helmで配備した内部Registry設定を使用し、全ノードへのHTTP/TLS設定の反映を確認しました。'}
                 trust = ssl.create_default_context()
                 if not registry.http and self.settings.registry_ca_secret:
                     ca = await self.kube('GET', 'secrets', self.settings.registry_ca_secret)

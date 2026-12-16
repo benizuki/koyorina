@@ -869,7 +869,7 @@ def test_api_build_push_does_not_publish_and_manual_release_is_separate(sessions
     assert client.post(base + '/publication/release', json={'build_id': bid}).status_code == 409
     async def rejecting_call(settings, method, path, payload=None):
         if method == 'POST' and path.startswith('/projects/'):
-            raise HTTPException(422, 'Registryのノード同期基盤が未配備です。Ansibleを再適用してください。')
+            raise HTTPException(422, 'Registryのノード同期基盤が未配備です。新しい本体イメージでHelmチャートを再適用してください。')
         return await call(settings, method, path, payload)
     monkeypatch.setattr('backend.api.publication.call', rejecting_call)
     rejected = client.post(base + '/publication', json={'build_id': bid})

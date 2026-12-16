@@ -1,6 +1,0 @@
-apiVersion: v1
-kind: Namespace
-metadata:
-  name: ${APP_NAME}
-  labels:
-    app.kubernetes.io/part-of: ${APP_NAME}

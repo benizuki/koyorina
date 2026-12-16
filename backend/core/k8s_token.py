@@ -3,7 +3,7 @@
 Workload Identity 連携の audience は画面（システム設定）で変えられる。投影ボリュームだと
 audience が Pod の定義に固定されるので、TokenRequest API で都度取得する。
 必要な権限は、自分の ServiceAccount に対する serviceaccounts/token の create だけ
-（setup/manifest/app.yaml の Role で名前を限っている）。
+（setup/helm/koyorina/templates/app-rbac.yaml の Role で名前を限っている）。
 """
 from __future__ import annotations
 

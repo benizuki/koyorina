@@ -1,117 +1,197 @@
 # オンプレミスサーバ k3s への配備
 
-3台程度のマシン（サーバ1台 + エージェント数台）を用意する。OSは Ubuntu 等
-Debian系、または Rocky Linux 等 RHEL系（AppArmorは使えないため
-`CONTROLLER_APPARMOR_PROFILE` 相当は空のままになる）。
+Koyorinaのワークロードは、Helmチャート [`setup/helm/koyorina`](../../setup/helm/koyorina) だけで配備する。
+k3s・ストレージ・入口（Gateway）など、クラスタ側の基盤はチャートに含めない。
+基盤は「1. クラスタを用意する」の手順で先に用意しておく。
 
-## 1. イメージをビルド・push する
+3台程度のマシン（サーバ1台 + エージェント数台）を想定する。OSは Ubuntu 等の
+Debian系、または Rocky Linux 等のRHEL系。RHEL系にはAppArmorが無いため、AppArmorの
+設定は飛ばし、valuesの `apparmorProfile` も空のままにする。
+
+作業端末（ローカルPC）には `kubectl`、`helm`（v3.8以降）、`docker buildx`、`openssl` を用意する。
+
+## 1. クラスタを用意する（チャート外の前提）
+
+### 1-1. OSパッケージ
+
+全ノードに `curl` を入れる。NFSを使う場合は `nfs-common`（Debian系）または
+`nfs-utils`（RHEL系）も入れる。さらに、NFSv3のロックに必要な `rpc-statd` を常駐させる。
+これを省くと、NFSのPVCが `rpc.statd is not running` で失敗する。
+
+```sh
+# Debian系の例
+sudo apt-get install -y curl nfs-common apparmor-utils
+sudo ln -sf /usr/lib/systemd/system/rpc-statd.service \
+  /etc/systemd/system/multi-user.target.wants/rpc-statd.service
+sudo systemctl start rpc-statd
+```
+
+### 1-2. k3s
+
+k3sの公式手順で導入する。CNIにCiliumを使う場合は、サーバの導入時に内蔵Flannelと
+ネットワークポリシー制御を無効にしておく。
+
+```sh
+# サーバ（例: k3s-server-1）
+curl -sfL https://get.k3s.io | INSTALL_K3S_VERSION=v1.37.0+k3s1 sh -s - server \
+  --tls-san koyorina.example.com \
+  --flannel-backend=none --disable-network-policy \
+  --node-label workload=koyorina-server \
+  --write-kubeconfig-mode 0600
+sudo cat /var/lib/rancher/k3s/server/node-token   # agentの参加トークン
+
+# エージェント（各台）
+curl -sfL https://get.k3s.io | INSTALL_K3S_VERSION=v1.37.0+k3s1 \
+  K3S_URL=https://192.0.2.11:6443 K3S_TOKEN=<参加トークン> sh -s - agent \
+  --node-label workload=koyorina-agent
+```
+
+作業端末へ `/etc/rancher/k3s/k3s.yaml` を写す。`server:` の `127.0.0.1` はサーバのIPに
+書き換えてから、`kubectl get nodes` で全ノードがReadyであることを確かめる。
+
+agentノードを生成・プレビュー専用にしたい場合は、`--node-taint workload=koyorina-agent:NoSchedule`
+も付ける。その場合は、valuesで `agentToleration: true` にする。
+
+### 1-3. Cilium（任意）
+
+Flannelを無効にした場合は、Cilium CLIでCiliumとHubbleを導入する。
+
+```sh
+cilium install --version 1.20.2 \
+  --set kubeProxyReplacement=false --set operator.replicas=1 \
+  --set hubble.enabled=true --set hubble.relay.enabled=true --set hubble.ui.enabled=true \
+  --set k8sServiceHost=192.0.2.11 --set k8sServicePort=6443
+cilium status --wait
+```
+
+既存のFlannelクラスタをそのまま使う場合は、何もしなくてよい。
+生成Pod向けの通信監査（Hubbleの出力・Collector・画面用reader）は、
+[`contrib/observability`](../../contrib/observability/README.md) の手順で別に設定する。
+
+### 1-4. seccomp・AppArmorプロファイル（全ノード）
+
+生成ワーカーのCodex Bubblewrapは、専用のseccompプロファイルをノード上のファイルとして
+参照する。生成・プレビューPodが載りうる全ノードへ置く。
+
+```sh
+sudo install -d -m 0755 /var/lib/kubelet/seccomp/koyorina
+sudo install -m 0644 setup/node/seccomp/codex-bwrap-amd64-v2.json \
+  /var/lib/kubelet/seccomp/koyorina/codex-bwrap-amd64-v2.json
+```
+
+Debian系（AppArmorあり）では、mountを許すプロファイルも読み込む。
+読み込んだ場合は、valuesで `apparmorProfile: koyorina-codex-bwrap` を指定する。
+
+```sh
+sudo install -m 0644 setup/node/apparmor/koyorina-codex-bwrap /etc/apparmor.d/koyorina-codex-bwrap
+sudo apparmor_parser -r -W /etc/apparmor.d/koyorina-codex-bwrap
+```
+
+プロファイルの内容と検証方法は [`setup/node/seccomp/README.md`](../../setup/node/seccomp/README.md) にある。
+ノードを追加したときも、同じファイルを置く。
+
+### 1-5. ストレージ
+
+既定は、k3s内蔵の `local-path`（ノード固定のRWO）。この場合は追加の作業は不要。
+NFSやCephでRWXを使う場合は、[ストレージ構成](storage.md)の手順でStorageClassを用意する。
+
+### 1-6. 公開の入口
+
+既定の構成では、MetalLB・NGINX Gateway Fabric・cert-manager（DNS-01のClusterIssuer）を
+導入しておき、valuesの `gateway` で入口を作る。
+DNSは `<domain>` と `*.<domain>` の両方を、MetalLBで割り当てるIPへ向ける。
+生成アプリは `*.<domain>` で配信する。
+k3s同梱のTraefikで受ける場合は、代わりに `ingress.enabled: true` を使う。
+
+## 2. イメージをビルド・pushする
 
 ```sh
 cp setup/environments/example.env setup/environments/dev.env
-# dev.env のDOMAIN・REGISTRYを実際の値に書き換える
+# dev.env の REGISTRY を実際の値に書き換える
 
 make build-push
+make pin    # push済みのdigestを setup/helm/koyorina/values.yaml へ反映する
 ```
 
-## 2. Ansible で k3s とアプリを配備する
+## 3. valuesとSecretを用意する
 
 ```sh
-cd setup/ansible
-cp inventory/onprem.example.yml inventory/onprem.yml
-# inventory/onprem.yml をマシンのIP/ホスト名に合わせて編集する
-
-cp group_vars/onprem/local.example.yml group_vars/onprem/local.yml
-# local.yml のドメイン、レジストリ、IP、agent名を書き換える
+cp setup/helm/koyorina-values.onprem.yaml.example setup/helm/koyorina-values.onprem.yaml
+cp setup/helm/koyorina-secrets.yaml.example setup/helm/koyorina-secrets.yaml
+chmod 600 setup/helm/koyorina-secrets.yaml
 ```
 
-設定は次の順で読み込まれ、後にあるファイルの値が優先される。
+`koyorina-values.onprem.yaml` には、Chartの既定値との差分だけを書く。主な項目は次のとおり。
 
-| ファイル | 役割 | 編集 |
-|---|---|---|
-| `group_vars/all/defaults.yml` | 全環境共通の既定値 | 通常は編集しない |
-| `group_vars/onprem/defaults.yml` | オンプレ用の既定値と設定例 | 通常は編集しない |
-| `group_vars/onprem/local.yml` | 実際のドメインやレジストリなど、この環境固有の値 | 編集する。Git管理対象外 |
-| `inventory/onprem.yml` | 接続先サーバーのIP、ホスト名、SSHユーザー | 編集する。Git管理対象外 |
-
-`group_vars/onprem/local.yml`へ設定する主な項目は次のとおり。
-
-| パラメータ | 必要になる場合 | 設定内容 |
-|---|---|---|
-| `forge_domain` | 必須 | 公開するドメイン。例: `koyorina.example.com`。生成アプリは `*.koyorina.example.com` で配信するので、DNSはワイルドカードも同じIPへ向ける |
-| `forge_registry` | 必須 | 手順1でイメージをpushしたレジストリ |
-| `forge_metallb_ip` | Gatewayを公開する場合 | MetalLBから割り当てる未使用IP |
-| `forge_agent_node` | 既定の`local-path`を使う場合 | 生成・プレビューを配置するinventory上のagent名 |
-| `forge_google_oauth_client_id` | 初回構築 | Google OAuthのクライアントID |
-| `forge_bootstrap_admin_email` | 初回構築 | 最初の管理者として登録するメールアドレス |
-| `forge_cni` | CNIを変更する場合 | 新規構築は`cilium`、既存Flannelを使う場合は`flannel` |
-| `forge_k3s_version` | k3sの版を指定する場合 | 例: `v1.37.0+k3s1` |
-
-Geminiの接続方式、APIキー、Vertex AIのGCPプロジェクトは、配備後に
-「マスター管理 → システム設定 → 生成AIの設定 → Gemini」から設定する。
-`forge_gemini_api_backend`、`forge_gemini_api_key`、`forge_gcp_project`は環境変数による
-初期値をあらかじめ用意したい場合だけ使い、通常の初回配備では設定しなくてよい。
-
-ストレージは、利用環境に合う構成を1つ選ぶ。
-
-| 構成 | 適した環境 |
+| キー | 設定内容 |
 |---|---|
-| `local-path` | 生成・プレビューを1台のagentノードで実行する |
-| NFS | 複数のagentノードから同じデータを利用する |
-| 既存StorageClass | Cephなどの共有ストレージをすでに構築している |
+| `domain` | 公開するドメイン。例: `koyorina.example.com` |
+| `registry` | 手順2でpushしたレジストリ |
+| `imageTag` | 共通タグで配備する場合のタグ。空なら `make pin` のdigestを使う |
+| `gateway.loadBalancerIP` | MetalLBから割り当てる未使用IP |
+| `postgresql.enabled` | クラスタ内PostgreSQLを使う場合は `true` |
+| `nodeSelector` | local-pathの場合、生成・プレビューを置くagentノード（`kubernetes.io/hostname`） |
+| `storageClass` / `storageAccessMode` | 作業領域のStorageClassとアクセス方式 |
+| `apparmorProfile` | 手順1-4でAppArmorプロファイルを読み込んだ場合だけ `koyorina-codex-bwrap` |
 
-**既定の`local-path`**
+`koyorina-secrets.yaml` は、ファイル冒頭の説明に従って値を埋める。必須の値は次のとおり。
 
-```yaml
-forge_storage_mode: local-path
-forge_storage_class: local-path
-forge_storage_access_mode: ReadWriteOnce
-forge_agent_node: k3s-agent-2
-```
+- DBの接続URL
+- セッション鍵
+- Google OAuthクライアントID
+- 初期管理者のメールアドレス
+- controller間のトークン
 
-**NFSを複数ノードで共有**
+Geminiの接続方式・APIキー・Vertex AIのプロジェクトは、配備後に画面で設定する
+（マスター管理 → システム設定 → 生成AIの設定 → Gemini）。
 
-```yaml
-forge_storage_mode: nfs
-forge_storage_class: koyorina-nfs
-forge_storage_access_mode: ReadWriteMany
-forge_nfs_server: 192.0.2.20
-forge_nfs_share: forge
-```
-
-**既存のCephなどを利用**
-
-```yaml
-forge_storage_mode: external
-forge_storage_class: cephfs  # 既存のStorageClass名
-forge_storage_access_mode: ReadWriteMany
-forge_node_selector: {}
-```
-
-OAuthクライアントIDと初期管理者メールは、`local.yml`へ保存せず、下記のように
-`-e`で実行時に渡すこともできる。
+## 4. 配備する
 
 ```sh
-# Ansibleの追加部品を準備
-ansible-galaxy collection install -r requirements.yml -p ./collections
+make deploy VALUES=setup/helm/koyorina-values.onprem.yaml
+# 同じこと: helm upgrade --install koyorina setup/helm/koyorina \
+#   --namespace koyorina --create-namespace -f setup/helm/koyorina-values.onprem.yaml
 
-# k3sクラスタ、Cilium、ストレージなどの基盤
-ansible-playbook -i inventory/onprem.yml site.yml \
-  -e forge_google_oauth_client_id=xxxxx.apps.googleusercontent.com \
-  -e forge_bootstrap_admin_email=admin@example.com
+kubectl apply --server-side -f setup/helm/koyorina-secrets.yaml
 ```
 
-`setup/manifest/gateway.yaml` を認証・DB初期化の確認後に手で当てる
-（ルートREADMEのオンプレk3s手順を参照）。
+初回は、Secretを適用するまでPodが `CreateContainerConfigError` で待つ。適用後は自動で起動する。
+管理アプリのPodは、起動前にinitContainer `migrate` でDBマイグレーションを当て、初期管理者を登録する。
+PostgreSQLの起動が済むまでは、5秒おきに再試行する。
+`koyorina-secrets.yaml` は、適用後に安全な場所へ移すか消す。
 
-## 3. 確認する
+## 5. 確認する
 
 ```sh
 kubectl -n koyorina get pods
+kubectl -n koyorina logs deploy/koyorina -c migrate    # migration: OK と初期管理者の登録
 kubectl -n koyorina-codex get pods
+kubectl -n koyorina-preview get pods
 
 curl -sI https://<domain>/healthz
 ```
 
-詳しくは [`setup/ansible/README.md`](../../setup/ansible/README.md) の「配備ロジックの境界」を参照。
-既存の `setup/manifest/{provision,configure-codex,
-configure-gemini-api-key}.py` と `apply.sh` を Ansible がそのまま呼ぶ構成なので、Ansibleを使わずシェルスクリプトを実行することもできる。
+## 更新
+
+```sh
+make build-push && make pin
+make deploy VALUES=setup/helm/koyorina-values.onprem.yaml
+```
+
+digestの代わりに、バージョンのタグで配備することもできる。
+3イメージに同じタグを付けてpushし、`IMAGE_TAG` で渡す（valuesの `imageTag: v1.0.1` でもよい）。
+
+```sh
+make build-push TAG=v1.0.1
+make deploy VALUES=setup/helm/koyorina-values.onprem.yaml IMAGE_TAG=v1.0.1
+```
+
+タグは版ごとに新しく付け、同じタグを上書きpushしない。生成・プレビューのPodは、
+イメージ名が変わったときだけ新しい版へ入れ替わる。上書きすると、古い中身のまま残る。
+
+Chartが、管理アプリ・生成controller・プレビューcontrollerを1つのリリースとしてまとめて更新する。
+マイグレーションは、新しい管理アプリPodの起動前に流れる。失敗した場合は新しいPodが起動せず、
+旧Podが動き続ける。原因は `kubectl -n koyorina logs <新しいPod> -c migrate` で確認する。
+
+Secretだけを変えた場合は、Podが自動では再起動しない。
+`kubectl -n koyorina rollout restart deployment/koyorina` などで再起動する。

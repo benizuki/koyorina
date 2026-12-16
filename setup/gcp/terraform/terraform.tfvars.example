@@ -89,5 +89,5 @@ filestore_share_name  = "forge"
 filestore_peer_cidr   = "10.60.0.0/29"
 
 # ── k3sの参加トークン ───────────────────────────────────────
-# setup/ansibleは既定でSSH越しにサーバのトークンを直接読むので、通常はfalseのまま。
+# k3sの導入時にSSH越しにサーバのトークンを読む場合は、通常はfalseのまま。
 publish_join_token = false

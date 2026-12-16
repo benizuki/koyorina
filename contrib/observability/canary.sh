@@ -2,8 +2,10 @@
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
 KUBE_CONTEXT=${KUBE_CONTEXT:-default}
-IMAGE=$(python3 "$ROOT/setup/manifest/render.py" codex-controller.yaml | \
-  python3 -c 'import sys,yaml; ds=list(yaml.safe_load_all(sys.stdin)); print(next(x for x in ds if x and x.get("kind")=="ConfigMap")["data"]["CONTROLLER_AGENT_IMAGE"])')
+# Helmで配備済みの生成controllerが使っているagentイメージをそのまま使う。
+IMAGE=$(kubectl --context "$KUBE_CONTEXT" -n koyorina-codex get configmap koyorina-codex-controller \
+  -o jsonpath='{.data.CONTROLLER_AGENT_IMAGE}')
+[ -n "$IMAGE" ] || { echo "koyorina-codex-controller のagentイメージが見つかりません。先に make deploy してください。" >&2; exit 1; }
 cleanup() { kubectl --context "$KUBE_CONTEXT" -n koyorina-codex delete pod network-audit-canary --ignore-not-found --wait=false >/dev/null 2>&1 || true; }
 trap cleanup EXIT
 cleanup

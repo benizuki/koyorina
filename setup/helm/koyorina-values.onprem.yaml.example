@@ -1,0 +1,78 @@
+# オンプレのk3s向けvaluesの雛形。コピーして実際の値を埋める:
+#
+#   cp setup/helm/koyorina-values.onprem.yaml.example setup/helm/koyorina-values.onprem.yaml
+#
+# コミットしない（.gitignore済み）。Chartの既定値（setup/helm/koyorina/values.yaml）
+# との差分だけを書けばよい。ここに無いキーは既定値がそのまま使われる。
+#
+# 配備（リポジトリのルートで実行。手順は docs/deployment/onprem-k3s.md）:
+#   helm upgrade --install koyorina setup/helm/koyorina \
+#     --namespace koyorina --create-namespace \
+#     -f setup/helm/koyorina-values.onprem.yaml
+#
+# リリース名がそのままアプリ名（namespace・Deployment名の接頭辞）になる。
+# Secretは setup/helm/koyorina-secrets.yaml.example から作る。
+
+# 公開ドメイン。生成アプリは *.<domain> で配信するので、DNSはワイルドカードも同じIPへ向ける。
+domain: koyorina.example.com
+
+# make build-push でpushしたレジストリ（setup/environments/<環境>.env の REGISTRY）。
+registry: registry.example.com
+
+# 3イメージ（koyorina・koyorina-agent・koyorina-preview-runtime）に共通のタグ。
+# 空にすると setup/helm/koyorina/values.yaml の images.*.digest（make pin が更新）を使う。
+imageTag: ""
+
+# 公開の入口。MetalLB + NGINX Gateway Fabric + cert-manager を使う場合。
+gateway:
+  enabled: true
+  loadBalancerIP: 192.0.2.10   # MetalLBのプール内の未使用IP
+  clusterIssuer: letsencrypt-dns-prod
+# k3s同梱のTraefikで受ける場合は、gatewayの代わりにこちらを使う。
+# ingress:
+#   enabled: true
+#   className: traefik
+
+# クラスタ内のPostgreSQL。資格情報のSecretを先に作る。
+postgresql:
+  enabled: true
+
+# 生成・プレビューPodの置き場所と作業領域。
+# local-path（既定、ノード固定のRWO）では、生成とプレビューを同じノードへ固定する。
+nodeSelector:
+  kubernetes.io/hostname: k3s-agent-1
+storageClass: local-path
+storageAccessMode: ReadWriteOnce
+# NFSやCephFSなどRWXのStorageClassを使う場合（docs/deployment/storage.md）:
+# nodeSelector: {}
+# storageClass: koyorina-nfs
+# storageAccessMode: ReadWriteMany
+
+# agentノードに workload=koyorina-agent:NoSchedule のtaintを付けた場合はtrue。
+agentToleration: false
+
+# Debian系でbwrap用AppArmorプロファイル（setup/node/apparmor）をノードへ読み込んだ場合だけ指定する。
+# AppArmorの無いRHEL系では空のまま。
+apparmorProfile: ""
+
+# 生成アプリのイメージ置き場。公開基盤（docs/deployment/publication.md）を有効にするまでは未設定のままにする。
+appRegistryKind: unconfigured
+appRegistryHost: ""
+
+# Geminiの接続方式とAPIキーは、配備後に画面（システム設定 → 生成AIの設定 → Gemini）で設定する。
+
+# 依存パッケージの取得にプロキシを使う場合（README.mdの「プレビューの依存取得にプロキシを使う」）。
+#codexPackageProxy:
+#  secretName: codex-package-proxy
+#  egressCidrs:
+#    - "192.0.2.10/32"
+#  port: 8080
+#  noProxy:
+#    - ".corp.example.com"
+#
+#preview:
+#  packageProxy:
+#    secretName: preview-package-proxy
+#    egressCidrs: ["192.0.2.25/32"]  # 実際のプロキシIPに置き換える
+#    port: 3128
+#    noProxy: ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", ".internal.example.com"]

@@ -30,19 +30,17 @@ contrib/observability/config.local.sh
 setup/environments/*.env
 !setup/environments/example.env
 
-# setup/ansible の実行時生成物・秘密寄りの上書き・実インベントリ。
-setup/ansible/collections/
-setup/ansible/terraform-outputs.json
-setup/ansible/.kubeconfig-*
-setup/ansible/group_vars/*/local.yml
-setup/ansible/inventory/*.yml
-!setup/ansible/inventory/*.example.yml
-*.retry
+# 廃止したAnsible構成の手元ファイル（実インベントリ・local.yml・kubeconfig）を
+# 誤ってコミットしない。
+/setup/ansible/
 
 # 実際のドメイン・イメージdigest・GCPプロジェクトを書くため、コミットしない
 # （setup/helm/koyorina/values.yaml は開発向けの既定値のみを持つ）。
 setup/helm/koyorina-values.*.yaml
 !setup/helm/koyorina-values.*.yaml.example
+# Secretの実際の値。
+setup/helm/koyorina-secrets*.yaml
+!setup/helm/koyorina-secrets.yaml.example
 
 # 社内向けメモ・計画書など、GitHubへ公開しない資料。手元の参照用に置くだけ。
 /private/

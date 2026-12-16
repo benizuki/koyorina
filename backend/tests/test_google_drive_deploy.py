@@ -1,13 +1,12 @@
 """Googleドライブ連携の配備側の前提。生成アプリのバックエンドからKoyorina本体の内部APIへ届くこと、
 届くのはその内部APIだけであること。"""
-import re
 
 import yaml
 from fastapi.testclient import TestClient
 
 from backend.config.settings import Settings
 from backend.main import create_app
-from backend.tests.test_deployment_config import ROOT, helm_template, manifest
+from backend.tests.chart import ROOT, PUBLICATION, find, render
 
 INTERNAL = "koyorina.koyorina.svc"
 
@@ -24,39 +23,23 @@ def reaches_the_app(policy):
     return None
 
 
-def chart_document(template: str, name: str) -> dict:
-    """制御構造（{{- if }}）を含むチャートから、名前で1つのドキュメントだけを取り出して読む。"""
-    text = (ROOT / "setup/helm/koyorina/templates" / template).read_text()
-    part = next(piece for piece in text.split("\n---\n") if f"name: {name}" in piece)
-    part = "\n".join(line for line in part.splitlines() if not line.lstrip().startswith("{{-"))
-    return yaml.safe_load(re.sub(r"\{\{[^{}]*\}\}", "PLACEHOLDER", part))
-
-
 def test_preview_apps_can_reach_the_koyorina_app_but_still_not_the_metadata_server():
-    raw = next(d for d in manifest("preview.yaml") if d["kind"] == "NetworkPolicy"
-               and d["metadata"]["name"].endswith("-preview-apps"))
-    chart = chart_document("preview.yaml", "{{ .Release.Name }}-preview-apps")
-    assert reaches_the_app(raw) == ("koyorina", "koyorina")
-    assert reaches_the_app(chart) == ("PLACEHOLDER", "PLACEHOLDER")
-    for policy in (raw, chart):
-        wide = [t["ipBlock"] for rule in policy["spec"]["egress"] for t in rule.get("to", []) if "ipBlock" in t]
-        assert wide and all("169.254.0.0/16" in block["except"] for block in wide)
-
-
-def test_published_apps_can_reach_the_koyorina_app_too():
-    policy = chart_document("publication.yaml", "published-applications")
-    assert reaches_the_app(policy) == ("PLACEHOLDER", "PLACEHOLDER")
+    policy = find(render(), "NetworkPolicy", "koyorina-preview-apps")
+    assert reaches_the_app(policy) == ("koyorina", "koyorina")
     wide = [t["ipBlock"] for rule in policy["spec"]["egress"] for t in rule.get("to", []) if "ipBlock" in t]
     assert wide and all("169.254.0.0/16" in block["except"] for block in wide)
 
 
-def test_the_internal_url_is_passed_to_the_koyorina_app_by_both_deployment_paths():
-    raw = next(d for d in manifest("app.yaml") if d["kind"] == "ConfigMap")
-    assert raw["data"]["KOYORINA_INTERNAL_URL"] == INTERNAL.join(("http://", ""))
-    chart = next(d for d in helm_template("app-configmap.yaml") if d["kind"] == "ConfigMap")
-    assert "KOYORINA_INTERNAL_URL" in chart["data"]
-    template = (ROOT / "setup/helm/koyorina/templates/app-configmap.yaml").read_text()
-    assert 'printf "http://%s.%s.svc" .Release.Name .Release.Name' in template  # 既定はクラスタ内のService
+def test_published_apps_can_reach_the_koyorina_app_too():
+    policy = find(render(PUBLICATION), "NetworkPolicy", "published-applications")
+    assert reaches_the_app(policy) == ("koyorina", "koyorina")
+    wide = [t["ipBlock"] for rule in policy["spec"]["egress"] for t in rule.get("to", []) if "ipBlock" in t]
+    assert wide and all("169.254.0.0/16" in block["except"] for block in wide)
+
+
+def test_the_internal_url_is_passed_to_the_koyorina_app():
+    config = find(render(), "ConfigMap", "koyorina-config")
+    assert config["data"]["KOYORINA_INTERNAL_URL"] == INTERNAL.join(("http://", ""))  # 既定はクラスタ内のService
     assert "koyorinaInternalUrl" in yaml.safe_load((ROOT / "setup/helm/koyorina/values.yaml").read_text())
 
 

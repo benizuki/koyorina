@@ -1,7 +1,7 @@
 # 開発環境の生成AI通信監査
 
 既存の開発用k3sクラスタをFlannelからCiliumへ移行し、生成AI通信をHubbleで監査する
-ためのスクリプトです。新しくAnsibleでCiliumクラスタを構築する手順ではありません。
+ためのスクリプトです。新しくCiliumクラスタを構築する手順ではありません。
 
 主な動作は次のとおりです。
 
@@ -21,7 +21,7 @@
 - serverノードに`kubectl`、OpenSSL、curl、Python 3がある
 - serverノードから各agentへSSH接続でき、agent側でパスワードなし`sudo`を使える
 - Splunk HECのendpoint、token、TLS検証用CAを用意している
-- Koyorinaのイメージをbuild・pushし、マニフェストをdigest固定している
+- KoyorinaをHelmで配備済みで、`make deploy`で再配備できる（valuesファイルは`KOYORINA_VALUES`で指定。既定は`setup/helm/koyorina-values.onprem.yaml`）
 
 以下のコマンドはserverノード上のリポジトリルートで実行します。
 

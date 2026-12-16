@@ -6,7 +6,7 @@ import runpy
 import pytest
 
 
-PROFILE_DIR = Path(__file__).resolve().parents[2] / "setup/manifest/seccomp"
+PROFILE_DIR = Path(__file__).resolve().parents[2] / "setup/node/seccomp"
 # amd64はk3sのagentノード、arm64はDocker Compose版（Apple Silicon等）で使う。
 # compose は Docker Compose版の両アーキ共用（どちらかで要る規則を残す）。
 ARCHES = pytest.mark.parametrize("arch,scmp", [

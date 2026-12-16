@@ -270,7 +270,7 @@ async def build(project_id: UUID, payload: BuildInput, request: Request):
             and (kind != 'private' or host != settings.app_registry_host)):
         raise HTTPException(409, 'Compose版はローカルRegistryでビルドします。')
     if registry and registry.kind == 'private' and settings.app_registry_kind != 'private':
-        raise HTTPException(409, '内部RegistryをAnsibleで構成してください。')
+        raise HTTPException(409, '内部RegistryをHelmの配備設定で構成してください。')
     def reserve():
         with request.app.state.sessions() as db:
             locked = mutable(db, request, project.id)

@@ -190,16 +190,12 @@ def test_job_audit_event_excludes_prompt_specification_and_source(caplog, tmp_pa
 
 
 def test_production_cni_is_unchanged_and_legacy_policy_is_scoped():
-    """既定はlegacy(Cilium未導入のCNI向け)のまま。Ansible経由の本番はgroup_vars
-    （運用者ごとのlocal.ymlを含む）から値が決まるため、setup/environments/の
-    prod.envは前提にしない——ここでは「明示的に上書きしない限りlegacyのまま」
-    という既定値の安全側を検査する。"""
-    all_defaults = (ROOT / "setup/ansible/group_vars/all/defaults.yml").read_text()
-    assert "forge_network_policy_mode: legacy" in all_defaults
-    manifest = environments.render((ROOT / "setup/manifest/codex-controller.yaml").read_text(), "dev")
-    policies = [item for item in yaml.safe_load_all(manifest)
-                if item and item.get("kind") == "NetworkPolicy"]
-    public = next(item for item in policies if item["metadata"]["name"] == "codex-agent-codex-egress")
+    """既定はlegacy(Cilium未導入のCNI向け)のまま。明示的に上書きしない限り
+    legacyのままという、既定値の安全側を検査する。"""
+    from backend.tests.chart import find, render
+    values = yaml.safe_load((ROOT / "setup/helm/koyorina/values.yaml").read_text())
+    assert values["networkPolicyMode"] == "legacy"
+    public = find(render(), "NetworkPolicy", "codex-agent-codex-egress")
     expressions = public["spec"]["podSelector"]["matchExpressions"]
     assert {"key": "forge-network-policy", "operator": "In", "values": ["legacy"]} in expressions
 

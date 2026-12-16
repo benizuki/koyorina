@@ -1,0 +1,144 @@
+{{- if .Values.postgresql.enabled }}
+{{- $pg := .Values.postgresql }}
+# クラスタ内のPostgreSQL（オンプレ向け）。Cloud SQLなど外部DBを使う場合は
+# postgresql.enabled: false のまま、runtime SecretのDATABASE_URLで接続先を指す。
+#
+# 資格情報はチャートでは作らない。事前に次のSecretを用意する
+# （setup/helm/secrets.example.yaml）:
+#   postgres-admin  : password（スーパーユーザーpostgres）
+#   forge-db-login  : password（アプリが使う非特権ロールforge）
+# 初回起動時（データ領域が空のとき）だけ、ロールforgeとDB forgeを作る。
+# 既存のロール・パスワード・DBは作り直さない。
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: postgres-init
+  namespace: {{ .Release.Name }}
+data:
+  10-forge.sh: |
+    #!/bin/sh
+    set -eu
+    password="$(cat /run/db-login/password)"
+    # SQLへ埋め込むため、想定外の文字を含むパスワードは受け付けない。
+    case "$password" in
+      ''|*[!A-Za-z0-9_-]*) echo 'forge-db-login のpasswordは英数字・_・-だけにしてください。' >&2; exit 1 ;;
+    esac
+    psql -v ON_ERROR_STOP=1 --username postgres --dbname postgres <<SQL
+    CREATE ROLE forge LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE PASSWORD '$password';
+    CREATE DATABASE forge OWNER forge;
+    REVOKE ALL ON DATABASE forge FROM PUBLIC;
+    \connect forge
+    REVOKE CREATE ON SCHEMA public FROM PUBLIC;
+    SQL
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: postgres
+  namespace: {{ .Release.Name }}
+spec:
+  clusterIP: None
+  selector: {app: {{ .Release.Name }}-postgres}
+  ports:
+    - {name: postgres, port: 5432, targetPort: 5432}
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: postgres
+  namespace: {{ .Release.Name }}
+spec:
+  serviceName: postgres
+  replicas: 1
+  # 消しても保存領域は残す。取り違えて消したときに、業務データを失わないため。
+  persistentVolumeClaimRetentionPolicy:
+    whenDeleted: Retain
+    whenScaled: Retain
+  selector:
+    matchLabels: {app: {{ .Release.Name }}-postgres}
+  template:
+    metadata:
+      labels: {app: {{ .Release.Name }}-postgres}
+    spec:
+      automountServiceAccountToken: false
+      {{- with $pg.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        runAsUser: 999
+        runAsGroup: 999
+        fsGroup: 999
+        runAsNonRoot: true
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: postgres
+          image: {{ $pg.image | quote }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: {drop: [ALL]}
+          env:
+            - {name: PGDATA, value: /var/lib/postgresql/data/pgdata}
+            # パスワードは環境変数に置かず、ファイルで渡す。
+            - {name: POSTGRES_PASSWORD_FILE, value: /run/secrets/password}
+            - {name: POSTGRES_INITDB_ARGS, value: --auth-host=scram-sha-256}
+          ports:
+            - {name: postgres, containerPort: 5432}
+          resources:
+            requests: {cpu: 100m, memory: 256Mi}
+            limits: {cpu: "1", memory: 1Gi}
+          readinessProbe:
+            exec: {command: [pg_isready, -U, postgres]}
+          livenessProbe:
+            exec: {command: [pg_isready, -U, postgres]}
+            initialDelaySeconds: 30
+          startupProbe:
+            exec: {command: [pg_isready, -U, postgres]}
+            failureThreshold: 60
+            periodSeconds: 5
+          volumeMounts:
+            - {name: data, mountPath: /var/lib/postgresql/data}
+            - {name: admin-password, mountPath: /run/secrets, readOnly: true}
+            - {name: db-login, mountPath: /run/db-login, readOnly: true}
+            - {name: init, mountPath: /docker-entrypoint-initdb.d, readOnly: true}
+      volumes:
+        - name: admin-password
+          secret:
+            secretName: postgres-admin
+            defaultMode: 0440
+        - name: db-login
+          secret:
+            secretName: forge-db-login
+            defaultMode: 0440
+        - name: init
+          configMap:
+            name: postgres-init
+            defaultMode: 0555
+  volumeClaimTemplates:
+    - metadata: {name: data}
+      spec:
+        accessModes: [ReadWriteOnce]
+        storageClassName: {{ $pg.storageClass | default .Values.storageClass | quote }}
+        resources:
+          requests: {storage: {{ $pg.storageSize | quote }}}
+---
+# 繋げるのは管理アプリと、印を付けたPodだけ。
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: postgres-ingress
+  namespace: {{ .Release.Name }}
+spec:
+  podSelector:
+    matchLabels: {app: {{ .Release.Name }}-postgres}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels: {app: {{ .Release.Name }}}
+        - podSelector:
+            matchLabels:
+              {{ printf "%s/postgres-client" .Values.domain | quote }}: "true"
+      ports:
+        - {protocol: TCP, port: 5432}
+{{- end }}

@@ -1,3 +1,21 @@
+{{- /*
+  配備前の確認。クラスタへ接続しているとき（helm upgrade/install）だけ行い、
+  helm template では飛ばす。監査の前提が欠けたまま入れると、生成Podが起動しないか、
+  通信が全て拒否されて生成できなくなる。
+*/}}
+{{- $codexNamespace := printf "%s-codex" .Release.Name }}
+{{- if (lookup "v1" "Namespace" "" "kube-system") }}
+{{- if and .Values.auditCaConfigMap (not (lookup "v1" "ConfigMap" $codexNamespace .Values.auditCaConfigMap)) }}
+{{- fail (printf "設定された監査CA ConfigMap %s/%s がありません。TLS監査を使う場合は contrib/observability/configure-tls.sh を先に実行し、使わない場合は auditCaConfigMap を空にしてください。" $codexNamespace .Values.auditCaConfigMap) }}
+{{- end }}
+{{- if eq .Values.networkPolicyMode "cilium" }}
+{{- range $name := list "generation-agent-audited-egress" "codex-auth-audited-egress" }}
+{{- if not (lookup "cilium.io/v2" "CiliumNetworkPolicy" $codexNamespace $name) }}
+{{- fail (printf "networkPolicyMode=cilium ですが、生成Pod用CiliumNetworkPolicy %s/%s がありません。監査基盤を構築していない場合は networkPolicyMode=legacy にしてください。" $codexNamespace $name) }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end }}
 # エージェントPodへ渡す設定。
 apiVersion: v1
 kind: ConfigMap
@@ -22,7 +40,7 @@ data:
   CONTROLLER_AUDIT_LOG_REQUEST_CONTENT: {{ .Values.auditLogRequestContent | quote }}
   CONTROLLER_STORAGE_CLASS: {{ .Values.storageClass | quote }}
   # ノード固定型ストレージ(RWO)が既定。Filestore/NFS等のRWXクラスを作ったら
-  # ReadWriteManyへ切り替えられる（setup/ansibleのstorageロール参照）。
+  # ReadWriteManyへ切り替えられる（docs/deployment/storage.md参照）。
   CONTROLLER_STORAGE_ACCESS_MODE: {{ .Values.storageAccessMode | quote }}
   # GCEのagentノードにはtaint(workload=<APP_NAME>-agent:NoSchedule)がある。
   # オンプレでは空/falseのままでよい。

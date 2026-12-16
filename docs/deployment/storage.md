@@ -9,17 +9,19 @@
 ## すでにCeph等RWX対応のStorageClassがある場合
 
 CephFSのStorageClass（RWX対応）がすでにあるなら、Filestore/NFSは要らない。
-`setup/ansible` の `forge_storage_mode: external` を選ぶと、Ansibleは
-csi-driver-nfsのインストールもStorageClassの作成も行わず、指定した
-StorageClass名（例: `cephfs`）が実在することだけ確認する。
+Helmのvaluesで、そのStorageClass名を指定するだけでよい。
+指定する前に、`kubectl get storageclass cephfs` で実在を確かめておく。
+名前を間違えると、PVCがPendingのまま残る。
 
 ```yaml
-# setup/ansible/group_vars/onprem/defaults.yml 等
-forge_storage_mode: external
-forge_storage_class: cephfs
-forge_storage_access_mode: ReadWriteMany
-forge_node_selector: {}   # Cephはどのノードからもマウントできるのでノード固定は不要
+# setup/helm/koyorina-values.onprem.yaml
+storageClass: cephfs
+storageAccessMode: ReadWriteMany
+nodeSelector: {}   # Cephはどのノードからもマウントできるのでノード固定は不要
 ```
+
+Ceph RBD（公開アプリのデータ用など）を使う場合も、同じく考える。
+ceph-csiの公式Helmチャートで、RBD CSIとStorageClassをクラスタの基盤として先に用意しておく。
 
 以下の「プレビューのSQLiteだけは別扱い」「テナント分離との関係」は、
 ドライバがcsi-driver-nfsかCephかによらず同じように当てはまる（SQLiteの
@@ -32,10 +34,46 @@ Filestore/NFSに切り替えると、全PVCが **ReadWriteMany** になり、生
 プレビューPodがどのエージェントノードにもスケジュールできるようになる。
 複数エージェントで実際に負荷分散したい場合はこちらが要る。
 
-使用する場合は、`enable_filestore` を`true`に設定し、既定は `false`。
+GCEでは、Terraformの `enable_filestore` を `true` にする（既定は `false`）。
+オンプレでは、任意のNFSサーバ（`nfs-kernel-server` 等）を使える。
 
-オンプレでは任意のNFSサーバ(`nfs-kernel-server`等)のIPを指定するだけで、
-同じ`setup/ansible/roles/storage` が使える。
+NFS・Filestoreは、どちらも [csi-driver-nfs](https://github.com/kubernetes-csi/csi-driver-nfs) で構成する。
+csi-driver-nfsは、1つの共有をPVCごとのサブディレクトリへ分割する。
+導入はチャートの外で一度だけ行う。全ノードには `nfs-common`（RHEL系は `nfs-utils`）と、
+常駐する `rpc-statd` が要る（[オンプレの手順1-1](onprem-k3s.md#1-1-osパッケージ)）。
+
+```sh
+for f in rbac-csi-nfs.yaml csi-nfs-driverinfo.yaml csi-nfs-controller.yaml csi-nfs-node.yaml; do
+  kubectl apply -f "https://raw.githubusercontent.com/kubernetes-csi/csi-driver-nfs/v4.9.0/deploy/$f"
+done
+```
+
+続けて、StorageClassを作る。
+
+```yaml
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: koyorina-nfs
+provisioner: nfs.csi.k8s.io
+parameters:
+  server: "192.0.2.20"   # NFSサーバ、またはTerraformの filestore_ip
+  share: "/forge"        # 共有名、またはTerraformの filestore_share
+  subDir: "${pvc.metadata.namespace}/${pvc.metadata.name}"
+  mountPermissions: "0777"
+reclaimPolicy: Retain
+volumeBindingMode: Immediate
+mountOptions: [nfsvers=3, hard, noatime, nconnect=4]
+allowVolumeExpansion: false
+```
+
+Helmのvaluesでは、次のように指定する。
+
+```yaml
+storageClass: koyorina-nfs
+storageAccessMode: ReadWriteMany
+nodeSelector: {}   # GCEでagentだけに置く場合は {workload: koyorina-agent}
+```
 
 ## プレビューのSQLiteだけは別扱い
 

@@ -64,7 +64,8 @@ finish_migration() {
   python3 "$ROOT/contrib/observability/render.py" cilium-policy.yaml --environment dev | kubectl --context "$KUBE_CONTEXT" apply -f -
   # The previously deployed legacy policy permits public TCP/443. Cilium unions
   # all matching egress allows, so remove it before the deny-by-default canary.
-  # setup/manifest/apply.sh recreates the policy with the legacy-only selector.
+  # make deploy recreates the policy with the legacy-only selector.
+  # Set networkPolicyMode: cilium in the Helm values before running it.
   kubectl --context "$KUBE_CONTEXT" -n koyorina-codex delete networkpolicy \
     codex-agent-codex-egress --ignore-not-found
 
@@ -77,7 +78,7 @@ finish_migration() {
   "$ROOT/contrib/observability/canary.sh"
 
   echo "Koyorinaを再開します。"
-  ENV=dev KUBE_CONTEXT="$KUBE_CONTEXT" "$ROOT/setup/manifest/apply.sh"
+  make -C "$ROOT" deploy KUBE_CONTEXT="$KUBE_CONTEXT" VALUES="${KOYORINA_VALUES:-$ROOT/setup/helm/koyorina-values.onprem.yaml}"
   kubectl --context "$KUBE_CONTEXT" uncordon "${ALL_NODE_NAMES[@]}"
   kubectl --context "$KUBE_CONTEXT" get nodes
   echo "Ciliumへの移行が完了しました。バックアップ: $BACKUP"

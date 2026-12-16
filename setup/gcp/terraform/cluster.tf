@@ -2,7 +2,7 @@
  *
  * GKEではなくこちらにしたのは、費用と、いまの作りとの相性のため。
  * Codexのサンドボックス用seccompプロファイルはノードのファイルとして要る。
- * 自分のVMなら起動スクリプトで置くだけで済む（GKEでは配る仕掛けが要った）。
+ * 自分のVMなら setup/node/ のファイルを置くだけで済む（GKEでは配る仕掛けが要った）。
  *
  * 構成: サーバ1台（制御と管理アプリ）＋ エージェント（生成とプレビュー）。
  * 1台構成にもできる。その場合 agent_count = 0。
@@ -49,11 +49,11 @@ resource "google_project_iam_member" "agent_nodes" {
   member  = "serviceAccount:${google_service_account.agent_nodes.email}"
 }
 
-# エージェントがサーバへ参加するための合言葉。setup/ansibleは既定でSSH越しに
-# サーバの /var/lib/rancher/k3s/server/node-token を直接読むので、これは
-# 通常不要（publish_join_token=falseのまま）。VMからGCP外へトークンを一切
-# 出したくない、あるいはAnsibleの実行元からサーバへSSHできない構成のときだけ
-# publish_join_token=true にする。
+# エージェントがサーバへ参加するための合言葉。k3sの導入時にサーバの
+# /var/lib/rancher/k3s/server/node-token をSSH越しに読んで渡せば、これは
+# 通常不要（publish_join_token=falseのまま）。サーバからトークンを手元へ
+# 持ち出したくない構成のときだけ publish_join_token=true にし、各agentで
+# Secret Managerから読む（docs/deployment/gce.md）。
 resource "google_secret_manager_secret" "join_token" {
   count     = var.publish_join_token ? 1 : 0
   secret_id = "${var.name}-k3s-join-token"
@@ -108,8 +108,8 @@ resource "google_compute_instance" "server" {
     # OS Loginで入る。鍵をプロジェクトに配らない。
     enable-oslogin = "TRUE"
   }
-  # k3sの導入・seccomp/AppArmorの配置は setup/ansible が担う
-  # （roles/k3s-server, roles/node-profiles）。TerraformはVMを作るだけ。
+  # k3sの導入・seccompプロファイルの配置は、VM作成後に手で行う
+  # （docs/deployment/gce.md）。TerraformはVMを作るだけ。
 
   service_account {
     email  = google_service_account.nodes.email
@@ -160,8 +160,8 @@ resource "google_compute_instance" "agent" {
   metadata = {
     enable-oslogin = "TRUE"
   }
-  # k3sの導入・seccomp/AppArmorの配置・ディスクのmkfs/mountは setup/ansible が
-  # 担う（roles/k3s-agent, roles/node-profiles, roles/storage）。作業領域の
+  # k3sの導入・seccompプロファイルの配置・ディスクのmkfs/mountは、VM作成後に
+  # 手で行う（docs/deployment/gce.md）。作業領域の
   # ディスクは enable_filestore=false のとき1台目にだけ付く
   # （google_compute_attached_disk.workspaces参照）。
 

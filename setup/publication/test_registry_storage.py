@@ -107,7 +107,7 @@ def test_build_jobs_can_reach_http_package_mirrors():
     assert {port['port'] for port in public['ports']} == {80, 443}
 
 
-def test_publication_starts_without_ansible_registry_selection():
+def test_publication_starts_without_a_registry_selection_in_values():
     result = render(template='publication.yaml', **{
         'publication.internalRegistry.enabled': 'false',
         'appRegistryKind': 'unconfigured', 'appRegistryHost': '', 'publication.registryCidr': ''})

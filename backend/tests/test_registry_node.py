@@ -55,7 +55,7 @@ def test_unsupported_config_and_symlinks_are_rejected(tmp_path):
         render_hosts('', '../docker.io', True)
 
 
-def test_publication_applies_ui_transport_not_ansible_default():
+def test_publication_applies_ui_transport_not_the_deployed_default():
     async def check():
         c = FakeController(registry_http=False)
         await c.ensure_transport({'kind': 'private', 'host': HOST, 'http': True})

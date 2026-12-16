@@ -4,110 +4,66 @@ import re
 import subprocess
 import yaml
 
+from backend.tests.chart import find, render
+
 ROOT = Path(__file__).resolve().parents[2]
-
-_spec = importlib.util.spec_from_file_location(
-    "forge_environments", ROOT / "setup/environments/load.py")
-environments = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(environments)
-VALUES = environments.values()
+CHART_VALUES = yaml.safe_load((ROOT / "setup/helm/koyorina/values.yaml").read_text())
 
 
-def manifest(name):
-    """マニフェストはテンプレート。埋めた形で確かめる。"""
-    text = environments.render((ROOT / "setup/manifest" / name).read_text(), environments.DEFAULT)
-    return [document for document in yaml.safe_load_all(text) if document]
-
-
-def helm_template(name):
-    """setup/helm/koyorinaのテンプレートはGo templateで、{{ }}が有効なYAMLを
-    壊す（例: `name: {{ .Release.Name }}-codex` はYAMLのflow mappingと解釈
-    されて構文エラーになる）。`helm template`に依存せず、このリポジトリの
-    テンプレートが使っている範囲（`{{ ... }}`によるインライン置換のみで、
-    `{{- if/end }}`のような行レベルの制御構造は使っていない）を前提に、
-    置換だけ済ませてから読む。制御構造を足したらこの前提が崩れるので、
-    そのときはこの関数ごと見直す。"""
-    text = (ROOT / "setup/helm/koyorina/templates" / name).read_text()
-    text = re.sub(r"\{\{[^{}]*\}\}", "PLACEHOLDER", text)
-    return [document for document in yaml.safe_load_all(text) if document]
-
-
-
-
-
-
-
-def test_agent_settings_live_in_the_manifest_not_only_in_the_cluster():
-    """設定はマニフェストが持つ。適用のたびにVertexの設定が消えると、Gemini経路が落ちる。"""
-    documents = manifest("codex-controller.yaml")
-    configmap = next(d for d in documents if d["kind"] == "ConfigMap")
-    assert configmap["data"]["CONTROLLER_VERTEX_PROJECT"] == VALUES["GCP_PROJECT"]
+def test_agent_settings_live_in_the_chart_not_only_in_the_cluster():
+    """設定はチャートが持つ。適用のたびにVertexの設定が消えると、Gemini経路が落ちる。"""
+    configmap = find(render(), "ConfigMap", "koyorina-codex-controller")
+    assert configmap["data"]["CONTROLLER_VERTEX_PROJECT"] == CHART_VALUES["vertexProject"]
     assert configmap["data"]["CONTROLLER_VERTEX_LOCATION"] == "global"
-    assert configmap["data"]["CONTROLLER_GEMINI_API_BACKEND"] == VALUES["GEMINI_API_BACKEND"]
-    # 差し込むのはイメージだけ。ConfigMapを組み立て直すと、また同じ事故になる。
-    script = (ROOT / "setup/manifest/configure-codex.py").read_text()
-    assert '"data": {"CONTROLLER_AGENT_IMAGE"' not in script
-    # A deployment host may contain setup/ only. backend is needed solely when
-    # reconciling workers that actually exist, and its absence must not stop apply.
-    guard = 'if items and not backend_controller.is_file():'
-    assert guard in script
-    assert script.index(guard) < script.index("from backend.worker.controller import")
-    assert 'items = []' in script[script.index(guard):script.index("from backend.worker.controller import")]
-    assert "Podは削除しません" in script
+    assert configmap["data"]["CONTROLLER_GEMINI_API_BACKEND"] == CHART_VALUES["geminiApiBackend"]
+    # envFromのConfigMapだけが変わった場合も、常駐Podへ新しい値を取り込む。
+    for name in ("koyorina", "koyorina-codex-controller"):
+        deployment = find(render(), "Deployment", name)
+        assert "koyorina/config-sha256" in deployment["spec"]["template"]["metadata"]["annotations"]
+    changed = find(render((("vertexProject", "another-project"),)), "Deployment", "koyorina-codex-controller")
+    assert (changed["spec"]["template"]["metadata"]["annotations"]
+            != find(render(), "Deployment", "koyorina-codex-controller")["spec"]["template"]["metadata"]["annotations"])
 
 
-def test_gemini_api_key_helper_never_uses_apply_or_prints_the_key():
-    """Secret値をlast-applied annotationや標準出力へ残さない。"""
-    script = (ROOT / "setup/manifest/configure-gemini-api-key.py").read_text()
-    assert '"replace", "-f", "-"' in script and '"create", "-f", "-"' in script
-    assert '"apply", "-f", "-"' not in script
-    assert "print(api_key)" not in script
+def test_codex_preflight_checks_run_only_against_a_cluster():
+    """監査CAやCiliumポリシーが無いまま入れると、生成Podが動かない。
+
+    確認はクラスタへ接続しているとき（helm upgrade/install）だけ行う。
+    helm template（接続なし）では飛ばし、描画だけは通す。
+    """
+    template = (ROOT / "setup/helm/koyorina/templates/codex-controller-configmap.yaml").read_text()
+    assert '(lookup "v1" "Namespace" "" "kube-system")' in template
+    assert "監査CA ConfigMap" in template
+    for name in ("generation-agent-audited-egress", "codex-auth-audited-egress"):
+        assert name in template
+    render((("networkPolicyMode", "cilium"), ("auditCaConfigMap", "audit-ca")))
 
 
-def test_the_agent_image_is_pinned_in_the_manifest_too():
-    """agentはマニフェストに書いてある値で当てる。
+def test_the_agent_image_is_pinned_in_the_chart_too():
+    """agentはチャートに書いてある値で当てる。
 
     以前はクラスタにいま入っているものを引き継いでいたため、引数を書かない限り
     agentだけ何度applyしても更新されなかった。エラーは出ず、古い版が動き続ける。
     """
-    configmap = next(d for d in manifest("codex-controller.yaml") if d["kind"] == "ConfigMap")
+    configmap = find(render(), "ConfigMap", "koyorina-codex-controller")
     assert re.fullmatch(r"[^\s]+/koyorina-agent@sha256:[0-9a-f]{64}",
                         configmap["data"]["CONTROLLER_AGENT_IMAGE"])
-    script = (ROOT / "setup/manifest/apply.sh").read_text()
-    # アプリ名は${APP_NAME}変数なので、直書きの"koyorina-agent"ではなく、
-    # そのagent版のdigestを拾う仕組みがあることを見る。
-    assert "-agent@sha256" in script and "APP_NAME" in script
-    assert "jsonpath='{.data.CONTROLLER_AGENT_IMAGE}'" not in script
     # 差し替えは本体と同じ道具で行う。
     assert "$(APP_NAME)-agent" in (ROOT / "Makefile").read_text()
 
 
-def test_the_migration_job_is_documented_as_created_not_applied():
-    """generateName のJobは apply できない。テンプレートなので埋めてからでないと当たらない。
-
-    手順に素の kubectl apply が書いてあると、その場で止まる。実際に一度止まった。
-    今は手順書に手作業を書かず、apply.sh が埋めたものを create する。
-    """
-    migrate = (ROOT / "setup/manifest/migrate.yaml").read_text()
-    assert "generateName:" in migrate and "${REGISTRY}" in migrate
-    script = (ROOT / "setup/manifest/apply.sh").read_text()
-    assert 'create -f "$RENDERED/migrate.yaml"' in script
-    for doc in (ROOT / "setup/README.md", ROOT / "README.md", *(ROOT / "docs").rglob("*.md")):
-        assert "apply -f setup/manifest/migrate.yaml" not in doc.read_text(), doc
-
-
-def test_configure_codex_does_not_name_an_obsolete_migration():
-    """現在のheadは進み続けるため、固定番号0002を配備のたびに案内しない。"""
-    script = (ROOT / "setup/manifest/configure-codex.py").read_text()
-    assert "Run migration 0002" not in script
-
-
-def test_every_manifest_pins_the_same_application_image():
-    """版がばらけると、どれがいま動いているのか誰にも分からなくなる。"""
-    pinned = set(re.findall(r"\$\{APP_NAME\}@(sha256:[0-9a-f]{64})",
-                            "\n".join(path.read_text() for path in
-                                      sorted((ROOT / "setup/manifest").glob("*.yaml")))))
-    assert len(pinned) == 1, pinned
+def test_documents_point_only_to_the_helm_deployment():
+    """削除した配備経路（Ansible・生マニフェスト・GCE専用スクリプト）へ案内しない。"""
+    removed = ("setup/ansible", "setup/manifest", "setup/gcp/k8s", "apply.sh",
+               "ansible-playbook", "bootstrap-gce", "deploy-app-gce")
+    documents = (ROOT / "setup/README.md", ROOT / "README.md", ROOT / "docker/README.md",
+                 *(ROOT / "docs").rglob("*.md"), *(ROOT / "contrib").rglob("*.md"))
+    for document in documents:
+        text = document.read_text()
+        for word in removed:
+            assert word not in text, (document, word)
+    procedure = (ROOT / "docs/deployment/onprem-k3s.md").read_text()
+    assert "make deploy" in procedure and "kubectl apply --server-side" in procedure
 
 
 def test_pushing_without_repinning_is_called_out():
@@ -115,47 +71,12 @@ def test_pushing_without_repinning_is_called_out():
 
     黙って通ると原因に辿り着けないので、道具と注意書きの両方を用意しておく。
     """
-    assert (ROOT / "setup/manifest/pin.py").is_file()
+    assert (ROOT / "setup/helm/pin.py").is_file()
     makefile = (ROOT / "Makefile").read_text()
-    assert "\npin:" in makefile and "setup/manifest/pin.py" in makefile
-    # 注意書きは make help（配備の流れの説明）と apply.sh（当てる直前）に置く。
-    assert "make build-push && make pin && setup/manifest/apply.sh" in makefile
-    assert "make pin" in (ROOT / "setup/manifest/apply.sh").read_text()
-
-
-def test_apply_script_covers_every_place_the_image_is_used():
-    """1か所ずつ当てると、必ずどこかが古いまま残る。まとめて当てる経路を用意する。"""
-    script = (ROOT / "setup/manifest/apply.sh").read_text()
-    subprocess.run(["sh", "-n", str(ROOT / "setup/manifest/apply.sh")], check=True)
-    # テンプレートを埋めたものを当てる。素のファイルを直接 kubectl へ渡さない。
-    for target in ("render.py", "app.yaml", "preview.yaml", "configure-codex.py"):
-        assert target in script
-    assert "kubectl apply -f setup/manifest/" not in script
-    # プレビューのコントローラも管理アプリと同じイメージで動く。置き去りにしない。
-    preview = manifest("preview.yaml")
-    images = [container["image"] for document in preview if document["kind"] == "Deployment"
-              for container in document["spec"]["template"]["spec"]["containers"]]
-    assert images and all("@sha256:" in image for image in images)
-    # envFromのConfigMapだけが変わった場合も、常駐Podへ新しい値を取り込む。
-    for deployment in ("deployment/$APP_NAME", "deployment/$APP_NAME-preview-controller",
-                       "deployment/$APP_NAME-codex-controller"):
-        assert f'rollout restart "{deployment}"' in script
-    # DBを先に更新し、成功した場合だけ新しいアプリへ切り替える。
-    migration = script.index('create -f "$RENDERED/migrate.yaml"')
-    application = script.index('apply -f "$RENDERED/app.yaml"')
-    assert migration < application
-    assert 'wait --for=condition=complete "$MIGRATION_JOB"' in script
-
-
-def test_configure_codex_rejects_a_missing_audit_ca_and_replaces_pending_workers():
-    script = (ROOT / "setup/manifest/configure-codex.py").read_text()
-    assert "CONTROLLER_AUDIT_CA_CONFIGMAP" in script
-    assert "設定された監査CA ConfigMap" in script
-    assert 'item.get("status", {}).get("phase") != "Running"' in script
-    assert "replaced non-running agent pod" in script
-    assert "NETWORK_POLICY_MODE=cilium ですが" in script
-    assert "generation-agent-audited-egress" in script
-    assert "codex-auth-audited-egress" in script
+    assert "\npin:" in makefile and "setup/helm/pin.py" in makefile
+    assert "\ndeploy:" in makefile and "helm upgrade --install" in makefile
+    # 注意書きは make help（配備の流れの説明）に置く。
+    assert "make build-push && make pin && make deploy" in makefile
 
 
 def test_preview_runtime_installs_google_requests_transport_for_every_app():
@@ -190,27 +111,33 @@ def test_preview_finishes_the_first_frontend_build_before_starting_servers():
     assert initial < backend < frontend
 
 
-def test_setup_folder_holds_every_manifest_we_apply():
+def test_setup_folder_holds_everything_we_deploy():
     """配備に要るものはsetup配下にまとめる。散らばると、当て忘れが起きる。
 
-    k3sの導入(旧 setup/gcp/terraform/startup/*.sh)は setup/ansible へ移した。
+    配備の経路はHelmチャートだけ。ノードへ置くプロファイルは setup/node に置く。
     """
-    for path in ("setup/README.md", "setup/manifest/apply.sh", "setup/manifest/app.yaml",
-                 "setup/manifest/registry.yaml", "setup/gcp/terraform/main.tf",
-                 "setup/gcp/terraform/cluster.tf", "setup/ansible/site.yml",
-                 "setup/ansible/roles/node-profiles/tasks/main.yml",
-                 "setup/gcp/k8s/app-config.yaml"):
+    for path in ("setup/README.md", "setup/helm/koyorina/Chart.yaml",
+                 "setup/helm/koyorina/values.yaml", "setup/helm/pin.py",
+                 "setup/helm/koyorina-secrets.yaml.example",
+                 "setup/helm/koyorina-values.onprem.yaml.example",
+                 "setup/helm/koyorina-values.gce.yaml.example",
+                 "setup/node/seccomp/codex-bwrap-amd64-v2.json",
+                 "setup/gcp/terraform/main.tf", "setup/gcp/terraform/cluster.tf"):
         assert (ROOT / path).is_file(), path
-    assert not (ROOT / "deploy").exists()  # 旧い置き場は残さない
-    assert not (ROOT / "setup/gcp/terraform/startup").exists()
+    for path in ("deploy", "setup/gcp/terraform/startup", "setup/manifest", "setup/gcp/k8s"):
+        assert not (ROOT / path).exists(), path
+    # setup/ansible は運用者の手元の設定（Git管理外）だけが残りうる。履歴には入れない。
+    tracked = subprocess.run(["git", "ls-files", "setup/ansible"], cwd=ROOT,
+                             capture_output=True, text=True, check=True).stdout
+    assert tracked == ""
 
 
 def test_the_app_reads_the_cluster_but_cannot_change_it():
     """状態表示のために与えるのは読み取りだけ。作成・削除を与えない。"""
-    documents = manifest("app.yaml")
-    roles = [d for d in documents if d["kind"] == "Role"]
+    documents = render()
+    roles = [d for d in documents if d["kind"] == "Role" and d["metadata"]["name"] == "koyorina-viewer"]
     assert roles, "読み取り用のRoleが無い"
-    assert all(any("pods/log" in rule["resources"] for rule in role["rules"]) for role in roles)
+    assert any(any("pods/log" in rule["resources"] for rule in role["rules"]) for role in roles)
     for role in roles:
         for rule in role["rules"]:
             if rule["resources"] == ["serviceaccounts/token"]:
@@ -219,44 +146,35 @@ def test_the_app_reads_the_cluster_but_cannot_change_it():
                 assert rule["verbs"] == ["create"] and rule["resourceNames"] == ["koyorina-viewer"], rule
                 continue
             assert set(rule["verbs"]) <= {"get", "list"}, rule
-    deployment = next(d for d in documents if d["kind"] == "Deployment")
-    spec = deployment["spec"]["template"]["spec"]
-    assert spec["serviceAccountName"] == "koyorina-viewer"
+    deployment = find(documents, "Deployment", "koyorina", "koyorina")
+    assert deployment["spec"]["template"]["spec"]["serviceAccountName"] == "koyorina-viewer"
 
 
 def test_generated_application_images_stay_inside_the_cluster():
-    """開発クラスタのレジストリは外へ出さない。
-
-    本番はArtifact Registry（同じGCPプロジェクト内・脆弱性検査つき）を使うので、
-    クラスタ内レジストリは開発の private 経路だけの話になる。
-    """
-    documents = manifest("registry.yaml")
-    service = next(d for d in documents if d["kind"] == "Service")
-    assert service["spec"].get("type", "ClusterIP") == "ClusterIP"
-    policy = next(d for d in documents if d["kind"] == "NetworkPolicy")
-    assert policy["spec"]["egress"] == []  # 外へは出さない
-
-
-def test_production_uses_artifact_registry_not_an_in_cluster_one():
-    """本番の置き場はArtifact Registry。クラスタ内レジストリの定義を持たない。"""
-    config = next(d for d in yaml.safe_load_all((ROOT / "setup/gcp/k8s/app-config.yaml").read_text()) if d)
-    assert config["data"]["APP_REGISTRY_KIND"] == "artifact"
-    assert not (ROOT / "setup/gcp/k8s/registry.yaml").exists()
+    """クラスタ内レジストリは外へ出さない。"""
+    from backend.tests.chart import PUBLICATION
+    documents = render(PUBLICATION)
+    policy = find(documents, "NetworkPolicy", "registry-no-egress", "koyorina-registry")
+    assert policy["spec"]["podSelector"] == {}
+    assert "Egress" in policy["spec"]["policyTypes"]
+    assert not policy["spec"].get("egress")  # 外へは出さない
 
 
 def test_application_image_registry_is_configurable():
-    """イメージの置き場は環境変数で選ぶ。本番はArtifact Registryで脆弱性検査を付ける。"""
+    """イメージの置き場は設定で選ぶ。本番はArtifact Registryで脆弱性検査を付ける。"""
     from backend.domain import app_images
-    development = yaml.safe_load((ROOT / "setup/gcp/k8s/app-config.yaml").read_text())
-    production_host = development["data"]["APP_REGISTRY_HOST"]
-    assert development["data"]["APP_REGISTRY_KIND"] == "artifact"
-    app_images.validate("artifact", production_host)
-    assert app_images.describe("artifact", production_host, scanning_enabled=True)["vulnerability_scanning"] is True
+    gce = yaml.safe_load((ROOT / "setup/helm/koyorina-values.gce.yaml.example").read_text())
+    assert gce["appRegistryKind"] == "artifact"
+    app_images.validate("artifact", gce["appRegistryHost"])
+    assert app_images.describe("artifact", gce["appRegistryHost"], scanning_enabled=True)["vulnerability_scanning"] is True
+    config = find(render(files=("setup/helm/koyorina-values.gce.yaml.example",)), "ConfigMap", "koyorina-config")
+    assert config["data"]["APP_REGISTRY_KIND"] == "artifact"
+    assert config["data"]["APP_REGISTRY_HOST"] == gce["appRegistryHost"]
 
-    k3s = next(d for d in manifest("app.yaml") if d["kind"] == "ConfigMap")
     # オンプレは初期状態では未設定。内部Registryを選ぶと公開基盤の値が反映される。
-    assert k3s["data"]["APP_REGISTRY_KIND"] == "unconfigured"
-    assert k3s["data"]["APP_REGISTRY_HOST"] == ""
+    onprem = find(render(files=("setup/helm/koyorina-values.onprem.yaml.example",)), "ConfigMap", "koyorina-config")
+    assert onprem["data"]["APP_REGISTRY_KIND"] == "unconfigured"
+    assert onprem["data"]["APP_REGISTRY_HOST"] == ""
     private = yaml.safe_load((ROOT / "setup/publication/values.private.example.yaml").read_text())
     assert private["appRegistryKind"] == "private"
     app_images.validate("private", private["appRegistryHost"])
@@ -283,26 +201,22 @@ def test_production_database_is_managed_and_not_reachable_from_outside():
     assert "random_password" not in outputs and "secret_data" not in outputs
 
 
-
-
 def test_generation_nodes_get_the_reviewed_seccomp_profile():
-    """生成ノードには、手元で検証したものと同じプロファイルが入る。
+    """生成ノードには、手元で検証したものと同じプロファイルを置く。
 
-    kubeletはノードのファイルしか読まない。k3sの導入・ノードへの配置は
-    setup/ansible が担う（Terraformはインスタンスを作るだけで、
-    startup-scriptによる配置は廃止した）。埋め込む中身がk3sで検証したものと
-    同じであることを、ここで縛る。
+    kubeletはノードのファイルしか読まない。配置はチャートの外の手作業で、
+    手順書がそのファイルと置き場所を正しく指していることを、ここで縛る。
     """
     cluster = (ROOT / "setup/gcp/terraform/cluster.tf").read_text()
     assert "startup-script" not in cluster
-    role = (ROOT / "setup/ansible/roles/node-profiles/tasks/main.yml").read_text()
-    assert "/var/lib/kubelet/seccomp/koyorina/codex-bwrap-amd64-v2.json" in role
-    assert "apparmor" in role.lower()
-    # roleが実際に指す先が実在することまで確かめる（綴りだけを縛らない）。
-    referenced = re.findall(r'src:\s*"\{\{ playbook_dir \}\}/\.\./([^"\s]+)"', role)
-    assert len(referenced) == 2, referenced
-    for relative in referenced:
-        assert (ROOT / "setup" / relative).resolve().is_file(), relative
+    from backend.worker.controller import AGENT_SECCOMP_PROFILE
+    profile = AGENT_SECCOMP_PROFILE.split("/", 1)[1]
+    assert (ROOT / "setup/node/seccomp" / profile).is_file()
+    for document in ("docs/deployment/onprem-k3s.md", "docs/deployment/gce.md"):
+        text = (ROOT / document).read_text()
+        assert "/var/lib/kubelet/seccomp/koyorina" in text, document
+        assert "setup/node/seccomp" in text, document
+    assert "setup/node/apparmor" in (ROOT / "docs/deployment/onprem-k3s.md").read_text()
 
 
 def test_agent_uses_codex_no_proc_fallback_for_restricted_pods():
@@ -368,7 +282,7 @@ def test_agents_can_be_scaled_and_the_workspace_disk_has_one_home():
     assert "var.agent_count >= 0 && var.agent_count <= 8" in variables
     cluster = (ROOT / "setup/gcp/terraform/cluster.tf").read_text()
     assert "count        = var.agent_count" in cluster
-    # 1台目にだけ付ける。k3sの導入・ノードラベルの付与は setup/ansible が担う
+    # 1台目にだけ付ける。k3sの導入・ノードラベルの付与は手順書（docs/deployment/gce.md）で行う
     # （Terraformはenable_filestoreでディスクの有無を切り替えるだけ）。
     assert 'count = var.enable_filestore ? 0 : 1' in cluster
     assert "google_compute_disk.workspaces[0].id" in cluster
@@ -386,16 +300,14 @@ def test_filestore_is_a_single_instance_and_off_by_default():
     assert "for_each" not in filestore
 
 
-def test_manifests_stay_at_the_minimum_we_apply():
+def test_the_chart_stays_at_the_minimum_we_apply():
     """当てるものだけを置く。一度きりのJobや当て済みのパッチを残さない。"""
-    manifests = sorted(p.name for p in (ROOT / "setup/manifest").glob("*.yaml"))
-    assert manifests == ["app.yaml", "codex-controller.yaml", "gateway.yaml",
-                         "migrate.yaml", "namespace.yaml", "postgres.yaml",
-                         "preview.yaml", "registry.yaml"], manifests
-    # 移行は版ごとにファイルを作らない。どこまで当たったかはDBが持つ。
-    migrate = (ROOT / "setup/manifest/migrate.yaml").read_text()
-    assert 'generateName: "${APP_NAME}-migrate-"' in migrate
-    assert "'upgrade', 'head'" in migrate
+    documents = render()
+    assert not [d for d in documents if d["kind"] in ("Job", "CronJob")]
+    # 移行は版ごとにJobを作らない。どこまで当たったかはDBが持つ。
+    deployment = find(documents, "Deployment", "koyorina", "koyorina")
+    names = [c["name"] for c in deployment["spec"]["template"]["spec"]["initContainers"]]
+    assert names == ["migrate"]
 
 
 def test_no_terraform_state_is_kept_in_the_repository():
@@ -411,15 +323,15 @@ def test_generated_applications_cannot_reach_the_metadata_server():
 
     オンプレでは当たらないが、GCEでは当たる。塞いだまま動くことを、ここで縛る。
     """
-    for name in ("preview.yaml", "codex-controller.yaml"):
-        policies = [d for d in yaml.safe_load_all((ROOT / "setup/manifest" / name).read_text())
-                    if d and d["kind"] == "NetworkPolicy"]
+    for namespace in ("koyorina-preview", "koyorina-codex"):
+        policies = [d for d in render() if d["kind"] == "NetworkPolicy"
+                    and d["metadata"]["namespace"] == namespace]
         wide = [rule for policy in policies for entry in policy["spec"].get("egress", [])
                 for destination in entry.get("to", [])
                 for rule in [destination.get("ipBlock")] if rule and rule["cidr"] == "0.0.0.0/0"]
-        assert wide, name
+        assert wide, namespace
         for rule in wide:
-            assert "169.254.0.0/16" in rule["except"], (name, rule)
+            assert "169.254.0.0/16" in rule["except"], (namespace, rule)
 
 
 def test_the_storage_budget_fits_the_shared_workspace_everywhere():
@@ -436,18 +348,11 @@ def test_the_storage_budget_fits_the_shared_workspace_everywhere():
         return int(value[:-2])
 
     wanted = gigabytes(ControllerSettings.model_fields["workspaces_size"].default)
-    quotas = {}
-
-    codex = yaml.safe_load_all((ROOT / "setup/manifest/codex-controller.yaml").read_text())
-    for document in codex:
-        if document and document.get("kind") == "ResourceQuota":
-            quotas["開発"] = document["spec"]["hard"]
-
-    for document in helm_template("codex-controller-namespace.yaml"):
-        if document.get("kind") == "ResourceQuota":
-            quotas["本番"] = document["spec"]["hard"]
-
-    assert set(quotas) == {"開発", "本番"}, "どちらかの ResourceQuota を読めていない"
+    quotas = {
+        "既定": find(render(), "ResourceQuota")["spec"]["hard"],
+        "GCE": find(render(files=("setup/helm/koyorina-values.gce.yaml.example",)), "ResourceQuota")["spec"]["hard"],
+        "オンプレ": find(render(files=("setup/helm/koyorina-values.onprem.yaml.example",)), "ResourceQuota")["spec"]["hard"],
+    }
     for name, hard in quotas.items():
         # 共有ぶんに加えて、利用者ごとのPVC（2Gi）が並ぶ。ぴったりでは足りない。
         assert gigabytes(hard["requests.storage"]) >= wanted + 4, (

@@ -4,9 +4,9 @@
  * - Artifact Registry(apps): 生成アプリのイメージ。脆弱性検査が付き、
  *   結果をGCP側で追える
  *
- * クラスタ内のDocker Registry（`setup/manifest/registry.yaml`）はオンプレ・
- * GCPを使わない構成向けで、GCE構成では使わない（`setup/gcp/k8s/app-config.yaml`
- * が APP_REGISTRY_KIND=artifact にする）。使うとしても通常のPVC（StorageClass
+ * クラスタ内のDocker Registry（Helmの publication.internalRegistry）はオンプレ・
+ * GCPを使わない構成向けで、GCE構成では使わない（Helmのvaluesで
+ * appRegistryKind: artifact にする）。使うとしても通常のPVC（StorageClass
  * 経由）で足りるため、専用のCompute Disk/サービスアカウントはここでは作らない。
  */
 resource "google_artifact_registry_repository" "platform" {

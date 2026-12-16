@@ -207,7 +207,7 @@ services:
     security_opt:
       - no-new-privileges:true
       # amd64・arm64のどちらでも同じファイル（k3s版はamd64専用のものを使う）。
-      - seccomp=./setup/manifest/seccomp/codex-bwrap-compose-v1.json
+      - seccomp=./setup/node/seccomp/codex-bwrap-compose-v1.json
     environment:
       AGENT_USER_ID: 00000000-0000-4000-8000-00000000c0de
       AGENT_TENANT_ID: 00000000-0000-4000-8000-000000000001

@@ -37,7 +37,7 @@ output "database_secret" {
   description = "接続URLの置き場。値はここでは出さない。配備時にSecret Managerから取り出す。"
 }
 
-# ── setup/ansible が読む値（terraform output -json で渡す） ──────────
+# ── k3sの導入とHelmのvaluesで使う値 ───────────────────────
 
 output "server_internal_ip" {
   value       = google_compute_instance.server.network_interface[0].network_ip
@@ -68,7 +68,7 @@ output "filestore_enabled" {
 
 output "filestore_ip" {
   value       = var.enable_filestore ? google_filestore_instance.workspaces[0].networks[0].ip_addresses[0] : ""
-  description = "FilestoreのIP。setup/ansibleのstorageロールがNFSサーバとして使う（enable_filestore時のみ）。"
+  description = "FilestoreのIP。csi-driver-nfsのStorageClassがNFSサーバとして使う（enable_filestore時のみ）。"
 }
 
 output "filestore_share" {
@@ -83,5 +83,5 @@ output "workspace_disk" {
 
 output "tenant_secret_key_secret" {
   value       = google_secret_manager_secret.tenant_secret_key.secret_id
-  description = "APIキー暗号化鍵の置き場。値は配備時に deploy-app-gce.py が入れる。"
+  description = "APIキー暗号化鍵の置き場。値は運用者が入れ、Kubernetesの<app>-tenant-secretsへ写す。"
 }

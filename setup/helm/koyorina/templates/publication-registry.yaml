@@ -73,6 +73,15 @@ spec:
         {{- end }}
         - {name: auth, secret: {secretName: {{ .Values.publication.internalRegistry.authSecret }}}}
 ---
+# Registryとgarbage-collectはファイルシステムだけを使う。外へは出さない。
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: registry-no-egress, namespace: {{ .Release.Name }}-registry}
+spec:
+  podSelector: {}
+  policyTypes: [Egress]
+  egress: []
+---
 # 公開コントローラーが、ビルドの無い時間に garbage-collect のJobを走らせる（Registryは止めない）。
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
