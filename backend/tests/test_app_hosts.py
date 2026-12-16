@@ -142,6 +142,8 @@ def open_published_app(client):
     relay = client.get(f"{APP}{app_hosts.HANDOFF_PATH}", follow_redirects=False)
     assert relay.status_code == 200 and "method=\"post\"" in relay.text
     assert "script-src 'nonce-" in relay.headers["content-security-policy"]
+    # no-referrer だと、ブラウザはこのページからのPOSTに Origin: null を付け、引き継ぎが必ず失敗する。
+    assert relay.headers["referrer-policy"] == "same-origin"
     third = post_handoff(client, carried["token"][0], carried["next"][0])
     assert third.status_code == 303
     assert third.headers["location"] == "/records?x=1"

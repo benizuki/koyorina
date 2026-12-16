@@ -77,8 +77,12 @@ def relay(request: Request):
             "f.submit();})();</script>")
     policy = (f"default-src 'none'; script-src 'nonce-{nonce}'; style-src 'unsafe-inline'; "
               f"form-action 'self'; base-uri 'none'; frame-ancestors {settings.app_origin}")
-    return Response(body, media_type="text/html; charset=utf-8",
-                    headers={**NO_STORE, "Content-Security-Policy": policy, "X-Content-Type-Options": "nosniff"})
+    # このページのフォーム送信には、Originヘッダーが要る（receiveで確かめる）。no-referrer にすると
+    # ブラウザは送信時の Origin を "null" にするので、同じオリジンにだけ伝える same-origin にする。
+    # URLのフラグメント（トークン）は、リファラーにもOriginにも含まれない。
+    headers = {**NO_STORE, "Referrer-Policy": "same-origin",
+               "Content-Security-Policy": policy, "X-Content-Type-Options": "nosniff"}
+    return Response(body, media_type="text/html; charset=utf-8", headers=headers)
 
 
 @router.post(app_hosts.HANDOFF_PATH, include_in_schema=False)

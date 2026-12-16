@@ -66,11 +66,11 @@ imageTag: ""
 # make pin / pin.py が書き換える、digestで固定した3イメージ。
 images:
   app:
-    digest: "sha256:5de2744c623fdaf9978202247296ce363a56740d890b11bb10680a7e2659aee0"
+    digest: "sha256:353d7981058b85b05c1873b6488531e0cefe4e5dc9ebc46f64934e21d51ff511"
   agent:
-    digest: "sha256:b95399cb75a2f1d8cde47d9ac50726b7fbbb9e3f9beb914b33c47f9205eac4d9"
+    digest: "sha256:3ad00abbb0257141b7185d80800a8c061563199527e8879c767cb23d1a9b8a56"
   previewRuntime:
-    digest: "sha256:e11cf1cf7013ee151f6e88f82b0fcf7eb2ccea6323f968d73f72a82dd75d6cc4"
+    digest: "sha256:ea785734fa74809d8ef7379c1bd96b25da7cf59449a4c4a77a99cf06ec921e38"
 
 # 生成・プレビューPodをどこへ置くか。ノード固定型ストレージ(既定)では
 # {kubernetes.io/hostname: <ノード名>} を指定する。RWX(Filestore/NFS/Ceph)へ

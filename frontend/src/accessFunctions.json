@@ -17,8 +17,8 @@
   "backend/api/app_handoff/receive": {
     "path": "backend/api/app_handoff.py",
     "name": "receive",
-    "start": 84,
-    "end": 119,
+    "start": 88,
+    "end": 123,
     "inputs": "request はブラウザの要求、token は引き継ぎの証明、next は戻り先です。",
     "output": "専用Cookieを設定した応答、または引き継げない場合の案内を返します。",
     "calls": {
