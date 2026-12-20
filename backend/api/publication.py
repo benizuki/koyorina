@@ -7,7 +7,7 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 from sqlalchemy import delete, or_, select
 from starlette.concurrency import run_in_threadpool
-from backend.api.app_names import AppSlug, assign_name, image_name
+from backend.api.app_names import AppSlug, assign_name, image_name, name_locked
 from backend.api.projects import editable, operable, readable, tenant_member
 from backend.api.generation import job_bundle
 from backend.config.settings import COMPOSE_PUBLICATION_CONTROLLER
@@ -29,7 +29,7 @@ from backend.domain.publication import (published_secret, ACTIVE_BUILDS, image_r
 from backend.domain.preview import forward_secret
 from backend.domain.roles import can_manage, can_operate_tenant, operator_tenant_ids, tenant_active, tenant_role_set
 
-from backend.domain import system_registry
+from backend.domain import generation_policy, system_registry
 
 
 def registry_config(request):
@@ -225,6 +225,13 @@ async def status(project_id: UUID, request: Request):
     return await run_in_threadpool(read)
 
 
+@router.get('/api/projects/{project_id}/app-name')
+def read_app_name(project_id: UUID, request: Request):
+    with request.app.state.sessions() as db:
+        project = readable(db, str(project_id), actor(request, db))
+        return {'app_slug': project.app_slug, 'image_name': image_name(project), 'locked': name_locked(db, project)}
+
+
 class AppNameInput(BaseModel):
     slug: AppSlug
 
@@ -249,6 +256,9 @@ async def build(project_id: UUID, payload: BuildInput, request: Request):
     settings = request.app.state.settings
     if not settings.publication_enabled:
         raise HTTPException(503, 'アプリの公開機能は無効です。')
+    if not project.app_slug:
+        raise HTTPException(409, '公開用ビルドの前に「基本情報」でアプリ識別名を設定してください。')
+
     def generation():
         with request.app.state.sessions() as db:
             row = db.get(GenerationJob, str(payload.generation_id))
@@ -257,6 +267,8 @@ async def build(project_id: UUID, payload: BuildInput, request: Request):
             return row
     job = await run_in_threadpool(generation)
     bundle = await job_bundle(settings, user, job, project.tenant_id)
+    if "credential" in (await run_in_threadpool(generation_policy.inspect, bundle)).flags:
+        raise HTTPException(409, "秘密鍵またはAPIキーと思われる値を含むためビルドを停止しました。削除して再生成してください。")
     archive, source_hash = await run_in_threadpool(snapshot, bundle)
     build_id = str(uuid4())
     registry = await run_in_threadpool(registry_config, request)

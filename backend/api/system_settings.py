@@ -8,17 +8,18 @@ from __future__ import annotations
 import json
 import logging
 
-from fastapi import APIRouter, HTTPException, Request
+import httpx
+from fastapi import APIRouter, Body, HTTPException, Request
 from google.auth.exceptions import RefreshError
 from pydantic import ValidationError
 from starlette.concurrency import run_in_threadpool
 
-from backend.core import gemini_client, k8s_token, secret_box
+from backend.core import gemini_client, k8s_token, model_prices, secret_box
 from backend.core.auth import actor
 from backend.core.db import Audit, SystemSetting
 from backend.core.generation_client import controller_system
 from backend.core.publication_client import call as publication_call
-from backend.domain import system_registry, system_gemini, system_llm, tenant_ai, tenant_llm
+from backend.domain import multi_model, system_registry, system_gemini, system_llm, tenant_ai, tenant_llm
 from backend.domain.roles import can_manage
 
 router = APIRouter(prefix="/api/system")
@@ -41,6 +42,42 @@ def agent_subject(settings) -> str:
 
 def secret_key(settings) -> str:
     return settings.tenant_secret_key.get_secret_value()
+
+
+@router.post("/generation-roles/prices")
+def generation_prices(request: Request, models: list[multi_model.Model] = Body(min_length=1, max_length=16)):
+    with request.app.state.sessions() as db:
+        administrator(request, db)
+    try:
+        return model_prices.lookup(models, gemini_client.effective(request.app.state.settings))
+    except (httpx.HTTPError, ValueError, OverflowError) as exc:
+        raise HTTPException(502, "公開単価または為替を取得できませんでした。手入力もできます。") from exc
+
+
+@router.get("/generation-roles")
+def generation_roles(request: Request):
+    with request.app.state.sessions() as db:
+        administrator(request, db)
+        row = db.get(SystemSetting, multi_model.KEY)
+        return row.value if row else {"roles": None}
+
+
+@router.put("/generation-roles")
+async def save_generation_roles(payload: multi_model.Configuration, request: Request):
+    from backend.api.codex import models
+
+    with request.app.state.sessions() as db:
+        administrator(request, db)
+    if payload.roles and not payload.roles.available((await models(request))["models"]):
+        raise HTTPException(422, "利用可能なモデルを選んでください。")
+    with request.app.state.sessions() as db:
+        admin = administrator(request, db)
+        row = db.get(SystemSetting, multi_model.KEY) or SystemSetting(key=multi_model.KEY)
+        row.value = payload.model_dump()
+        db.add(row)
+        db.add(Audit(actor_id=admin.id, action="system.generation_roles_updated", resource_id=multi_model.KEY))
+        db.commit()
+    return payload
 
 
 @router.get(PATH)

@@ -155,7 +155,7 @@ def test_only_developers_and_administrators_can_create_applications(context):
     with sessions.begin() as db:
         db.scalar(select(User).where(User.email == "bob@example.com")).role = "user"
     login(client, "bob@example.com")
-    refused = client.post("/api/projects", json={"name": "台帳", "purpose": "備品を管理する",
+    refused = client.post("/api/projects", json={"app_slug": "test-app", "name": "台帳", "purpose": "備品を管理する",
         "audience": "self", "fields": [{"name": "品名", "kind": "text", "required": True}]})
     assert refused.status_code == 403
     assert "開発" in refused.json()["error"]

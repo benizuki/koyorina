@@ -1,19 +1,22 @@
 """Project rows must be locked by the caller before assigning names."""
 from secrets import token_hex
-from typing import Annotated
 
 from fastapi import HTTPException
-from pydantic import StringConstraints
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
-from backend.core.db import Project
+from backend.core.db import Project, ProjectDatabase
+from backend.domain.purpose_draft import AppSlug as AppSlug
 
-AppSlug = Annotated[str, StringConstraints(strip_whitespace=True, to_lower=True, max_length=32,
-                                          pattern=r"^[a-zA-Z0-9]+(-[a-zA-Z0-9]+)*$")]
+
+def name_locked(db, project):
+    return bool(project.app_slug and db.scalar(select(ProjectDatabase.id).where(
+        ProjectDatabase.project_id == project.id).limit(1)))
 
 
 def assign_name(db, project, slug):
+    if project.app_slug != slug and name_locked(db, project):
+        raise HTTPException(409, "PostgreSQLのDB名を予約済みのため、アプリ識別名は変更できません。")
     if project.app_suffix:
         project.app_slug = slug
         return

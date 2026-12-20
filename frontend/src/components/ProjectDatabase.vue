@@ -53,7 +53,7 @@ async function save(apply: boolean) {
         <form class="database-fields" @submit.prevent="save(false)">
           <v-select v-model="selected" label="データベース" :items="choices" :disabled="busy" />
           <v-alert v-if="needsName" type="info" variant="tonal">
-            プロジェクトの「公開」タブでアプリ識別名を設定してから、この画面を開き直してください。
+            プロジェクトの「基本情報」でアプリ識別名を設定してから、この画面を開き直してください。
           </v-alert>
           <p v-else-if="instance?.database" class="meta">DB名　<code>{{ instance.database }}</code></p>
           <p v-else-if="instance" class="meta">新しいDB名　<code>{{ state.app_slug }}_{{ environment === 'preview' ? 'dev' : 'prod' }}_xxxxxx</code>（末尾の6桁は自動採番）</p>

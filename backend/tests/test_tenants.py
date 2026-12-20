@@ -21,7 +21,7 @@ def test_an_app_is_created_in_the_tenant_its_owner_belongs_to(context):
     client, app, (pid, _, owner_id, _) = context
     sales = make_tenant(app, "営業", ["owner@example.com"])
     login(client, "owner@example.com")
-    created = client.post(f"/api/projects?tenant_id={sales}", json={"name": "台帳", "purpose": "貸出を管理する",
+    created = client.post(f"/api/projects?tenant_id={sales}", json={"app_slug": "test-app", "name": "台帳", "purpose": "貸出を管理する",
                                                  "audience": "team",
                                                  "fields": [{"name": "品名", "kind": "text",
                                                              "required": True}]})
@@ -36,8 +36,8 @@ def test_only_a_developer_in_that_tenant_may_create_there(context):
     login(client, "owner@example.com")
     spec = {"name": "台帳", "purpose": "貸出を管理する", "audience": "team",
             "fields": [{"name": "品名", "kind": "text", "required": True}]}
-    assert client.post(f"/api/projects?tenant_id={sales}", json=spec).status_code == 403
-    assert client.post(f"/api/projects?tenant_id={factory}", json=spec).status_code == 201
+    assert client.post(f"/api/projects?tenant_id={sales}", json=spec | {"app_slug": "test-app"}).status_code == 403
+    assert client.post(f"/api/projects?tenant_id={factory}", json=spec | {"app_slug": "test-app"}).status_code == 201
     me = client.get("/api/me").json()
     assert factory in me["develop_tenant_ids"] and sales not in me["develop_tenant_ids"]
     assert me["tenant_roles"][sales] == "user" and me["can_develop"] is True
@@ -49,7 +49,7 @@ def test_an_app_cannot_be_put_into_a_tenant_you_do_not_belong_to(context):
     other = make_tenant(app, "製造")
     login(client, "owner@example.com")
     refused = client.post(f"/api/projects?tenant_id={other}",
-                          json={"name": "台帳", "purpose": "貸出を管理する", "audience": "team",
+                          json={"app_slug": "test-app", "name": "台帳", "purpose": "貸出を管理する", "audience": "team",
                                 "fields": [{"name": "品名", "kind": "text", "required": True}]})
     assert refused.status_code == 403
 
@@ -61,7 +61,7 @@ def test_a_user_without_membership_cannot_create_a_project(context):
         owner = db.query(User).filter_by(email="owner@example.com").one()
         db.query(UserTenant).filter_by(user_id=owner.id).delete()
     login(client, "owner@example.com")
-    created = client.post("/api/projects", json={"name": "台帳", "purpose": "貸出を管理する",
+    created = client.post("/api/projects", json={"app_slug": "test-app", "name": "台帳", "purpose": "貸出を管理する",
                                                  "audience": "team",
                                                  "fields": [{"name": "品名", "kind": "text",
                                                              "required": True}]})

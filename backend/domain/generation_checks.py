@@ -1,7 +1,10 @@
 """Persist only known states. Do not store process output in the job record."""
 from pydantic import ValidationError
 
+from backend.domain.acceptance import Result as AcceptanceResult
 from backend.domain.generation_review import Review
+from backend.domain.multi_model import PlanningResult, Report, SecurityReport, SelectionReport
+from backend.domain.generation_policy import Execution, Security
 
 KEYS = ("sources", "dependencies", "types", "build", "tests", "api", "sqlite", "postgres", "browser")
 STATES = ("passed", "failed", "unavailable", "skipped", "not_applicable")
@@ -24,9 +27,12 @@ def normalized(raw) -> dict | None:
             checks[key] = state
         elif state in STATES and (state != "not_applicable" or key in ("sqlite", "postgres")):
             checks[key] = state
-    if "review" in raw:
-        try:
-            checks["review"] = Review.model_validate(raw["review"]).model_dump()
-        except ValidationError:
-            pass  # Preserve independent test results if the optional review is invalid.
+    for key, schema in (("selection", SelectionReport), ("planning", PlanningResult), ("testing", AcceptanceResult),
+                        ("ai_review", Report), ("review", Review), ("security_ai", SecurityReport),
+                        ("security", Security), ("execution", Execution)):
+        if key in raw:
+            try:
+                checks[key] = schema.model_validate(raw[key]).model_dump()
+            except ValidationError:
+                pass  # Preserve independent test results if an optional result is invalid.
     return checks

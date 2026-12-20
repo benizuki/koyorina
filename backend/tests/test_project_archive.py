@@ -18,7 +18,7 @@ from backend.worker.agent import Agent, GenerationInput, create_agent
 def test_transfer_and_continue(context, tmp_path, monkeypatch):
     client, _ = context
     login(client, "owner@example.com")
-    original = client.post("/api/projects", json=INPUT).json()
+    original = client.post("/api/projects", json=INPUT | {"app_slug": "test-app"}).json()
     url = "/api/projects/" + original["id"]
     draft = client.get(url + "/project-archive")
     assert draft.status_code == 200
@@ -30,7 +30,7 @@ def test_transfer_and_continue(context, tmp_path, monkeypatch):
     code = [("frontend/src/Feature.vue", "<template>開発途中</template>")]
     data = pack(spec, code)
     headers = {"Content-Type": "application/zip"}
-    dest = "/api/projects/import-archive?tenant_id=" + original["tenant_id"]
+    dest = "/api/projects/import-archive?app_slug=import-test&tenant_id=" + original["tenant_id"]
     count = len(client.get("/api/projects").json())
     assert client.post(dest, headers=headers, content=data).status_code == 403
     assert len(client.get("/api/projects").json()) == count
@@ -86,7 +86,7 @@ def test_completed_archive_starts_preview_without_regeneration(
 ):
     client, _ = context
     login(client, "owner@example.com")
-    original = client.post("/api/projects", json=INPUT).json()
+    original = client.post("/api/projects", json=INPUT | {"app_slug": "test-app"}).json()
     url = "/api/projects/" + original["id"]
     assert client.post(url + "/approve", json={"revision": original["revision"]}).status_code == 200
     client.app.state.settings = client.app.state.settings.model_copy(update={
@@ -124,7 +124,7 @@ def test_completed_archive_starts_preview_without_regeneration(
     assert manifest.specification_approved is True
     assert manifest.development_complete is True
     payload = pack(spec, sources.files.items()) if legacy_zip else exported.content
-    imported = client.post(f"/api/projects/import-archive?tenant_id={target_id}",
+    imported = client.post(f"/api/projects/import-archive?app_slug=import-test&tenant_id={target_id}",
                            headers={"Content-Type": "application/zip"},
                            content=payload)
     assert imported.status_code == 201, imported.text
@@ -156,7 +156,7 @@ def test_completed_archive_starts_preview_without_regeneration(
 def test_approved_specification_without_generated_code_stays_approved(context):
     client, _ = context
     login(client, "owner@example.com")
-    original = client.post("/api/projects", json=INPUT).json()
+    original = client.post("/api/projects", json=INPUT | {"app_slug": "test-app"}).json()
     url = f"/api/projects/{original['id']}"
     assert client.post(url + "/approve", json={"revision": original["revision"]}).status_code == 200
     exported = client.get(url + "/project-archive")
@@ -164,7 +164,7 @@ def test_approved_specification_without_generated_code_stays_approved(context):
     manifest, sources = unpack(exported.content)
     assert manifest.specification_approved is True
     assert manifest.development_complete is False and not sources.files
-    imported = client.post("/api/projects/import-archive", headers={"Content-Type": "application/zip"},
+    imported = client.post("/api/projects/import-archive?app_slug=import-test", headers={"Content-Type": "application/zip"},
                            content=exported.content)
     assert imported.status_code == 201
     project = imported.json()
@@ -182,7 +182,7 @@ def test_explicitly_incomplete_archive_stays_draft_even_with_valid_sources(conte
     payload = pack(ProjectInput(**INPUT),
                    [(file["path"], file["content"]) for file in BUNDLE["files"]],
                    development_complete=False)
-    result = client.post("/api/projects/import-archive", headers={"Content-Type": "application/zip"},
+    result = client.post("/api/projects/import-archive?app_slug=import-test", headers={"Content-Type": "application/zip"},
                          content=payload)
     assert result.status_code == 201
     assert result.json()["status"] == "draft"
@@ -197,7 +197,7 @@ def test_archive_rejects_invalid_paths_before_creating_project(context):
     with zipfile.ZipFile(buf, "a") as archive:
         archive.writestr("source/../outside.py", "pass")
     count = len(client.get("/api/projects").json())
-    assert client.post("/api/projects/import-archive", headers={"Content-Type": "application/zip"},
+    assert client.post("/api/projects/import-archive?app_slug=import-test", headers={"Content-Type": "application/zip"},
                        content=buf.getvalue()).status_code == 422
     assert len(client.get("/api/projects").json()) == count
 
@@ -205,7 +205,7 @@ def test_archive_rejects_invalid_paths_before_creating_project(context):
 def test_project_zip_transfers_current_document_without_review_history(context):
     client, _ = context
     login(client, "owner@example.com")
-    original = client.post("/api/projects", json=INPUT).json()
+    original = client.post("/api/projects", json=INPUT | {"app_slug": "test-app"}).json()
     url = "/api/projects/" + original["id"]
     markdown = "## 検査仕様\n\n- 合格数を集計する"
     saved = client.put(url + "/spec/document", json={"revision": original["revision"], "markdown": markdown})
@@ -217,7 +217,7 @@ def test_project_zip_transfers_current_document_without_review_history(context):
         source.spec_review = {"tenant": source.tenant_id, "revision": source.revision, "status": "pending"}
     archive = client.get(url + "/project-archive")
     assert unpack(archive.content)[0].specification.spec_markdown == markdown
-    dest = "/api/projects/import-archive?tenant_id=" + original["tenant_id"]
+    dest = "/api/projects/import-archive?app_slug=import-test&tenant_id=" + original["tenant_id"]
     imported = client.post(dest, headers={"Content-Type": "application/zip"}, content=archive.content)
     assert imported.status_code == 201
     project = imported.json()

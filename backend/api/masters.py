@@ -704,6 +704,22 @@ def ai_usage(request: Request, days: int = 30, start: date | None = None,
                     providers[provider][field] += getattr(job, field) or 0
             if provider:
                 providers[provider]["tokenized_requests"] += 1
+        # 生成依頼は1件のまま、各工程の消費は担当したAIに帰属させる。
+        stage_usage = {}
+        for stage, output_key in (("selection", "reason"), ("planning", "plan"), ("testing", "cases"), ("ai_review", "findings"),
+                                  ("security_ai", "findings")):
+            report = (job.checks or {}).get(stage)
+            if not report or report["provider"] not in providers:
+                continue
+            stage_row = providers[report["provider"]]
+            row[report["provider"] + "_requests"] += 1
+            stage_row["requests"] += 1
+            stage_row["succeeded" if report[output_key] is not None else "failed"] += 1
+            if "total_tokens" in report.get("usage", {}):
+                stage_row["tokenized_requests"] += 1
+                for key, amount in report["usage"].items():
+                    stage_row[key] += amount
+                    stage_usage[key] = stage_usage.get(key, 0) + amount
         created = job.created_at.replace(tzinfo=timezone.utc) if job.created_at.tzinfo is None else job.created_at
         day = created.astimezone(jst).date()
         if day in days_by_date:
@@ -734,6 +750,13 @@ def ai_usage(request: Request, days: int = 30, start: date | None = None,
             tenant_row["tokenized_requests"] += 1
             for field in ("input_tokens", "output_tokens", "total_tokens"):
                 tenant_row[field] += getattr(job, field) or 0
+        if stage_usage:
+            for target in (row, project_row, tenant_row):
+                if job.total_tokens is None:
+                    target["tokenized_requests"] += 1
+                for key, amount in stage_usage.items():
+                    if key in target:
+                        target[key] += amount
     result = list(rows.values())
     if scope is not None:
         # 他のテナントでしか使っていない利用者は出さない。

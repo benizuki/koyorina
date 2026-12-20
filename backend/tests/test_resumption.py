@@ -1,6 +1,5 @@
 """中断した依頼のやり直し。書けていたところを捨てさせない。"""
 import asyncio
-from types import SimpleNamespace
 from uuid import uuid4
 from backend.domain.generation import MAX_LISTED_IN_PROMPT, resumption_note, scaffold_files
 from backend.domain.projects import ProjectInput
@@ -53,7 +52,7 @@ def run_generate(agent, tmp_path, instruction=None):
     original = module.gemini_turn
     module.gemini_turn = fake_turn
     try:
-        payload = SimpleNamespace(job_id=uuid4(), project_id=uuid4(), specification=SPEC,
+        payload = module.GenerationInput(job_id=uuid4(), project_id=uuid4(), specification=SPEC,
                                   instruction=instruction, model=None, effort=None,
                                   generator="gemini")
         asyncio.run(agent.generate(payload))
@@ -78,7 +77,6 @@ def test_work_left_by_a_failed_attempt_is_carried_into_the_next_request(tmp_path
     (workspace / "backend").mkdir(parents=True, exist_ok=True)
     (workspace / "backend" / "main.py").write_text("app = 1\n", encoding="utf-8")
 
-    from types import SimpleNamespace as NS
     captured = {}
 
     async def fake_turn(ws, model, specification, given, progress, **kwargs):
@@ -91,7 +89,7 @@ def test_work_left_by_a_failed_attempt_is_carried_into_the_next_request(tmp_path
     try:
         # 同じプロジェクトで、もう一度「承認した仕様から作成」を押す。
         project_id = workspace.parent.name
-        asyncio.run(agent.generate(NS(job_id=uuid4(), project_id=project_id, specification=SPEC,
+        asyncio.run(agent.generate(module.GenerationInput(job_id=uuid4(), project_id=project_id, specification=SPEC,
                                       instruction=None, model=None, effort=None, generator="gemini")))
     finally:
         module.gemini_turn = original
@@ -116,11 +114,10 @@ def test_a_change_request_does_not_get_the_resumption_note(tmp_path):
         progress.record("codex", "done", response=True)
 
     import backend.worker.agent as module
-    from types import SimpleNamespace as NS
     original = module.gemini_turn
     module.gemini_turn = fake_turn
     try:
-        asyncio.run(agent.generate(NS(job_id=uuid4(), project_id=workspace.parent.name,
+        asyncio.run(agent.generate(module.GenerationInput(job_id=uuid4(), project_id=workspace.parent.name,
                                       specification=SPEC, instruction="ボタンを足して",
                                       model=None, effort=None, generator="gemini")))
     finally:
@@ -140,11 +137,10 @@ def test_the_scaffold_is_not_written_again_over_existing_work(tmp_path):
         progress.record("codex", "done", response=True)
 
     import backend.worker.agent as module
-    from types import SimpleNamespace as NS
     original = module.gemini_turn
     module.gemini_turn = fake_turn
     try:
-        asyncio.run(agent.generate(NS(job_id=uuid4(), project_id=workspace.parent.name,
+        asyncio.run(agent.generate(module.GenerationInput(job_id=uuid4(), project_id=workspace.parent.name,
                                       specification=SPEC, instruction=None,
                                       model=None, effort=None, generator="gemini")))
     finally:

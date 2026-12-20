@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import AppSlugField from './AppSlugField.vue'
+import { validAppSlug } from '@/appSlug'
 import FileSourcePicker from './FileSourcePicker.vue'
 import { computed, ref } from 'vue'
 import type { CreationProfile, Project, ProjectInput } from '@/types'
@@ -6,7 +8,7 @@ import type { CreationProfile, Project, ProjectInput } from '@/types'
 // 帳票やサンプルを選ばず、依頼文だけでアプリを作る入口。
 // 構成（ブラウザ完結かデータベースありか）は依頼文から推測させず、ここで選ばせる。
 const props = defineProps<{ project?: Project; loading: boolean; tenantChoices: { title: string; value: string }[] }>()
-const emit = defineEmits<{ submit: [input: ProjectInput]; cancel: [] }>()
+const emit = defineEmits<{ submit: [input: ProjectInput, slug: string]; cancel: [] }>()
 const tenantId = defineModel<string | undefined>('tenantId')
 
 const patternOptions = [
@@ -24,12 +26,14 @@ const appTypes: Record<CreationProfile['app_pattern'], CreationProfile['app_type
 const workCategories: Record<CreationProfile['app_pattern'], CreationProfile['work_category']> = {
   local_file_visualization: 'manufacturing', data_management: 'indirect', file_import: 'other' }
 
+const slugField = ref<InstanceType<typeof AppSlugField>>()
+const appSlug = ref(props.project?.app_slug ?? '')
 const name = ref(props.project?.name ?? '')
 const pattern = ref<CreationProfile['app_pattern']>(props.project?.creation_profile?.app_pattern ?? 'data_management')
 const fileSource = ref<CreationProfile['file_source']>(props.project?.creation_profile?.file_source ?? 'manual')
 const prompt = ref(props.project?.generation_prompt ?? '')
 const cleanPrompt = computed(() => prompt.value.trim())
-const valid = computed(() => !!name.value.trim() && cleanPrompt.value.length >= 5)
+const valid = computed(() => !!name.value.trim() && cleanPrompt.value.length >= 5 && (!!props.project || validAppSlug(appSlug.value)))
 
 function submit() {
   if (!valid.value) return
@@ -41,7 +45,7 @@ function submit() {
     sample_data: null, column_mappings: [] }
   emit('submit', { name: name.value.trim(), purpose: '', audience: current?.audience ?? 'team',
     fields: current?.fields ?? [], tables: current?.tables ?? [], requirements: current?.requirements ?? [],
-    generation_prompt: cleanPrompt.value, creation_profile: profile })
+    generation_prompt: cleanPrompt.value, creation_profile: profile }, appSlug.value)
 }
 </script>
 
@@ -52,7 +56,9 @@ function submit() {
         <h1>{{ project ? '依頼文を修正します' : 'プロンプトから作ります' }}</h1>
         <p class="mt-2 lead">作りたいものを自由に書いてください。書いた文章をそのままAIへの依頼文にします。</p>
       </div>
-      <v-text-field v-model="name" label="アプリの名前" placeholder="例：設備稼働ガント" maxlength="80" counter />
+      <v-text-field v-model="name" label="アプリの名前" placeholder="例：設備稼働ガント" maxlength="80" counter
+        @blur="slugField?.suggest(true)" />
+      <AppSlugField v-if="!project" ref="slugField" v-model="appSlug" auto :name="name" :tenant-id="tenantId" />
       <div>
         <h2>どんな構成にしますか？</h2>
         <p class="lead">データを保存するかどうかで、生成する構成が変わります。</p>

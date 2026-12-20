@@ -28,7 +28,7 @@ from backend.domain import attachments
 from backend.domain.project_archive import WorkspaceSources
 from backend.domain.projects import ProjectInput
 from backend.domain.pdf_fields import GeminiMediaInput
-from backend.domain.purpose_draft import PurposeDraftInput
+from backend.domain.purpose_draft import PurposeDraftInput, SlugDraftInput
 from backend.domain.generation import Provider
 from backend.domain.source_specification import SOURCE_ANALYSIS_ERRORS, SOURCE_ANALYSIS_TIMEOUT, SPEC_REVIEW_TIMEOUT, SourceAnalysisInput
 from backend.domain.tenant_copy import copy_script
@@ -1814,7 +1814,13 @@ def create_controller(settings=None):
 
     async def enqueue_generation(tenant_id: UUID, user_id: UUID, payload: GenerationInput):
         async with mutation_lock:
-            route = worker_route((await provisioner.effective(tenant_id))[0], payload.generator)
+            settings = (await provisioner.effective(tenant_id))[0]
+            route = worker_route(settings, payload.generator)
+            if payload.automatic:
+                for candidate in payload.automatic.candidates:
+                    worker_route(settings, candidate.provider)
+            elif payload.uses_codex_assistant():
+                worker_route(settings, "codex")
             key = (tenant_id, user_id, payload.job_id)
             if key not in pending_jobs:
                 task = asyncio.create_task(provisioner.wait_and_start(
@@ -1859,7 +1865,7 @@ def create_controller(settings=None):
                                                payload.model_dump(), route)
 
     @app.post("/tenants/{tenant_id}/users/{user_id}/purpose-draft")
-    async def purpose_draft(tenant_id: UUID, user_id: UUID, payload: PurposeDraftInput, provider: Provider):
+    async def purpose_draft(tenant_id: UUID, user_id: UUID, payload: PurposeDraftInput | SlugDraftInput, provider: Provider):
         route = worker_route((await provisioner.effective(tenant_id))[0], provider)
         return await provisioner.wait_and_relay(user_id, str(tenant_id), "POST", f"/purpose-draft?provider={route}",
                                                payload.model_dump(mode="json"), route)
@@ -1986,6 +1992,10 @@ def create_controller(settings=None):
     @app.get("/users/{user_id}/models")
     async def models(user_id: UUID):
         return await provisioner.relay(user_id, "GET", "/models", auth_only=True)
+
+    @app.post("/tenants/{tenant_id}/users/{user_id}/jobs/{job_id}/approve-plan")
+    async def approve_plan(tenant_id: UUID, user_id: UUID, job_id: UUID):
+        return await provisioner.relay(user_id, "POST", f"/jobs/{job_id}/approve-plan", tenant=tenant_id)
 
     @app.post("/tenants/{tenant_id}/users/{user_id}/jobs/{job_id}/cancel")
     async def cancel(tenant_id: UUID, user_id: UUID, job_id: UUID):

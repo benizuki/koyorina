@@ -20,7 +20,8 @@ from backend.core.gemini_purpose import draft_purpose
 from backend.core.preview_backend import backend
 from backend.api.support import require_support
 from backend.domain.projects import CreationProfile, ProjectInput, approve, project_tables, specification
-from backend.domain.purpose_draft import PurposeDraft, PurposeDraftInput
+from backend.domain.purpose_draft import AppSlug, PurposeDraft, PurposeDraftInput, SlugDraft, SlugDraftInput
+from backend.api.app_names import assign_name, image_name
 from backend.domain.tenant_llm import Provider
 
 router = APIRouter(prefix="/api/projects")
@@ -178,6 +179,7 @@ def output(project, *, user=None, db=None):
         visible_prompt = (project.generation_prompt or
                           f"「{project.name}」という業務アプリを作ってください。\n\n目的\n{project.purpose}")
     result = {"id": project.id, "owner_id": project.owner_id, "tenant_id": project.tenant_id,
+            "app_slug": project.app_slug, "image_name": image_name(project),
             "name": project.name,
             "purpose": project.purpose,
             "audience": project.audience, "fields": project.fields, "status": project.status,
@@ -236,8 +238,12 @@ def list_projects(request: Request, db: Session = Depends(get_db)):
             for project, owner in db.execute(query.order_by(Project.updated_at.desc()))]
 
 
+class CreateInput(ProjectInput):
+    app_slug: AppSlug
+
+
 @router.post("", status_code=201)
-def create_project(payload: ProjectInput, request: Request, tenant_id: UUID | None = None,
+def create_project(payload: CreateInput, request: Request, tenant_id: UUID | None = None,
                    db: Session = Depends(get_db)):
     user = actor(request, db)
     # 使うだけの人には作らせない。作られたアプリは誰でも使える。どのテナントで作れるかは
@@ -246,16 +252,17 @@ def create_project(payload: ProjectInput, request: Request, tenant_id: UUID | No
         raise HTTPException(403, "アプリを作れるのは開発の役割を持つ利用者だけです。")
     # テナントは仕様（ProjectInput）ではなく置き場の区分。生成への入力には混ぜない。
     project = Project(owner_id=user.id, tenant_id=chosen_tenant(db, user, tenant_id),
-                      **payload.model_dump(exclude={"llm", "google_drive"}))
+                      **payload.model_dump(exclude={"llm", "google_drive", "app_slug"}))
     db.add(project)
     db.flush()
+    assign_name(db, project, payload.app_slug)
     db.add(Audit(actor_id=user.id, action="project.created", resource_id=project.id))
     db.commit()
     return output(project, user=user, db=db)
 
 
 @router.post("/purpose-draft")
-async def create_purpose_draft(payload: PurposeDraftInput, request: Request, tenant_id: UUID | None = None,
+async def create_purpose_draft(payload: PurposeDraftInput | SlugDraftInput, request: Request, tenant_id: UUID | None = None,
                                db: Session = Depends(get_db)):
     user = actor(request, db)
     if not can_develop_somewhere(db, user):
@@ -267,10 +274,10 @@ async def create_purpose_draft(payload: PurposeDraftInput, request: Request, ten
     require_provider(db, tenant, preferred or "gemini", user, settings)
     via_worker = preferred or ("gemini" if "gemini" in tenant_rows(db, tenant) else None)
     if not via_worker and (not gemini_available(settings) or not gemini_client.model(settings)):
-        raise HTTPException(503, "目的の下書きを作るAIが設定されていません。内容は手入力できます。")
+        raise HTTPException(503, "下書きを作るAIが設定されていません。内容は手入力できます。")
     lock = request.app.state.purpose_draft_lock
     if lock.locked():
-        raise HTTPException(429, "別の目的文を作成中です。少し待ってからお試しください。")
+        raise HTTPException(429, "別の下書きを作成中です。少し待ってからお試しください。")
     attempt = str(uuid4())
     db.add(Audit(actor_id=user.id, action="purpose.draft_requested", resource_id=attempt))
     db.commit()
@@ -279,7 +286,7 @@ async def create_purpose_draft(payload: PurposeDraftInput, request: Request, ten
             if via_worker:
                 value = await controller(settings, user.id, "POST", f"/purpose-draft?provider={via_worker}",
                                          payload.model_dump(mode="json"), tenant_id=tenant, timeout=125)
-                result = PurposeDraft.model_validate(value)
+                result = (SlugDraft if isinstance(payload, SlugDraftInput) else PurposeDraft).model_validate(value)
             else:
                 async with asyncio.timeout(50):
                     result = await draft_purpose(payload, settings)
@@ -292,7 +299,7 @@ async def create_purpose_draft(payload: PurposeDraftInput, request: Request, ten
                          gemini_client.model(settings))
         db.add(Audit(actor_id=user.id, action="purpose.draft_failed", resource_id=attempt))
         db.commit()
-        raise HTTPException(502, "目的の下書きを作れませんでした。内容を手入力するか、もう一度お試しください。") from None
+        raise HTTPException(502, "下書きを作れませんでした。内容を手入力するか、もう一度お試しください。") from None
     db.add(Audit(actor_id=user.id, action="purpose.draft_completed", resource_id=attempt))
     db.commit()
     return result.model_dump()

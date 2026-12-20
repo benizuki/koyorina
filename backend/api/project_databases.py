@@ -239,7 +239,7 @@ def prepare(project_id: UUID, environment: Environment, payload: Choice, request
                                                          ProjectDatabase.instance_id == instance.id))
         if target is None:
             if not project.app_slug:
-                raise HTTPException(422, "プロジェクトの「公開」タブでアプリ識別名を設定してください。")
+                raise HTTPException(422, "プロジェクトの「基本情報」でアプリ識別名を設定してください。")
             suffix = "dev" if environment == "preview" else "prod"
             target = reserve_database(db, project.id, instance.id, f"{project.app_slug}_{suffix}",
                                       encrypt(request, token_urlsafe(36)))

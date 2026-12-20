@@ -2,7 +2,8 @@ from uuid import UUID
 from fastapi import APIRouter, HTTPException, Request
 from starlette.concurrency import run_in_threadpool
 from backend.core.auth import actor, audit
-from backend.core.db import Tenant
+from backend.core.db import Tenant, SystemSetting
+from backend.domain import multi_model
 from backend.domain.roles import can_develop_in
 from backend.core.generation_client import controller
 from backend.api.tenant_llm import generation_settings
@@ -122,10 +123,14 @@ async def models(request: Request, tenant_id: UUID | None = None):
         await run_in_threadpool(runtime_access, request, tenant_id)
     settings = await run_in_threadpool(generation_settings, request, tenant_id)
     preferred = None
+    roles = None
     if tenant_id:
         from backend.api.tenant_llm import default_provider
         with request.app.state.sessions() as db:
             preferred = default_provider(db, tenant_id)
+            row = db.get(SystemSetting, multi_model.KEY)
+            if row:
+                roles = multi_model.Configuration.model_validate(row.value).roles
     options = []
     # Codexの選択肢の状態。preparing は実行環境の起動中で、画面は少し待って取り直す。
     codex_status = None
@@ -176,7 +181,14 @@ async def models(request: Request, tenant_id: UUID | None = None):
 
     if preferred:
         options = [option for option in options if option["provider"] == preferred]
-    return {"models": options, "codex_status": codex_status}
+    result = {"models": options, "codex_status": codex_status}
+    if roles:
+        if roles.automatic:
+            result["automatic"] = True
+        visible = roles.restricted(options)
+        if visible:
+            result["roles"] = visible.model_dump()
+    return result
 
 
 @router.post("/login")

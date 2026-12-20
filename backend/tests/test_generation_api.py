@@ -52,7 +52,7 @@ def allow_local_codex(client):
 
 def approved(client):
     login(client)
-    project = client.post("/api/projects", json=INPUT).json()
+    project = client.post("/api/projects", json=INPUT | {"app_slug": "test-app"}).json()
     client.post(f"/api/projects/{project['id']}/approve", json={"revision": 1})
     return "/api/projects/" + project["id"]
 
@@ -90,7 +90,7 @@ def test_codex_disabled_user_can_only_dispatch_gemini(context, controller_mock):
         if tenant_id and not db.get(UserTenant, (bob.id, tenant_id)):
             db.add(UserTenant(user_id=bob.id, tenant_id=tenant_id, role="developer"))
     login(client, "bob@example.com")
-    project = client.post("/api/projects", json=INPUT).json()
+    project = client.post("/api/projects", json=INPUT | {"app_slug": "test-app"}).json()
     path = "/api/projects/" + project["id"]
     client.post(path + "/approve", json={"revision": 1})
     with sessions.begin() as db:
@@ -300,7 +300,7 @@ def test_external_vue_import_merges_spec_and_registers_deployable_source(offline
         "preview_enabled": True, "preview_backend": "controller",
     })
     assert login(client, "owner@example.com").status_code == 200
-    project = client.post("/api/projects", json={**INPUT, "requirements": ["既存の要件"]}).json()
+    project = client.post("/api/projects", json={"app_slug": "test-app", **INPUT, "requirements": ["既存の要件"]}).json()
     path = "/api/projects/" + project["id"]
     buffer = io.BytesIO()
     logo_name = "frontend/public/会社 ロゴ.png"

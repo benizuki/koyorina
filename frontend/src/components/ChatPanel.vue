@@ -2,12 +2,14 @@
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import GenerationProgress from './GenerationProgress.vue'
 import GenerationChecks from './GenerationChecks.vue'
+import SelectedModels from './SelectedModels.vue'
+import GenerationPlan from './GenerationPlan.vue'
 import { useAttachments } from '@/composables/useAttachments'
 import { renderMarkdown } from '@/composables/useMarkdown'
-import { useModels } from '@/composables/useModels'
+import { modelRole, useModels } from '@/composables/useModels'
 import { stored } from '@/composables/useStored'
 import { useVoice } from '@/composables/useVoice'
-import type { CodexStatus, GenerationJob, Project } from '@/types'
+import type { CodexStatus, GenerationJob, GenerationChoice as Choice, GenerationMode, ModelRole, Project } from '@/types'
 const props = defineProps<{
   project: Project; jobs: GenerationJob[]; loading: boolean; enabled: boolean
   status?: CodexStatus; active: boolean
@@ -25,13 +27,14 @@ const importMessages = {
 const aiImport = (job: GenerationJob) => job.source_type === 'local_codex' && !!job.provider
 const zipImport = (job: GenerationJob) => aiImport(job)
   || (job.source_type === 'local_codex' && job.instruction === '既存WebアプリをZIPから取り込み')
-type Choice = { model: string; effort: string; provider: string; chat_id: string }
 const emit = defineEmits<{ generate: [choice: Choice]; instruct: [text: string, choice: Choice];
-  cancel: [jobId: string]; revalidate: [jobId: string]; connect: []; saveImportCode: [] }>()
+  approvePlan: [jobId: string]; cancel: [jobId: string]; revalidate: [jobId: string]; connect: []; saveImportCode: [] }>()
 const text = ref('')
 const newChatId = () => crypto.randomUUID()
 const currentChat = ref('')
-const { models, loaded: modelsLoaded, codexStatus, refresh: refreshModels } = useModels()
+const multi = ref(false)
+const settingsOpen = ref(false)
+const { models, roles, automatic, loaded: modelsLoaded, codexStatus, refresh: refreshModels } = useModels()
 // 前回選んだものを覚えておく。毎回選び直すのは手間でしかない。
 const model = stored('model', ''), effort = stored('effort', 'medium')
 const chosen = computed(() => models.value.find(m => m.id === model.value))
@@ -75,8 +78,18 @@ async function addFile(file: File) {
 }
 async function attach(event: Event) {
   const input = event.target as HTMLInputElement
-  for (const file of Array.from(input.files ?? [])) await addFile(file)
+  const selected = Array.from(input.files ?? [])
   input.value = ''
+  if (!selected.length) return
+  pasteNotice.value = 'ファイルを添付しています。'
+  let added = 0
+  const failures: string[] = []
+  for (const file of selected) {
+    if (await addFile(file)) added++
+    else failures.push(`${file.name}（${files.error.value}）`)
+  }
+  if (failures.length) files.error.value = failures.join('、')
+  pasteNotice.value = added ? `${added}件のファイルを添付しました。この依頼と一緒に送信されます。` : ''
 }
 // 長い文章（エラーの全文やログ）は、依頼の欄に入れずテキストの添付にする。Codex と同じ考え方。
 // 欄は2000字で切れるので、そのまま貼ると末尾（たいてい肝心のところ）が黙って落ちる。
@@ -156,10 +169,66 @@ const chatChoices = computed(() => currentChat.value && !chats.value.some(chat =
 const exchanges = computed(() => [...props.jobs]
   .filter(job => job.chat_id === currentChat.value).reverse())
 const generated = computed(() => props.jobs.some(j => j.status === 'generated'))
-// ChatGPTの接続が要るのはCodexを使うときだけ。Geminiは会社のGCPで動く。
-const provider = computed(() => chosen.value?.provider || props.status?.generator || 'codex')
-const needsCodex = computed(() => provider.value === 'codex')
-const ready = computed(() => props.enabled && props.project.status === 'approved'
+// automatic は管理者の設定。利用者の切り替えはこのチャット内だけで保持する。
+const useAuto = ref(true)
+const manualModel = ref<ModelRole | null>(null)
+const manualCoder = computed(() => useAuto.value ? null : manualModel.value)
+const autoEffort = ref(''), manualEffort = ref('')
+const requestedEffort = computed({
+  get: () => useAuto.value ? autoEffort.value : manualEffort.value,
+  set: (value: string) => {
+    if (useAuto.value) autoEffort.value = value
+    else manualEffort.value = value
+  },
+})
+watch(useAuto, enabled => {
+  if (!enabled && !manualModel.value) manualModel.value = roles.value?.coder ?? null
+})
+watch(roles, current => {
+  const selected = manualModel.value
+  if (selected && !current?.automatic?.candidates.some(m => m.provider === selected.provider && m.model === selected.model)) {
+    manualModel.value = null
+    manualEffort.value = ''
+  }
+})
+const effortChoices = computed(() => {
+  const candidates = useAuto.value ? roles.value?.automatic?.candidates ?? [] : manualCoder.value ? [manualCoder.value] : []
+  const supported = new Set(models.value.flatMap(option => {
+    const m = modelRole(option)
+    return candidates.some(c => c.provider === m.provider && c.model === m.model) ? option.efforts : []
+  }))
+  return ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'].filter(e => supported.has(e))
+})
+watch(effortChoices, list => { if (!list.includes(requestedEffort.value)) requestedEffort.value = '' })
+const assignment = computed(() => automatic.value || multi.value ? roles.value : undefined)
+const providerLabels = { codex: 'Codex', gemini: 'Gemini', claude: 'Anthropic', openai_compatible: 'OpenAI互換API', antigravity: 'Antigravity' }
+const manualChoices = computed(() => (roles.value?.automatic?.candidates ?? []).map(m => ({
+  title: m.model + '（' + providerLabels[m.provider] + '）', value: m,
+})))
+const allowedNames = computed(() => [...new Set(manualChoices.value.map(m => providerLabels[m.value.provider]))].join('・'))
+const mode = ref<GenerationMode>('standard')
+const modes = { standard: '標準', fast: '高速', quality: '高品質', auto: '自動' }
+const resolvedMode = computed(() => {
+  if (mode.value !== 'auto') return mode.value
+  const p = props.project
+  if (p.tables.length > 1 || (p.requirements?.length ?? 0) >= 5 || (p.generation_prompt?.length ?? 0) > 1200) return 'quality'
+  const change = text.value.trim()
+  return generated.value && [...change].length <= 100 && /色|余白|フォント|見出し|文言/.test(change) ? 'fast' : 'standard'
+})
+const coder = computed(() => (resolvedMode.value === 'fast' ? assignment.value?.fast_coder
+  : resolvedMode.value === 'quality' ? assignment.value?.quality_coder : undefined) ?? assignment.value?.coder)
+const provider = computed(() => coder.value?.provider || chosen.value?.provider || props.status?.generator || 'codex')
+const settingsSummary = computed(() => {
+  if (automatic.value) {
+    const label = useAuto.value ? 'AIおまかせ' : manualCoder.value?.model ?? '実装モデルを選択してください'
+    return [label, requestedEffort.value.toUpperCase()].filter(Boolean).join(' · ')
+  }
+  if (assignment.value) return `マルチモデル · ${modes[resolvedMode.value]} · ${coder.value?.model}`
+  return [chosen.value?.label, efforts.value.length ? effort.value.toUpperCase() : ''].filter(Boolean).join(' · ')
+})
+const needsCodex = computed(() => (automatic.value ? manualCoder.value?.provider : provider.value) === 'codex')
+const ready = computed(() => modelsLoaded.value && (!(multi.value || automatic.value) || !!assignment.value) && props.enabled && props.project.status === 'approved'
+  && (!automatic.value || useAuto.value || !!manualCoder.value)
   && (!props.project.default_provider || !!chosen.value)
   && (!needsCodex.value || props.status?.status === 'connected'))
 const labels = { starting: '環境を準備中', generating: '作成中', generated: '作成完了', failed: '失敗' }
@@ -170,7 +239,8 @@ const running = computed(() => props.jobs.find(j => ['starting', 'generating'].i
 const latestJobId = computed(() => [...props.jobs]
   .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at))[0]?.id)
 const canRevalidate = (job: GenerationJob) => job.status === 'failed' && job.id === latestJobId.value
-  && job.source_type === 'managed_codex'
+  && job.source_type === 'managed_codex' && !job.checks?.execution?.limited
+  && (!job.checks?.execution?.approval || job.checks.execution.approval === 'approved')
 function startNewChat() { currentChat.value = newChatId(); text.value = '' }
 // 変換確定のEnterで送らない。IME中はkeydownのisComposingが立つ。
 function submitKey(event: KeyboardEvent) {
@@ -184,6 +254,10 @@ function send() {
     ? chosen.value.id.replace(/^antigravity-/, '') : model.value
   const choice: Choice = { model: requestModel, effort: efforts.value.length ? effort.value : '',
                            provider: chosen.value?.provider ?? '', chat_id: currentChat.value || newChatId() }
+  if (automatic.value) {
+    Object.assign(choice, { provider: '', model: '', effort: requestedEffort.value, roles: assignment.value, mode: useAuto.value ? 'auto' : 'standard' })
+    if (manualCoder.value) choice.manual_coder = manualCoder.value
+  } else if (assignment.value) Object.assign(choice, coder.value, { roles: assignment.value, mode: mode.value, effort: '' })
   if (generated.value) {
     if (!text.value.trim()) return
     emit('instruct', text.value.trim(), choice)
@@ -254,7 +328,17 @@ onUnmounted(() => Object.values(imagePreviews.value).forEach(url => URL.revokeOb
             : zipImport(job) ? 'ZIPから取り込み'
             : job.source_type === 'local_codex' ? '手元のCodexアプリ' : 'AppGen' }}</span>
         </div>
-        <GenerationChecks v-if="job.checks || job.status === 'generated'" :checks="job.checks"
+        <SelectedModels v-if="job.status === 'generating' && job.checks?.selection" :selection="job.checks.selection" />
+        <p v-else-if="!job.checks?.selection && job.model && job.effort" class="meta">
+          実装　{{ job.model }}（思考レベル {{ job.effort.toUpperCase() }}）
+        </p>
+        <GenerationPlan v-if="job.checks?.planning" :result="job.checks.planning" />
+        <v-alert v-if="job.status === 'generating' && job.checks?.execution?.approval === 'waiting'"
+          type="info" variant="tonal" density="compact" class="my-2">
+          実装前に計画を確認してください。15分以内に承認しない場合は停止します。
+          <v-btn :disabled="loading || !enabled" class="my-1" @click="emit('approvePlan', job.id)">計画を承認して実装</v-btn>
+        </v-alert>
+        <GenerationChecks v-if="job.status === 'generated' || (job.status === 'failed' && job.checks)" :checks="job.checks"
           :spec="project.spec_revision === job.revision ? project : undefined" />
         <!-- 生成AIの最後の報告。Codex や Claude の画面と同じく、作業の締めくくりとして読める形で出す。
              本文は実行環境で伏せ字にしてあり、Markdownは HTML を通さない描画器で組み立てる。 -->
@@ -301,23 +385,25 @@ onUnmounted(() => Object.values(imagePreviews.value).forEach(url => URL.revokeOb
         </p>
         <v-btn variant="outlined" size="small" @click="emit('connect')">Codexの接続へ</v-btn>
       </template>
-      <div v-if="!generated" class="paste-target" tabindex="0"
-        aria-label="クリップボードの画像を貼り付ける"
-        :class="{ 'paste-target--disabled': active || files.loading.value }">
+      <button v-if="!generated" type="button" class="paste-target"
+        :disabled="active || loading || files.loading.value" @click="picker?.click()">
         <v-icon icon="mdi-image-plus-outline" />
-        <span>ここを選んで画像を貼り付けるか、クリップボタンから資料を選べます。</span>
-      </div>
-      <v-textarea v-if="generated" v-model="text" rows="2" auto-grow variant="outlined"
+        <span>クリックして画像や資料を選択。画像は貼り付けもできます。</span>
+      </button>
+      <v-textarea v-if="generated" v-model="text" rows="1" max-rows="6" auto-grow variant="outlined"
         density="comfortable" hide-details maxlength="2000" :disabled="loading || active || !ready"
         placeholder="例：一覧に日付の絞り込みを足して、金額を右寄せにして"
         @keydown.enter.exact="submitKey" @keydown.enter.shift.exact.stop />
-      <p v-if="generated" class="meta input-help">Enterで送信 ／ Shift＋Enterで改行 ／ 画像と長い文章（エラーの全文など）は貼り付けると添付になります</p>
+      <p v-if="generated" class="meta input-help">Enter で送信 · Shift＋Enter で改行
+        <template v-if="!assignment"> · 画像や長文は貼り付けで添付</template>
+        <template v-else> · 担当AIに仕様・依頼・コード抜粋を送信（追加料金の可能性あり）</template>
+      </p>
       <p v-else class="meta input-help">PNG・JPEG・GIF・WebP、1件4MBまで。添付画像は初回生成の参考資料になります。</p>
       <v-alert v-if="pasteNotice" type="success" density="compact" closable class="my-2"
         @click:close="pasteNotice = ''">{{ pasteNotice }}</v-alert>
       <v-alert v-if="files.error.value || voice.error.value" type="warning" density="compact"
         class="my-2">{{ files.error.value || voice.error.value }}</v-alert>
-      <div v-if="!active && Object.keys(imagePreviews).length" class="image-previews" aria-label="貼り付けた画像">
+      <div v-if="!active && Object.keys(imagePreviews).length" class="image-previews" aria-label="添付した画像">
         <figure v-for="(url, name) in imagePreviews" :key="name" class="image-preview">
           <img :src="url" :alt="`${name} のプレビュー`" />
           <figcaption>{{ name }}</figcaption>
@@ -331,6 +417,15 @@ onUnmounted(() => Object.values(imagePreviews.value).forEach(url => URL.revokeOb
             :aria-label="`${file.name} を外す`" @click="removeAttachment(file.name)" />
         </span>
       </div>
+      <p v-if="automatic && !assignment" class="tip tip--warn">AIおまかせで使えるモデルが不足しています。接続と管理者の設定を確認してください。</p>
+      <p v-else-if="assignment && (!generated || assignment.approve_plan)" class="meta input-help">
+        <template v-if="!generated">担当AIに仕様・依頼・コード抜粋を送信します。追加料金がかかる場合があります。</template>
+        <template v-if="assignment.approve_plan">計画の承認が必要です。</template>
+      </p>
+      <p v-if="codexStatus === 'preparing'" class="meta" role="status">Codexを準備しています…</p>
+      <p v-else-if="project.default_provider && modelsLoaded && !choices.length" class="meta" role="status">
+        テナントの既定AIを利用できません。接続と利用権限を確認してください。
+      </p>
       <div class="input-row">
         <div class="tools">
           <input ref="picker" type="file" class="hidden-input" multiple :disabled="active || loading || files.loading.value"
@@ -344,20 +439,12 @@ onUnmounted(() => Object.values(imagePreviews.value).forEach(url => URL.revokeOb
             :title="voice.recording.value ? '録音を終えて文字にする' : '話して入力'"
             :aria-label="voice.recording.value ? '録音を終えて文字にする' : '話して入力'"
             :loading="voice.busy.value" :disabled="active" @click="dictate" />
-          <!-- 録音中だけ経過を出す。90秒で自動的に止まるため、目安が要る。 -->
+          <v-btn variant="text" size="small" icon="mdi-cog-outline" title="生成設定"
+            aria-label="生成設定" aria-haspopup="dialog" :aria-expanded="settingsOpen"
+            :disabled="!modelsLoaded || (automatic && !assignment)" @click="settingsOpen = true" />
           <span v-if="voice.recording.value" class="meta">{{ voice.seconds.value }}秒</span>
         </div>
-        <div class="center">
-          <v-select v-model="model" :items="choices" density="compact" hide-details
-            class="model" aria-label="モデル" :disabled="loading || active" />
-          <v-select v-if="efforts.length" v-model="effort"
-            :items="efforts.map(e => ({ title: e, value: e }))" density="compact" hide-details
-            class="effort" aria-label="考える深さ" :disabled="loading || active" />
-          <span v-if="codexStatus === 'preparing'" class="meta" role="status">Codexを準備しています…</span>
-          <span v-else-if="project.default_provider && modelsLoaded && !choices.length" class="meta" role="status">
-            テナントの既定AIを利用できません。接続と利用権限を確認してください。
-          </span>
-        </div>
+        <span class="meta settings-summary" :title="settingsSummary">{{ settingsSummary }}</span>
         <div class="send">
           <v-btn v-if="running" color="error" variant="outlined" :loading="loading"
             prepend-icon="mdi-stop-circle-outline" @click="emit('cancel', running.id)">生成を止める</v-btn>
@@ -369,6 +456,63 @@ onUnmounted(() => Object.values(imagePreviews.value).forEach(url => URL.revokeOb
         </div>
       </div>
     </div>
+    <v-dialog v-model="settingsOpen" max-width="500" scrollable aria-label="生成設定">
+      <v-card>
+        <v-card-title class="d-flex align-center justify-space-between">
+          生成設定
+          <v-btn variant="text" size="small" icon="mdi-close" aria-label="生成設定を閉じる" @click="settingsOpen = false" />
+        </v-card-title>
+        <v-card-text>
+          <div v-if="automatic && assignment?.automatic" class="my-2">
+            <v-switch v-model="useAuto" color="primary" label="AIおまかせ" hide-details
+              :disabled="active || loading" />
+            <p v-if="useAuto" class="meta">依頼に合わせて {{ allowedNames }} から担当モデルを選びます。</p>
+            <p v-else class="meta">実装と自動修復に使うモデルを選んでください。他の工程は管理者の設定に従います。</p>
+            <p v-if="assignment.approve_plan" class="meta">計画を承認するまで実装を開始しません。</p>
+            <p v-if="assignment.pricing?.budget" class="meta">概算予算 {{ assignment.pricing.budget }} 円（工程単位で判定）</p>
+            <v-select v-if="!useAuto" v-model="manualModel" :items="manualChoices" label="実装モデル"
+              class="mt-4" :disabled="active || loading" hide-details="auto"
+              :error-messages="manualModel ? [] : ['利用可能な実装モデルを選び直してください。']" />
+            <v-select v-if="effortChoices.length" v-model="requestedEffort" label="実装の思考レベル"
+              :items="[{ title: useAuto ? 'AIおまかせ' : 'モデル既定', value: '' },
+                ...effortChoices.map(e => ({ title: e.toUpperCase(), value: e }))]"
+              class="mt-4" :disabled="active || loading" persistent-hint
+              :hint="useAuto ? '思考レベルだけを指定することもできます。' : '実装と自動修復に適用します。'" />
+            <p v-else-if="useAuto || manualModel" class="meta mt-2">実装の思考レベルはモデル既定です。現在の候補では変更できません。</p>
+          </div>
+          <v-checkbox v-if="!automatic && (roles || multi)" v-model="multi" density="compact" hide-details
+            label="マルチモデルで生成" :disabled="loading || active" />
+          <div v-if="!automatic && assignment" class="meta">
+            <v-select v-model="mode" label="生成モード" class="my-3" density="compact" :disabled="loading || active"
+              :items="Object.entries(modes).map(([value, title]) => ({ value, title }))" hide-details />
+            <p v-if="mode === 'auto'">今回の選択　{{ modes[resolvedMode] }}</p>
+            <p v-if="resolvedMode === 'fast'">独立テストとレビュー後の自動修復を省略します。承認不要なら計画も省略します。</p>
+            <p v-if="assignment.approve_plan">計画を承認するまで実装を開始しません。</p>
+            <p v-else-if="assignment.planner && resolvedMode !== 'fast'">計画担当に仕様と変更依頼を送信します。計画を作成できない場合も実装を続けます。</p>
+            <p v-if="assignment.tester && resolvedMode !== 'fast'">テスト担当に仕様・変更依頼と作成済みの計画を渡し、実装と並行してテストを作成します。</p>
+            <p v-if="assignment.security">セキュリティ審査担当（{{ assignment.security.model }}）にも仕様とコードの抜粋を送信します。</p>
+            <p v-if="assignment.pricing?.budget">概算予算 {{ assignment.pricing.budget }} 円（工程単位で判定）</p>
+            <p>レビュー担当にも仕様・変更依頼とコードの抜粋を送信します。追加料金がかかる場合があります。</p>
+          </div>
+          <p v-else-if="!automatic && multi" class="meta">マルチモデルを利用できません。設定を確認してください。</p>
+          <span v-if="!automatic && assignment" class="meta">
+            <template v-if="assignment.planner && (assignment.approve_plan || resolvedMode !== 'fast')">計画　{{ assignment.planner.model }} ／ </template>
+            実装　{{ coder?.model }} ／
+            <template v-if="assignment.tester && resolvedMode !== 'fast'">テスト　{{ assignment.tester.model }} ／ </template>
+            レビュー　{{ assignment.reviewer.model }}
+          </span>
+          <v-select v-else-if="!automatic" v-model="model" :items="choices" density="compact" hide-details
+            class="mt-3" label="実装モデル" :disabled="loading || active" />
+          <v-select v-if="!automatic && !assignment && efforts.length" v-model="effort"
+            :items="efforts.map(e => ({ title: e, value: e }))" density="compact" hide-details
+            class="mt-4" label="思考レベル" :disabled="loading || active" />
+        </v-card-text>
+        <v-card-actions>
+          <v-spacer />
+          <v-btn variant="tonal" color="primary" @click="settingsOpen = false">完了</v-btn>
+        </v-card-actions>
+      </v-card>
+    </v-dialog>
   </div>
 </template>
 
@@ -402,12 +546,13 @@ onUnmounted(() => Object.values(imagePreviews.value).forEach(url => URL.revokeOb
 .next-title { margin: var(--sp-3) 0 var(--sp-1); color: var(--ink-1); font-weight: var(--fw-medium); }
 .next { margin: 0; }
 .reply { display: flex; gap: var(--sp-3); align-items: center; flex-wrap: wrap; margin: var(--sp-3) 0; }
-.composer { border-top: 1px solid var(--border-default); padding-top: var(--sp-4); margin-top: var(--sp-4); }
-.paste-target { display: flex; gap: var(--sp-2); align-items: center; min-height: var(--control-lg);
+.composer { border-top: 1px solid var(--border-default); padding-top: var(--sp-3); margin-top: var(--sp-2); }
+.paste-target { display: flex; width: 100%; text-align: left; gap: var(--sp-2); align-items: center; min-height: var(--control-lg);
   padding: var(--sp-3); border: 1px dashed var(--border-brand); border-radius: var(--radius-md);
-  background: var(--surface-subtle); color: var(--ink-2); font-size: var(--fs-sm); cursor: text; }
+  background: var(--surface-subtle); color: var(--ink-2); font-size: var(--fs-sm); cursor: pointer; }
+.paste-target:hover:enabled { border-style: solid; }
 .paste-target:focus-visible { outline: 2px solid var(--border-brand); outline-offset: 2px; }
-.paste-target--disabled { opacity: .6; cursor: default; }
+.paste-target:disabled { opacity: .6; cursor: default; }
 .image-previews { display: flex; gap: var(--sp-3); overflow-x: auto; margin-top: var(--sp-3); }
 .image-preview { flex: 0 0 132px; margin: 0; }
 .image-preview img { display: block; width: 132px; height: 88px; object-fit: contain;
@@ -416,26 +561,22 @@ onUnmounted(() => Object.values(imagePreviews.value).forEach(url => URL.revokeOb
   font-size: var(--fs-2xs); text-overflow: ellipsis; white-space: nowrap; }
 /* 依頼文は本文より一段小さく。会話の吹き出しと大きさを揃える。 */
 .composer :deep(textarea) { font-size: var(--fs-sm); }
-.input-row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: var(--sp-3);
-  align-items: center; margin-top: var(--sp-3); }
-.tools, .center, .send { display: flex; align-items: center; gap: var(--sp-2); flex-wrap: wrap; }
-.center { justify-content: center; }
+.input-row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: var(--sp-2);
+  align-items: center; margin-top: var(--sp-2); }
+.tools, .send { display: flex; align-items: center; }
+.tools { gap: var(--sp-1); }
 .send { justify-content: flex-end; }
-.model { flex: 2 1 13rem; min-width: 0; }
-.effort { flex: 1 1 8rem; min-width: 0; }
-.center .meta { flex-basis: 100%; }
-.center :deep(.v-field__input), .center :deep(.v-select__selection-text) { font-size: var(--fs-sm); }
-@container chat (max-width: 40rem) {
-  .input-row { grid-template-columns: minmax(0, 1fr) auto; }
-  .center { grid-row: 1; grid-column: 1 / -1; }
+.settings-summary { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@container chat (max-width: 26rem) {
+  .input-row { grid-template-columns: auto 1fr; }
+  .settings-summary { display: none; }
 }
-@container chat (max-width: 20rem) {
-  .chat-toolbar { flex-wrap: wrap; }
-  .input-row { grid-template-columns: minmax(0, 1fr); }
+@container chat (max-width: 18rem) {
+  .chat-toolbar, .input-row { display: flex; flex-wrap: wrap; justify-content: space-between; }
 }
 .attached { display: flex; gap: var(--sp-2); flex-wrap: wrap; margin-top: var(--sp-2); }
 .hidden-input { display: none; }
 .meta { color: var(--ink-4); font-size: var(--fs-xs); }
-.input-help { margin-top: var(--sp-2); }
+.input-help { margin-top: var(--sp-1); }
 .revalidate { display: flex; align-items: center; gap: var(--sp-3); flex-wrap: wrap; margin-top: var(--sp-2); }
 </style>

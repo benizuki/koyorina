@@ -19,7 +19,7 @@ def allow_secrets(client):
 
 def tenant_of(client, sessions):
     login(client)
-    project = client.post("/api/projects", json=INPUT).json()
+    project = client.post("/api/projects", json=INPUT | {"app_slug": "test-app"}).json()
     with sessions() as db:
         return db.get(Project, project["id"]).tenant_id
 

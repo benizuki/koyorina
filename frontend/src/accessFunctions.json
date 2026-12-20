@@ -89,8 +89,8 @@
   "backend/api/projects/may_edit": {
     "path": "backend/api/projects.py",
     "name": "may_edit",
-    "start": 44,
-    "end": 52,
+    "start": 45,
+    "end": 53,
     "inputs": "db はデータベース、project は対象のプロジェクト、user は利用者です。",
     "output": "編集やプレビューができる場合に True、できない場合に False を返します。",
     "calls": {},

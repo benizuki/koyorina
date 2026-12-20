@@ -10,13 +10,13 @@ export function useProjects() {
     finally { loading.value = false }
   }
   async function refresh() { projects.value = await api<Project[]>('/api/projects') }
-  async function save(input: ProjectInput, existing?: Project, tenantId?: string) {
+  async function save(input: ProjectInput, existing?: Project, tenantId?: string, appSlug?: string) {
     return perform(async () => {
       // テナントは仕様ではなく置き場の区分。新規作成のときだけ、問い合わせで渡す。
       const query = !existing && tenantId ? `?tenant_id=${encodeURIComponent(tenantId)}` : ''
       const project = await api<Project>(
         existing ? `/api/projects/${existing.id}` : `/api/projects${query}`,
-        existing ? 'PUT' : 'POST', existing ? { ...input, revision: existing.revision } : input)
+        existing ? 'PUT' : 'POST', existing ? { ...input, revision: existing.revision } : { ...input, app_slug: appSlug })
       await refresh(); return project
     })
   }

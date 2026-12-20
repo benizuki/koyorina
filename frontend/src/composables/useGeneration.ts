@@ -1,6 +1,6 @@
 import { onUnmounted, ref } from 'vue'
 import { api } from './useApi'
-import type { GenerationJob, Project } from '@/types'
+import type { GenerationChoice, GenerationJob, Project } from '@/types'
 import { APP_NAME } from '@/branding'
 
 type ImportResult = { job: GenerationJob; project: Project }
@@ -71,7 +71,7 @@ export function useGeneration(projectId: string) {
     } catch (e) { error.value = e instanceof Error ? e.message : '生成状態を確認できません。' }
     if (!disposed && jobs.value.some(j => ['starting', 'generating'].includes(j.status))) timer = setTimeout(refresh, 5000)
   }
-  async function sendInstruction(text: string, choice: { model: string; effort: string; provider?: string; chat_id?: string }) {
+  async function sendInstruction(text: string, choice: GenerationChoice) {
     loading.value = true; error.value = ''
     try {
       const job = await api<GenerationJob>(`/api/projects/${projectId}/messages`, 'POST', { text, ...choice })
@@ -85,6 +85,15 @@ export function useGeneration(projectId: string) {
       await refresh()
       error.value = e instanceof Error ? e.message : '変更を依頼できません。'; return false
     }
+    finally { loading.value = false }
+  }
+  async function approvePlan(jobId: string) {
+    loading.value = true
+    error.value = ''
+    try {
+      await api(`/api/projects/${projectId}/jobs/${jobId}/approve-plan`, 'POST', {})
+      await refresh()
+    } catch (e) { error.value = e instanceof Error ? e.message : '計画を承認できません。' }
     finally { loading.value = false }
   }
   async function cancel(jobId: string) {
@@ -107,7 +116,7 @@ export function useGeneration(projectId: string) {
     catch (e) { error.value = e instanceof Error ? e.message : '再検査できませんでした。' }
     finally { loading.value = false }
   }
-  async function generate(choice: { model: string; effort: string; provider?: string; chat_id?: string }) {
+  async function generate(choice: GenerationChoice) {
     loading.value = true; error.value = ''
     try {
       const job = await api<GenerationJob>(`/api/projects/${projectId}/generate`, 'POST', choice)
@@ -190,6 +199,6 @@ export function useGeneration(projectId: string) {
     } finally { loading.value = false }
   }
   onUnmounted(() => { disposed = true; clearTimeout(timer) })
-  return { jobs, loading, error, refresh, generate, sendInstruction, cancel, revalidate, revalidation,
+  return { jobs, loading, error, refresh, generate, sendInstruction, approvePlan, cancel, revalidate, revalidation,
     downloadLocalPackage, uploadLocalArtifact, importPhase, importError, importChatId, importCanSaveCode }
 }

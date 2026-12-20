@@ -155,8 +155,7 @@ async def model_choices(settings, uid, tenant, provider):
         choices = []
     names = list(dict.fromkeys(name for name in [default, *choices] if name))
     if provider == "gemini":
-        levels = {**GEMINI_THINKING_LEVELS, "gemini-4-neon": ("low", "medium", "high")}
-        efforts = {name: list(levels.get(name.rsplit("/", 1)[-1], ())) for name in names}
+        efforts = {name: list(GEMINI_THINKING_LEVELS.get(name.rsplit("/", 1)[-1], ())) for name in names}
     return {"models": names, "efforts": efforts, "default": default, "preparing": False}
 
 

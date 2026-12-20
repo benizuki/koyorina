@@ -1,4 +1,5 @@
 import { onUnmounted, ref } from 'vue'
+import type { GenerationRoles, ModelRole } from '@/types'
 import { api } from './useApi'
 
 /** 選べるモデル。本人のCodex接続から取得する。 */
@@ -10,7 +11,15 @@ export interface GeneratorModel {
 /** Codexの選択肢の状態。preparing は本人用の実行環境が起動中で、数十秒で選べるようになる。 */
 export type CodexStatus = 'ready' | 'preparing' | 'disconnected' | 'unavailable' | null
 
+export function modelRole(m: GeneratorModel): ModelRole {
+  const model = m.provider === 'antigravity' ? m.id.replace(/^antigravity-/, '')
+    : m.provider === 'openai_compatible' ? m.id.replace(/^openai-compatible-/, '') : m.id
+  return { provider: m.provider, model }
+}
+
 export function useModels() {
+  const automatic = ref(false)
+  const roles = ref<GenerationRoles>()
   const models = ref<GeneratorModel[]>([]), loaded = ref(false), codexStatus = ref<CodexStatus>(null)
   // 起動を待って取り直す間隔と回数（約2分）。それでも準備中なら、次に画面を開いたときに取り直す。
   const RETRY_MS = 5000, RETRIES = 24
@@ -24,15 +33,17 @@ export function useModels() {
     clearTimeout(retry)
     try {
       const query = tenantId ? `?tenant_id=${encodeURIComponent(tenantId)}` : ''
-      const result = await api<{ models: GeneratorModel[], codex_status?: CodexStatus }>(`/api/codex/models${query}`)
+      const result = await api<{ models: GeneratorModel[], roles?: GenerationRoles, automatic?: boolean, codex_status?: CodexStatus }>(`/api/codex/models${query}`)
       if (request !== sequence) return
+      automatic.value = !!result.automatic
+      roles.value = result.roles
       models.value = result.models
       codexStatus.value = result.codex_status ?? null
-    } catch { if (request !== sequence) return; models.value = []; codexStatus.value = null }
+    } catch { if (request !== sequence) return; models.value = []; roles.value = undefined; codexStatus.value = null }
     loaded.value = true
     if (codexStatus.value === 'preparing' && attempt < RETRIES) {
       retry = setTimeout(() => refresh(tenantId, attempt + 1), RETRY_MS)
     }
   }
-  return { models, loaded, codexStatus, refresh }
+  return { models, roles, automatic, loaded, codexStatus, refresh }
 }

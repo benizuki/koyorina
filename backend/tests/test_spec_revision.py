@@ -5,7 +5,7 @@ from backend.tests.test_projects import INPUT
 def test_draft_edits_and_interview_share_the_first_edition(context, monkeypatch):
     client, _, _ = context
     login(client, "owner@example.com")
-    project = client.post("/api/projects", json=INPUT).json()
+    project = client.post("/api/projects", json=INPUT | {"app_slug": "test-app"}).json()
     path = "/api/projects/" + project["id"]
     assert project["spec_revision"] == 1
 
@@ -32,7 +32,7 @@ def test_interview_cannot_switch_or_drop_selected_file_source(context, monkeypat
     client, _, _ = context
     login(client, "owner@example.com")
     profile = {"app_pattern": "local_file_visualization", "file_source": "smb"}
-    project = client.post("/api/projects", json=INPUT | {"creation_profile": profile}).json()
+    project = client.post("/api/projects", json=INPUT | {"creation_profile": profile} | {"app_slug": "test-app"}).json()
     path = "/api/projects/" + project["id"]
 
     async def completed(*args, **kwargs):

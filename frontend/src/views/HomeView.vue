@@ -7,6 +7,9 @@ import PublishedApps from '@/components/PublishedApps.vue'
 import PublicationOperations from '@/components/PublicationOperations.vue'
 import PdfFieldImport from '@/components/PdfFieldImport.vue'
 import ProjectCreationProfile from '@/components/ProjectCreationProfile.vue'
+import AppSlugField from '@/components/AppSlugField.vue'
+import ProjectIdentity from '@/components/ProjectIdentity.vue'
+import { validAppSlug } from '@/appSlug'
 import PromptProjectCreate from '@/components/PromptProjectCreate.vue'
 import ReferenceImageInput from '@/components/ReferenceImageInput.vue'
 import SampleDataImport from '@/components/SampleDataImport.vue'
@@ -37,19 +40,22 @@ const canAdminTenant = computed(() => !!user.value && (user.value.can_manage_use
 const viewerOnly = computed(() => !!user.value && !canDevelop.value && !canOperate.value && !canAdminTenant.value)
 const publicationOperationProjectId = ref<string>()
 const { projects, loading, error, perform, refresh, save, approve, remove } = useProjects()
+const appSlug = ref(''), importSlug = ref('')
+const slugField = ref<InstanceType<typeof AppSlugField>>()
 const importing = ref(false), importFile = ref<File>(), importTenant = ref<string>()
 function showImport() {
   error.value = ''
   importFile.value = undefined
+  importSlug.value = ''
   importTenant.value = tenantChoices.value.find(t => t.value === filterTenant.value)?.value
     ?? tenantChoices.value[0]?.value
   importing.value = true
 }
 async function importArchive() {
-  if (!importFile.value || !importTenant.value) return
+  if (!importFile.value || !importTenant.value || !validAppSlug(importSlug.value)) return
   const file = importFile.value, tenant = importTenant.value
   const project = await perform(async () => {
-    const response = await fetch(`/api/projects/import-archive?tenant_id=${encodeURIComponent(tenant)}`, {
+    const response = await fetch(`/api/projects/import-archive?tenant_id=${encodeURIComponent(tenant)}&app_slug=${encodeURIComponent(importSlug.value)}`, {
       method: 'POST', headers: { 'Content-Type': 'application/zip' }, body: file,
     })
     if (!response.ok) throw new Error((await response.json().catch(() => null))?.error ?? '取り込みに失敗しました。')
@@ -248,6 +254,7 @@ function start(project?: Project) {
     : [{ name: '記録', kind: 'record', fields: blankFields() }]
 
   editing.value = project
+  appSlug.value = project?.app_slug ?? ''
   name.value = project?.name ?? ''; purpose.value = project?.purpose ?? ''
   purposeDraftError.value = ''
   creationProfile.value = nextProfile
@@ -273,8 +280,8 @@ function cancelPrompt() {
   selected.value = promptProject.value
   prompting.value = false; promptProject.value = undefined
 }
-async function submitPrompt(input: ProjectInput) {
-  const project = await save(input, promptProject.value, tenantId.value)
+async function submitPrompt(input: ProjectInput, slug: string) {
+  const project = await save(input, promptProject.value, tenantId.value, slug)
   if (!project) return
   prompting.value = false; promptProject.value = undefined
   editing.value = undefined; selected.value = project; consent.value = false
@@ -325,7 +332,7 @@ async function persistForInterview() {
     audience: editing.value?.audience ?? 'team', fields: primary.fields, tables: cleaned,
     requirements: editing.value?.requirements ?? [],
     generation_prompt: editing.value?.generation_prompt ?? '', creation_profile: creationProfile.value }
-  const project = await save(input, editing.value, tenantId.value)
+  const project = await save(input, editing.value, tenantId.value, appSlug.value)
   if (project) {
     editing.value = project; purpose.value = project.purpose
     step.value = 3; consent.value = false
@@ -590,8 +597,10 @@ onMounted(async () => {
                 <ReferenceImageInput v-if="creationProfile.app_type !== 'records'"
                   v-model="referenceImages" />
                 <v-divider />
-                <v-text-field v-model="name" label="アプリの名前" placeholder="例：備品貸出管理" maxlength="80" counter />
-                <v-btn color="primary" :disabled="!validProfile || !name.trim()" @click="step = 2">次へ</v-btn>
+                <v-text-field v-model="name" label="アプリの名前" placeholder="例：備品貸出管理" maxlength="80" counter
+                  @blur="slugField?.suggest(true)" />
+                <AppSlugField v-if="!editing" ref="slugField" v-model="appSlug" auto :name="name" :tenant-id="tenantId" />
+                <v-btn color="primary" :disabled="!validProfile || !name.trim() || (!editing && !validAppSlug(appSlug))" @click="step = 2">次へ</v-btn>
               </div>
               <div v-if="step === 2" class="form-stack">
                 <h1>{{ creationProfile.app_pattern === 'data_management'
@@ -695,6 +704,7 @@ onMounted(async () => {
             <div class="page-heading mb-4">
               <v-btn variant="text" prepend-icon="mdi-arrow-left" @click="selected = undefined">一覧に戻る</v-btn>
               <h1>{{ selected.name }}</h1>
+              <ProjectIdentity v-if="selected.can_edit" :key="selected.id" :project="selected" @saved="applyProjectChange" />
             </div>
             <!-- 触れる人は開発画面。オーナーだけで判定すると、共同開発者まで
                  閲覧専用になってしまう（実際そうなっていた）。可否はAPIが返す。 -->
@@ -764,11 +774,12 @@ onMounted(async () => {
             <p v-if="!config?.local_codex_enabled" class="mb-4">この環境では仕様のみ取り込めます。ソースを含むZIPには管理者によるコード取り込みの有効化が必要です。</p>
             <v-select v-model="importTenant" :items="tenantChoices" label="取り込み先テナント" />
             <v-file-input v-model="importFile" accept=".zip" label="プロジェクトZIP" />
+            <AppSlugField v-model="importSlug" :disabled="loading" />
             <v-alert v-if="error" type="error">{{ error }}</v-alert>
           </v-card-text>
           <v-card-actions>
             <v-btn :disabled="loading" @click="importing = false">キャンセル</v-btn>
-            <v-btn color="primary" :loading="loading" :disabled="!importFile || !importTenant"
+            <v-btn color="primary" :loading="loading" :disabled="!importFile || !importTenant || !validAppSlug(importSlug)"
               @click="importArchive">インポート</v-btn>
           </v-card-actions>
         </v-card>

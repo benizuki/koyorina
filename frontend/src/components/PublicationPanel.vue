@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
-import AppSlugField from './AppSlugField.vue'
 import { useLogLines } from '@/composables/useLogLines'
 import { useClipboard } from '@/composables/useClipboard'
 import { usePublication } from '@/composables/usePublication'
@@ -11,7 +10,7 @@ const emit = defineEmits<{
   done: [result: { type: 'success' | 'error'; text: string; label: string }]
   openOperations: []
 }>()
-const { state, busy, error, logs, refresh, saveName, build, release, cancel,
+const { state, busy, error, logs, refresh, build, release, cancel,
   readLogs, readDockerfile, selectDetails, detailBuildId, dockerfile,
   logsBusy, dockerfileBusy, logsError, dockerfileError } = usePublication(props.projectId)
 const { copy } = useClipboard()
@@ -23,12 +22,6 @@ const eventLabels: Record<string, string> = {
 const historyDate = (value: string) => new Date(value).toLocaleString('ja-JP')
 const confirmBuild = ref(false), confirmDeploy = ref(false)
 const lines = useLogLines(logs)
-const slug = ref(''), editingName = ref(false)
-watch(() => state.value?.app_slug, value => { slug.value = value ?? '' })
-async function saveSlug() {
-  await saveName(slug.value)
-  if (!error.value) editingName.value = false
-}
 const registry = computed(() => state.value?.registry_host?.replace(/\/$/, '') ?? '')
 const imageRepository = computed(() => registry.value && state.value?.image_name
   ? `${registry.value}/${state.value.image_name}` : registry.value)
@@ -143,16 +136,9 @@ onUnmounted(() => { disposed = true; if (timer) clearInterval(timer) })
   <div class="publication-panel">
     <v-alert v-if="error" type="error" variant="tonal" class="mb-3">{{ error }}</v-alert>
     <template v-if="state">
-      <form v-if="!state.app_slug || editingName" class="name-form mb-4" @submit.prevent="saveSlug">
-        <AppSlugField v-model="slug" class="release-select" :disabled="readonly || busy" />
-        <v-btn type="submit" variant="outlined" :disabled="readonly || busy || !slug">識別名を保存</v-btn>
-        <v-btn v-if="state.app_slug" variant="text" :disabled="busy" @click="slug = state.app_slug; editingName = false">キャンセル</v-btn>
-        <p class="meta">次回のビルドと新規作成するDBに使用します。既存のイメージとDBの名前は変わりません。</p>
-      </form>
-      <div v-else class="status-row mb-3">
-        <span>アプリ識別名　<strong>{{ state.app_slug }}</strong></span>
-        <v-btn size="small" variant="text" :disabled="readonly || busy" @click="editingName = true">変更</v-btn>
-      </div>
+      <p class="mb-3">アプリ識別名　<strong>{{ state.app_slug || '未設定' }}</strong>
+        <span v-if="!state.app_slug && !readonly">　「基本情報」で設定してください。</span>
+      </p>
     </template>
     <v-alert v-if="state && !state.enabled" type="info" variant="tonal">公開機能は無効です。管理者に実行基盤の設定を依頼してください。</v-alert>
     <template v-else-if="state">
@@ -169,7 +155,7 @@ onUnmounted(() => { disposed = true; if (timer) clearInterval(timer) })
         <span v-if="selectedVersion">選択中：{{ generationStamp(selectedVersion) }}</span>
         <v-btn v-if="versions.length > 1" variant="outlined" :disabled="readonly || busy"
           @click="pickingVersion = !pickingVersion">{{ pickingVersion ? '版の選択を閉じる' : '別の版を選ぶ' }}</v-btn>
-        <v-btn :disabled="readonly || busy || active || editingName || !state.image_name || !generationId || !state.registry_host" color="primary"
+        <v-btn :disabled="readonly || busy || active || !state.image_name || !generationId || !state.registry_host" color="primary"
           @click="confirmBuild = true">ビルド・Push</v-btn>
       </div>
       <div v-if="pickingVersion" class="versions mb-3">
@@ -280,8 +266,6 @@ onUnmounted(() => { disposed = true; if (timer) clearInterval(timer) })
 </template>
 
 <style scoped>
-.name-form { display: flex; flex-wrap: wrap; align-items: flex-start; gap: var(--sp-3); }
-.name-form p { flex-basis: 100%; }
 .status-row, .deploy-selection { display: flex; align-items: center; gap: var(--sp-3); flex-wrap: wrap; }
 .release-select { flex: 1 1 20rem; max-width: 34rem; }
 .version-selection, .versions { display: flex; align-items: center; gap: var(--sp-3); flex-wrap: wrap; }

@@ -827,12 +827,23 @@ def test_api_build_push_does_not_publish_and_manual_release_is_separate(sessions
     monkeypatch.setattr('backend.api.publication.call', call)
     client = TestClient(app, base_url='https://koyorina.test', headers={'Origin': 'https://koyorina.test'})
     base = '/api/projects/' + PROJECT
+    assert client.post(base + '/builds', json={'generation_id': jid}).status_code == 409
+    assert not captured
     for invalid in ('quality_app', '品質', '../app', '-app', 'app-', 'a' * 33):
         assert client.put(base + '/app-name', json={'slug': invalid}).status_code == 422
     name = 'quality-app-' + PROJECT[:6]
     assert client.put(base + '/app-name', json={'slug': 'Quality-App'}).json() == {
         'app_slug': 'quality-app', 'image_name': name}
     assert client.get(base + '/databases/preview').json()['app_slug'] == 'quality-app'
+    suspect = copy.deepcopy(BUNDLE)
+    secret = 'sk-' + 'x' * 50
+    next(f for f in suspect['files'] if f['path'] == 'frontend/src/App.vue')['content'] += '<!-- ' + secret + ' -->'
+    with sessions.begin() as db:
+        db.get(GenerationJob, jid).artifact = suspect
+    blocked = client.post(base + '/builds', json={'generation_id': jid})
+    assert blocked.status_code == 409 and secret not in blocked.text and not captured
+    with sessions.begin() as db:
+        db.get(GenerationJob, jid).artifact = copy.deepcopy(BUNDLE)
     response = client.post(base + '/builds', json={'generation_id': jid})
     assert response.status_code == 202, response.text
     bid = response.json()['id']

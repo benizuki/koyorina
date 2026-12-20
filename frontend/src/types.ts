@@ -168,6 +168,7 @@ export interface WorkloadIdentityInfo {
 export interface Collaborator { user_id: string; name: string; email: string; role?: string; added_at?: string }
 export interface CollaboratorView { owner_id: string; can_administer: boolean; collaborators: Collaborator[] }
 export interface Project extends ProjectInput {
+  app_slug: string | null; image_name: string | null
   default_provider?: AIProvider | null
   owner_id: string; owner_name?: string; owner_email?: string
   // 画面が出し分けるための可否。押せるのにエラーになる操作を見せない。
@@ -210,6 +211,38 @@ export interface RequirementsInterview {
   // 何回目のやり取りか。何問で終わるか分からないと、答える側が見通せない。
   round?: number; rounds?: number
 }
+export interface ModelRole { provider: AIProvider; model: string }
+export type GenerationMode = 'standard' | 'fast' | 'quality' | 'auto'
+export interface GenerationChoice { manual_coder?: ModelRole; mode?: GenerationMode; roles?: GenerationRoles; model: string; effort: string; provider?: string; chat_id?: string }
+export interface GenerationRoles {
+  automatic?: { selector: ModelRole; candidates: ModelRole[] }
+  planner?: ModelRole; tester?: ModelRole; coder: ModelRole; reviewer: ModelRole; security?: ModelRole
+  fast_coder?: ModelRole; quality_coder?: ModelRole; approve_plan?: boolean; auto_repair?: boolean
+  pricing?: { rates: Record<string, { input: number; output: number }>; budget: number }
+}
+export interface GenerationExecution {
+  mode: GenerationMode
+  approval: 'waiting' | 'approved' | 'expired' | 'unavailable' | 'cancelled' | null
+  repair: 'applied' | 'failed' | 'skipped' | null
+  costs: Record<string, number>; budget: number; limited: boolean; unknown: boolean
+}
+export interface SecurityCheck { flags: string[] }
+export interface ImplementationPlan {
+  requirements: { statement: string; acceptance: string }[]
+  screens: string[]; data: string[]; apis: string[]; tasks: string[]
+}
+export interface PlanningResult extends ModelRole {
+  plan: ImplementationPlan | null
+  usage: { total_tokens?: number }
+}
+export interface IndependentTests extends ModelRole {
+  usage: { total_tokens?: number }
+  cases: {
+    title: string; mode: 'api' | 'dom'
+    state: 'passed' | 'failed' | 'unavailable' | 'skipped'
+    failed_step: number | null
+  }[] | null
+}
 export interface GenerationReview {
   fields: number; missing: number[]
   requirements: number; unlinked: number[]
@@ -218,7 +251,16 @@ export interface GenerationReview {
 export type GenerationChecks = Record<
   'sources' | 'dependencies' | 'types' | 'build' | 'tests' | 'api' | 'sqlite' | 'postgres' | 'browser',
   'passed' | 'failed' | 'skipped' | 'unavailable' | 'not_applicable' | 'simulated'
-> & { review?: GenerationReview }
+> & {
+  execution?: GenerationExecution
+  security?: SecurityCheck
+  selection?: ModelRole & { efforts?: Record<string, string>; reason: string | null; coder: ModelRole; reviewer: ModelRole; planner?: ModelRole | null; tester?: ModelRole | null; security?: ModelRole | null }
+  security_ai?: ModelRole & { findings: SecurityCheck | null }
+  planning?: PlanningResult
+  testing?: IndependentTests
+  review?: GenerationReview
+  ai_review?: ModelRole & { usage: { total_tokens?: number }; findings: { issues: string[] } | null }
+}
 export interface GenerationJob {
   checks?: GenerationChecks | null
   id: string; project_id: string; chat_id: string; revision: number; status: 'starting' | 'generating' | 'generated' | 'failed'

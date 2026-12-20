@@ -7,7 +7,7 @@ def test_delete_removes_the_app_and_its_history(context, monkeypatch):
     """削除はDBだけでなく、実行環境とCodexの作業場所も片付ける。"""
     client, sessions = context
     login(client)
-    project = client.post("/api/projects", json=INPUT).json()
+    project = client.post("/api/projects", json=INPUT | {"app_slug": "test-app"}).json()
     with sessions.begin() as db:
         record = db.get(Project, project["id"])
         db.add(GenerationJob(project_id=record.id, owner_id=record.owner_id, revision=1,
@@ -42,7 +42,7 @@ def test_delete_removes_the_app_and_its_history(context, monkeypatch):
 def test_delete_is_refused_while_generating_and_for_other_owners(context):
     client, sessions = context
     login(client)
-    project = client.post("/api/projects", json=INPUT).json()
+    project = client.post("/api/projects", json=INPUT | {"app_slug": "test-app"}).json()
     with sessions.begin() as db:
         record = db.get(Project, project["id"])
         db.add(GenerationJob(project_id=record.id, owner_id=record.owner_id, revision=1,
@@ -70,7 +70,7 @@ def test_a_project_with_build_history_can_be_deleted_once_its_publication_is_gon
     """公開アプリを削除した後は、ビルド履歴が残っていてもプロジェクトを消せる。"""
     client, sessions = context
     login(client)
-    project = client.post("/api/projects", json=INPUT).json()
+    project = client.post("/api/projects", json=INPUT | {"app_slug": "test-app"}).json()
     build_id = built(sessions, project["id"])
     with sessions.begin() as db:
         db.add(AppPublication(project_id=project["id"], build_id=build_id, status="stopped"))
@@ -92,7 +92,7 @@ def test_a_project_with_build_history_can_be_deleted_once_its_publication_is_gon
 def test_delete_waits_for_a_running_build(context):
     client, sessions = context
     login(client)
-    project = client.post("/api/projects", json=INPUT).json()
+    project = client.post("/api/projects", json=INPUT | {"app_slug": "test-app"}).json()
     built(sessions, project["id"], status="building")
     refused = client.request("DELETE", f"/api/projects/{project['id']}", json={})
     assert refused.status_code == 409 and "ビルド中" in refused.json()["error"]
@@ -102,7 +102,7 @@ def test_deleting_a_project_also_removes_its_images_without_waiting_on_its_own_l
     """削除はプロジェクトの行をロックしている。イメージの片付けが同じ行を待つと止まる。"""
     client, sessions = context
     login(client)
-    project = client.post("/api/projects", json=INPUT).json()
+    project = client.post("/api/projects", json=INPUT | {"app_slug": "test-app"}).json()
     build_id = built(sessions, project["id"])
     sent = []
 

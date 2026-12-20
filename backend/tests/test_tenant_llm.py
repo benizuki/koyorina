@@ -182,7 +182,7 @@ def test_tenant_default_routes_generation_and_specification(context, monkeypatch
 
     monkeypatch.setattr("backend.api.generation.controller", relay)
     monkeypatch.setattr("backend.api.projects.controller", relay)
-    project = client.post("/api/projects", params={"tenant_id": first}, json=INPUT).json()
+    project = client.post("/api/projects", params={"tenant_id": first}, json=INPUT | {"app_slug": "test-app"}).json()
     assert project["default_provider"] == "codex"
     base = "/api/projects/" + project["id"]
     assert client.post("/api/projects/purpose-draft", params={"tenant_id": first}, json=payload()).status_code == 200

@@ -112,6 +112,30 @@ def browser(tmp, env):
     return 0 if b'data-koyorina-probe="ok"' in result.stdout else UNAVAILABLE
 
 
+def api_scenario(steps, secret):
+    # Only the local disposable server receives synthetic data. Never follow redirects.
+    for index, step in enumerate(steps, 1):
+        conn = HTTPConnection("127.0.0.1", PORT, timeout=4)
+        try:
+            conn.request(step["operation"], step["target"], body=step["body"].encode() or None,
+                         headers={**identity(secret), "Content-Type": "application/json"})
+            response = conn.getresponse()
+            if response.status in (404, 405) and response.status != step["status"]:
+                return UNAVAILABLE  # The model may have guessed a route.
+            if response.status != step["status"]:
+                return 20 + index
+            if step["contains"]:
+                body = response.read(262145)
+                if len(body) > 262144:
+                    return UNAVAILABLE
+                text = body.decode("utf-8", "replace")
+                if step["contains"] not in text:
+                    return 20 + index
+        finally:
+            conn.close()
+    return 20
+
+
 def probe(mode, tmp, stack):
     env = dict(PATH="/usr/local/bin:/usr/bin:/bin", HOME=str(tmp), TMPDIR=str(tmp),
                APP_FORWARD_SECRET=secrets.token_hex(32), APP_SESSION_SECRET=secrets.token_hex(32),
@@ -135,7 +159,7 @@ def probe(mode, tmp, stack):
     else:
         env["DATABASE_URL"] = f"sqlite+pysqlite:///{db}"
     python = ".venv/bin/python"
-    if mode in ("browser", "dom"):
+    if mode in ("browser", "dom", "test-dom"):
         command = [python, "-I", __file__, "serve"]
     else:
         command = [python, "-m", "uvicorn", "backend.main:app", "--host", "127.0.0.1",
@@ -143,6 +167,13 @@ def probe(mode, tmp, stack):
     with child(command, env) as app:
         if not ready(app, lambda: healthy(env["APP_FORWARD_SECRET"])):
             return 2
+        if mode == "test-api":
+            return api_scenario(json.load(sys.stdin)["steps"], env["APP_FORWARD_SECRET"])
+        if mode == "test-dom":
+            result = subprocess.run(["node", "--disallow-code-generation-from-strings",
+                                     "/opt/koyorina-dom/probe.mjs", "test"], input=sys.stdin.buffer.read(),
+                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env, timeout=16)
+            return result.returncode if 20 <= result.returncode <= 24 else UNAVAILABLE
         if mode == "browser":
             return browser(tmp, env)
         if mode == "dom":

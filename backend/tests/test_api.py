@@ -60,7 +60,7 @@ def test_auth_required_and_invalid_logins(context):
 def test_save_approve_revise_and_audit(context):
     client, sessions = context
     assert login(client).status_code == 200
-    response = client.post("/api/projects", json=INPUT)
+    response = client.post("/api/projects", json=INPUT | {"app_slug": "test-app"})
     assert response.status_code == 201, response.text
     p = response.json()
     path = f"/api/projects/{p['id']}"
@@ -81,7 +81,7 @@ def test_save_approve_revise_and_audit(context):
 def test_owner_isolation(context):
     client, _ = context
     login(client)
-    project = client.post("/api/projects", json=INPUT).json()
+    project = client.post("/api/projects", json=INPUT | {"app_slug": "test-app"}).json()
     login(client, "bob@example.com")
     assert client.get("/api/projects").json() == []
     assert client.post(f"/api/projects/{project['id']}/approve", json={"revision": 1}).status_code == 404
@@ -92,10 +92,10 @@ def test_owner_isolation(context):
 def test_csrf_and_json_required(context):
     client, _ = context
     login(client)
-    assert client.post("/api/projects", json=INPUT, headers={"Origin": "https://evil.test"}).status_code == 403
+    assert client.post("/api/projects", json=INPUT | {"app_slug": "test-app"}, headers={"Origin": "https://evil.test"}).status_code == 403
     assert client.post("/api/projects", data={"name": "test"}).status_code == 415
     client.headers.pop("origin")
-    assert client.post("/api/projects", json=INPUT).status_code == 403
+    assert client.post("/api/projects", json=INPUT | {"app_slug": "test-app"}).status_code == 403
 
 
 def test_disable_revokes_existing_session(context):

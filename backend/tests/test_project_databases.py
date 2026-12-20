@@ -37,6 +37,9 @@ def test_separate_preparation_activation_and_environment(sessions, monkeypatch, 
     key = SecretStr("k" * 48)
     app = FastAPI()
     app.state.settings = SimpleNamespace(tenant_secret_key=key)
+    from backend.api import publication
+    app.state.sessions = sessions
+    app.include_router(publication.router)
     app.include_router(api.router)
     def session():
         with sessions() as db:
@@ -64,7 +67,7 @@ def test_separate_preparation_activation_and_environment(sessions, monkeypatch, 
     assert client.get(path).json()["instances"] == [{"id":prod["id"], "name":"published","database":None,"target_id":None}]
     assert client.put(path, json={"instance_id": dev["id"]}).status_code == 422
     missing = client.put(path, json={"instance_id": prod["id"], "slug": "legacy"})
-    assert missing.status_code == 422 and "公開" in missing.json()["detail"]
+    assert missing.status_code == 422 and "基本情報" in missing.json()["detail"]
     assert not provision.called
     with sessions.begin() as db:
         from backend.api.app_names import assign_name
@@ -73,6 +76,10 @@ def test_separate_preparation_activation_and_environment(sessions, monkeypatch, 
     assert result["pending"] and result["active_id"] is None
     assert result["instances"][0]["database"] == "quality_prod_" + result["prepared_id"][:6]
     assert result["app_slug"] == "quality"
+    name_path = f"/api/projects/{PROJECT}/app-name"
+    assert client.get(name_path).json()["locked"] is True
+    assert client.put(name_path, json={"slug": "quality"}).is_success
+    assert client.put(name_path, json={"slug": "renamed"}).status_code == 409
     assert provision.call_count == 1
     assert provision.call_args.args[0].tls_prefer is True
     preview = path.replace("/published", "/preview")

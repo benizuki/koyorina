@@ -17,8 +17,8 @@
   },
   "preview": {
     "path": "backend/api/projects.py",
-    "start": 49,
-    "end": 52,
+    "start": 50,
+    "end": 53,
     "title": "プレビューの利用条件",
     "detail": "所有者や共同開発者か、開発に必要な権限があるか、テナントが停止されていないかを確認します。管理権限を持つ所有者も開けます。",
     "definition": "backend/api/projects/may_edit"

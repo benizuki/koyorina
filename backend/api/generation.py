@@ -16,13 +16,14 @@ from sqlalchemy.orm import Session
 from backend.core.request_body import request_body
 from backend.core.auth import actor, audit, get_db
 from backend.core import generated_app_ai
-from backend.core.db import Audit, GenerationJob, Project, TenantMigration, User
+from backend.core.db import Audit, GenerationJob, Project, SystemSetting, TenantMigration, User
 from backend.core.generation_client import controller
 from backend.domain.generation import (CodeBundle, GENERATION_ERRORS, MAX_ARCHIVE_BYTES, artifact_bytes,
                                        artifact_is_binary, artifact_path_is_allowed,
                                        code_bundle_from_zip, conventions, gemini_settings, generation_files, generation_guidance,
                                        model_settings, validation_problems)
-from backend.domain import generation_checks, attachments, google_drive, tenant_ai, project_archive, source_specification
+from backend.domain import generation_policy, multi_model, generation_checks, attachments, google_drive, tenant_ai, project_archive, source_specification
+from backend.api.app_names import AppSlug, assign_name
 from backend.api.projects import archive_spec, chosen_tenant, mark_spec_edited, output as project_output
 from backend.domain.source_flow import STRUCTURE_VERSION, source_flow
 from backend.domain.roles import can_develop_somewhere
@@ -192,6 +193,9 @@ class ModelChoice(BaseModel):
     # codex=本人のChatGPT枠 / gemini=設定済みGemini API（運営者の契約）
     provider: Literal["codex", "gemini", "antigravity", "openai_compatible", "claude", ""] = ""
     chat_id: UUID | None = None
+    manual_coder: multi_model.TextModel | None = None
+    roles: multi_model.Roles | None = None
+    mode: generation_policy.Mode = "standard"
 
 
 class Instruction(ModelChoice):
@@ -235,18 +239,72 @@ async def dispatch(request, db, user, project, spec, instruction=None, choice=No
 
     # Codexは全体（CODEX_ENABLED）と利用者ごとの両方で止められる。どちらかが止まっていれば使わない。
     codex_on = settings.codex_enabled and runner.codex_enabled
+    assistants = {}
+    account = {}
+    automatic = None
+    effort_options = {}
+    config = db.get(SystemSetting, multi_model.KEY)
+    enforced = config and (config.value.get("roles") or {}).get("automatic")
+    if selected.roles or enforced or selected.manual_coder:
+        from backend.api.codex import models
+        available = await models(request, project.tenant_id)
+        if not available.get("roles") or (selected.roles and available["roles"] != selected.roles.model_dump()):
+            raise HTTPException(409, "マルチモデルの設定または利用権限が変わりました。画面を開き直してください。")
+        roles = multi_model.Roles.model_validate(available["roles"])
+        if roles.automatic:
+            options = available["models"]
+            if any(m.provider == "codex" for m in roles.models()):
+                try:
+                    account = await controller(settings, runner.id, "GET", "/account", tenant_id=project.tenant_id)
+                except HTTPException:
+                    account = {}
+                if account.get("status") != "connected":
+                    options = [o for o in options if o["provider"] != "codex"]
+            roles = roles.restricted(options, selected.manual_coder)
+            if not roles:
+                raise HTTPException(409, "選択できるモデルが不足しています。Codex接続とAIおまかせの設定を確認してください。")
+            for candidate in roles.models():
+                require_provider(db, project.tenant_id, candidate.provider, runner, settings)
+            allowed_keys = {multi_model.model_key(m) for m in roles.models()}
+            for option in options:
+                key = multi_model.model_key(multi_model.Model.from_option(option))
+                if key in allowed_keys:
+                    effort_options[key] = option.get("efforts") or []
+            if selected.effort and selected.effort not in effort_options.get(multi_model.model_key(roles.coder), []):
+                compatible = next((m for m in roles.models()
+                                   if selected.effort in effort_options.get(multi_model.model_key(m), [])), None)
+                if selected.manual_coder or not compatible:
+                    raise HTTPException(422, "選択した思考レベルに対応する実装モデルがありません。")
+                # Keep the user's requested level even if the selector times out.
+                roles = roles.restricted(options, compatible)
+            if not selected.manual_coder:
+                automatic = roles.automatic
+            mode = "auto" if automatic else "standard"
+        elif selected.manual_coder or enforced:
+            raise HTTPException(409, "AIおまかせの設定が変更されました。画面を開き直してください。")
+        else:
+            mode = generation_policy.resolve_mode(selected.mode, spec, instruction)
+        coder = {"fast": roles.fast_coder, "quality": roles.quality_coder}.get(mode) or roles.coder
+        for key in ("reviewer", "security", "planner", "tester"):
+            if mode == "fast" and (key == "tester" or (key == "planner" and not roles.approve_plan)):
+                continue
+            role = getattr(roles, key)
+            if role:
+                require_provider(db, project.tenant_id, role.provider, runner, settings)
+                assistants[key] = role
+        selected = selected.model_copy(update={"roles": roles, "provider": coder.provider, "model": coder.model,
+                                               "effort": selected.effort if roles.automatic else ""})
     preferred = default_provider(db, project.tenant_id)
     if preferred and selected.provider and preferred != selected.provider:
         raise HTTPException(409, "テナントの既定AIが変更されました。モデルを選び直してください。")
     provider = preferred or selected.provider or ("gemini" if not codex_on else "")
-    account = {}
 
     if not provider and codex_on:
         account = await controller(settings, runner.id, "GET", "/account", tenant_id=project.tenant_id)
         provider = account.get("generator") or "codex"
 
     require_provider(db, project.tenant_id, provider, runner, settings)
-    if provider == "codex":
+    if provider == "codex" or any(role.provider == "codex" for role in assistants.values()):
         if not settings.codex_enabled:
             raise HTTPException(403, "Codexは無効になっています。Geminiなど別のAIを選択してください。")
         if not runner.codex_enabled:
@@ -254,6 +312,8 @@ async def dispatch(request, db, user, project, spec, instruction=None, choice=No
         if not account:
             account = await controller(settings, runner.id, "GET", "/account", tenant_id=project.tenant_id)
         if account.get("status") != "connected":
+            if assistants:
+                raise HTTPException(409, "マルチモデルの担当にCodexが含まれています。先にCodexへ接続してください。")
             raise HTTPException(409, "先に本人のChatGPTアカウントでCodexへログインしてください。"
                                      "Geminiのモデルを選べば、接続なしで作成できます。")
 
@@ -276,7 +336,8 @@ async def dispatch(request, db, user, project, spec, instruction=None, choice=No
             raise HTTPException(422, "選択肢に無い Gemini のモデルです。画面を開き直して選び直してください。")
 
     chosen = (gemini_settings(selected.model, selected.effort) if provider in {"gemini", "antigravity"}
-              else {"model": selected.model.removeprefix("openai-compatible-")} if provider == "openai_compatible"
+              else {"model": selected.model if selected.roles else selected.model.removeprefix("openai-compatible-")}
+              if provider == "openai_compatible"
               else model_settings(selected.model, selected.effort))
 
     spec = runtime_spec(db, project, spec)
@@ -297,6 +358,14 @@ async def dispatch(request, db, user, project, spec, instruction=None, choice=No
     body = {"job_id": job.id, "project_id": project.id, "specification": snapshot, "instruction": instruction,
             "model": chosen.get("model"), "effort": chosen.get("effort"), "generator": provider,
             "requested_by": user.display_name or user.email}
+    if selected.roles:
+        if automatic:
+            body["automatic"] = automatic.model_dump()
+            body["effort_options"] = effort_options
+        body.update(mode=mode, approve_plan=roles.approve_plan, auto_repair=roles.auto_repair and mode != "fast")
+        body.update({key: role.model_dump() for key, role in assistants.items()})
+        if roles.pricing:
+            body["pricing"] = roles.pricing.model_dump()
     route = "/jobs/start"
     if source_bundle is not None:
         route = "/jobs/start-from-source"
@@ -485,7 +554,7 @@ async def export_project(project_id: UUID, request: Request, db: Session = Depen
 
 
 @router.post("/import-archive", status_code=201)
-async def import_project(request: Request, tenant_id: UUID | None = None, db: Session = Depends(get_db)):
+async def import_project(request: Request, app_slug: AppSlug, tenant_id: UUID | None = None, db: Session = Depends(get_db)):
     user = actor(request, db)
     if not can_develop_somewhere(db, user):
         raise HTTPException(403, "プロジェクトの作成権限が必要です。")
@@ -506,6 +575,7 @@ async def import_project(request: Request, tenant_id: UUID | None = None, db: Se
                       **spec.model_dump(exclude={"llm", "google_drive"}))
     db.add(project)
     db.flush()
+    assign_name(db, project, app_slug)
     if sources.files:
         result = await controller(request.app.state.settings, user.id, "POST",
                                   f"/projects/{project.id}/import-sources", sources.model_dump(),
@@ -775,8 +845,14 @@ def record_result(job, result):
     終わった生成は、消費が「未取得」のまま残っていた。
     """
     job.status = result["status"]
+    if job.status == "generating" and isinstance(result.get("checks"), dict) and ({"planning", "selection"} & result["checks"].keys()):
+        job.checks = generation_checks.normalized(result["checks"])
     if job.status in {"generated", "failed"}:
         job.checks = generation_checks.normalized(result.get("checks"))
+    selection = (getattr(job, "checks", None) or {}).get("selection")
+    if selection:
+        job.provider, job.model = selection["coder"]["provider"], selection["coder"]["model"]
+        job.effort = selection["efforts"].get("coder")
     usage = result.get("usage") if isinstance(result.get("usage"), dict) else {}
 
     for field in ("input_tokens", "output_tokens", "cached_tokens", "total_tokens"):
@@ -847,6 +923,23 @@ async def refresh(project_id: UUID, job_id: UUID, request: Request):
     return await run_in_threadpool(apply_status, request, project_id, job_id, result)
 
 
+@router.post("/{project_id}/jobs/{job_id}/approve-plan")
+async def approve_plan(project_id: UUID, job_id: UUID, request: Request, db: Session = Depends(get_db)):
+    user = actor(request, db)
+    job = owned_job(db, project_id, job_id, user)
+    if job.owner_id != user.id:
+        raise HTTPException(403, "依頼した本人だけが計画を承認できます。")
+    project = db.get(Project, str(project_id))
+    if (job.status != "generating" or project.spec_revision != job.revision
+            or (job.checks or {}).get("execution", {}).get("approval") != "waiting"):
+        raise HTTPException(409, "承認待ちの計画を確認してください。")
+    result = await controller(request.app.state.settings, job.owner_id, "POST",
+                              f"/jobs/{job_id}/approve-plan", tenant_id=project.tenant_id)
+    db.add(Audit(actor_id=user.id, action="generation.plan_approved", resource_id=job.id))
+    db.commit()
+    return result
+
+
 @router.post("/{project_id}/jobs/{job_id}/cancel")
 async def cancel(project_id: UUID, job_id: UUID, request: Request):
     """実行中の生成を止める。止めた状態を残し、自動では作り直さない。"""
@@ -874,6 +967,9 @@ def revalidation_target(request, project_id, job_id):
         user = actor(request, db)
         job = owned_job(db, project_id, job_id, user)
 
+        execution = (job.checks or {}).get("execution", {})
+        if execution.get("approval") not in (None, "approved") or execution.get("limited"):
+            raise HTTPException(409, "計画承認または予算で停止したため、新しく依頼してください。")
         if job.status != "failed" or job.source_type in STORED_SOURCE_TYPES:
             raise HTTPException(409, "失敗または停止した生成だけを再検査できます。")
         latest = db.scalar(select(GenerationJob.id).where(GenerationJob.project_id == str(project_id))

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { ref, watch } from 'vue'
+import SystemGenerationRoles from './SystemGenerationRoles.vue'
 import SystemGemini from '@/components/SystemGemini.vue'
 import SystemLlmProvider from '@/components/SystemLlmProvider.vue'
 import SystemCodexKey from '@/components/SystemCodexKey.vue'
@@ -15,7 +16,7 @@ const providers = [
   { title: 'Gemini', value: 'gemini' }, { title: 'Claude', value: 'claude' },
   { title: 'Antigravity', value: 'antigravity' }, { title: 'OpenAI互換API', value: 'openai_compatible' },
 ]
-const tab = ref<'gemini' | 'antigravity' | 'openai-compatible' | 'claude' | 'codex'>('gemini')
+const tab = ref<'gemini' | 'antigravity' | 'openai-compatible' | 'claude' | 'codex' | 'roles'>('gemini')
 </script>
 
 <template>
@@ -33,10 +34,12 @@ const tab = ref<'gemini' | 'antigravity' | 'openai-compatible' | 'claude' | 'cod
       <v-tab value="openai-compatible" prepend-icon="mdi-api">OpenAI互換API</v-tab>
       <v-tab value="claude" prepend-icon="mdi-asterisk">Claude</v-tab>
       <v-tab value="codex" prepend-icon="mdi-key-outline">Codex</v-tab>
+      <v-tab v-if="!tenant" value="roles" prepend-icon="mdi-account-group-outline">マルチモデル</v-tab>
     </v-tabs>
-    <SystemGemini v-if="tab === 'gemini'" :tenant="tenant" />
+    <SystemGenerationRoles v-if="tab === 'roles' && !tenant" />
+    <SystemGemini v-else-if="tab === 'gemini'" :tenant="tenant" />
     <SystemCodexKey v-else-if="tab === 'codex'" :tenant="tenant" />
-    <SystemLlmProvider v-else :key="tab" :kind="tab" :tenant="tenant" />
+    <SystemLlmProvider v-else-if="tab !== 'roles'" :key="tab" :kind="tab" :tenant="tenant" />
   </v-card>
 </template>
 

@@ -40,6 +40,8 @@ GENERATION_ERRORS = {
     "provider_busy": "Gemini APIの混雑が続き、生成を開始できませんでした。少し待つか、別のGeminiモデルまたはCodexを選んで再実行してください。 [provider_busy]",
     "usage_limit": "ChatGPTの利用枠の上限に達しました。時間を置くか、Geminiのモデルを選んで再実行してください。 [usage_limit]",
     "cancelled": "生成を中止しました。",
+    "approval": "計画の承認が完了しなかったため、実装を開始しませんでした。",
+    "budget": "概算予算に達したか、使用量を取得できなかったため、実装を開始しませんでした。",
     # 実行環境が「そのジョブを知らない」と答えた場合。枠や接続の問題ではないので、
     # 接続を確かめさせる文面を出さない。たいていは別の生成が先に走っていた。
     "not_dispatched": "生成の依頼が実行環境へ届きませんでした。別の生成が終わってから、もう一度お試しください。 [not_dispatched]",
@@ -97,6 +99,8 @@ BASELINE_PACKAGES = ("fastapi", "uvicorn")
 
 REASONING_EFFORTS = ("low", "medium", "high", "xhigh", "max", "ultra")
 GEMINI_THINKING_LEVELS = {
+    "gemini-helium": ("minimal", "low", "medium", "high"),
+    "gemini-4-neon": ("low", "medium", "high"),
     "gemini-3.8-flash": ("low", "medium", "high"),
     "gemini-3.5-flash": ("minimal", "low", "medium", "high"),
 }

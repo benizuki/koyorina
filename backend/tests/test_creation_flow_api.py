@@ -23,7 +23,7 @@ def test_sample_analysis_and_visualization_profile_round_trip(context):
         "column_mappings": [{"column": column["name"], "role": column["suggested_role"]}
                             for column in sample["columns"]],
     }}
-    created = client.post("/api/projects", json=payload)
+    created = client.post("/api/projects", json=payload | {"app_slug": "test-app"})
     assert created.status_code == 201, created.text
     profile = created.json()["creation_profile"]
     assert profile["app_pattern"] == "local_file_visualization"
@@ -43,7 +43,7 @@ def test_sample_analysis_requires_login(context):
 def test_generation_prompt_can_be_edited_and_saved(context):
     client, _ = context
     login(client)
-    created = client.post("/api/projects", json=INPUT)
+    created = client.post("/api/projects", json=INPUT | {"app_slug": "test-app"})
     assert created.status_code == 201, created.text
     project = created.json()
     edited = "売上の月別推移を1つのグラフで確認できるようにしてください。"
@@ -70,7 +70,7 @@ PROMPT_PROJECT = {
 def test_project_can_be_created_from_prompt_only(context):
     client, _ = context
     login(client)
-    created = client.post("/api/projects", json=PROMPT_PROJECT)
+    created = client.post("/api/projects", json=PROMPT_PROJECT | {"app_slug": "test-app"})
     assert created.status_code == 201, created.text
     project = created.json()
     assert project["generation_prompt"] == PROMPT_PROJECT["generation_prompt"]
@@ -94,12 +94,12 @@ def test_project_can_be_created_from_prompt_only(context):
 def test_prompt_mode_requires_a_prompt(context):
     client, _ = context
     login(client)
-    response = client.post("/api/projects", json={**PROMPT_PROJECT, "generation_prompt": " "})
+    response = client.post("/api/projects", json={"app_slug": "test-app", **PROMPT_PROJECT, "generation_prompt": " "})
     assert response.status_code == 422
 
 
 def test_guided_mode_still_requires_fields(context):
     client, _ = context
     login(client)
-    response = client.post("/api/projects", json={**INPUT, "fields": [], "tables": []})
+    response = client.post("/api/projects", json={"app_slug": "test-app", **INPUT, "fields": [], "tables": []})
     assert response.status_code == 422

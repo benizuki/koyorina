@@ -74,7 +74,10 @@ def build_config(workspace: Path, model: str, tools: list, state_dir: str, think
         workspaces=[str(workspace)], tools=tools,
         # スキルの一覧は載せない。コマンドを実行できず、道具も作業場所の中しか見えないので、
         # スキル（作業場所の外）は読めない。載せると「あると書いてあるのに読めない」ことになる。
-        system_instructions=conventions(with_skills=False) + SYSTEM_NOTE,
+        system_instructions=(conventions(with_skills=False) + SYSTEM_NOTE
+                             + f" For read_file and write_file, always pass an absolute path under {workspace}/."
+                             + f" Prefix project-relative names from list_files and check_files with {workspace}/"
+                             + f" (example: {workspace}/pyproject.toml). Use relative paths in reports."),
         # 組み込みの道具は終了だけ。読み書きは Koyorina の道具（作業場所の中だけ）に限る。
         capabilities=CapabilitiesConfig(enable_subagents=False, enabled_tools=[BuiltinTools.FINISH]),
         policies=[policy.deny_all(), policy.allow(BuiltinTools.FINISH.value),
@@ -100,7 +103,8 @@ def attached(workspace: Path, job_id=None) -> list:
 async def run(workspace: Path, *, prompt, model: str, progress, thinking_level: str = "",
               installer=None, agent_factory=None, config_builder=None) -> dict:
     """1ターン。書いたファイルは workspace に残る。使ったトークンを返す。"""
-    tools = sdk_tools(workspace, progress, installer)
+    workspace = workspace.resolve(strict=True)
+    tools = sdk_tools(workspace, progress, installer, absolute_paths=True)
     state_dir = tempfile.mkdtemp(prefix="gemini-sdk-", dir="/tmp" if Path("/tmp").is_dir() else None)
     detail = "／".join(filter(None, [model, thinking_level]))
     progress.record("status", f"生成を開始しました（{detail}）。Geminiの応答を待っています。")

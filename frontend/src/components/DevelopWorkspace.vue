@@ -17,12 +17,12 @@ import { useDoneNotice } from '@/composables/useDoneNotice'
 import { useGeneration } from '@/composables/useGeneration'
 import { usePreview } from '@/composables/usePreview'
 import { stored } from '@/composables/useStored'
-import type { Project } from '@/types'
+import type { GenerationChoice as Choice, Project } from '@/types'
 const props = defineProps<{ project: Project; enabled: boolean; previewEnabled: boolean
   shellEnabled?: boolean; localCodexEnabled?: boolean; canOperatePublication?: boolean }>()
 const emit = defineEmits<{ connect: []; editSpec: []; openPublicationOperations: [];
   saveRequirements: [requirements: string[]]; savePrompt: [prompt: string]; appImported: [project: Project] }>()
-const { jobs, loading, error, refresh, generate, sendInstruction, cancel, revalidate, revalidation,
+const { jobs, loading, error, refresh, generate, sendInstruction, approvePlan, cancel, revalidate, revalidation,
         downloadLocalPackage, uploadLocalArtifact, importPhase, importError, importChatId,
         importCanSaveCode } = useGeneration(props.project.id)
 const { status, refresh: refreshAccount } = useCodex(() => props.project.tenant_id)
@@ -111,7 +111,6 @@ const goalLabels: Record<string, string> = {
   approval: '申請・承認', inquiry: '問い合わせ・タスク管理', inventory: '在庫・貸出管理', schedule: '予定・進捗管理',
   performance_comparison: '実績の比較', reporting: '集計・レポート', pareto: 'パレート図', records: 'データ管理', ai_processing: 'AI処理', other: 'その他',
 }
-type Choice = { model: string; effort: string; provider: string; chat_id: string }
 async function run(choice: Choice) { await generate(choice) }
 async function instruct(text: string, choice: Choice) { await sendInstruction(text, choice) }
 // 接続状態は生成が終わってから取り直す。実行中に聞いても実行環境は直前の値を返すだけで、
@@ -187,7 +186,7 @@ onMounted(async () => { await Promise.all([refresh(), refreshAccount(), beat()])
           :import-chat-id="importChatId"
           :import-can-save-code="importCanSaveCode && !!localFile && !readOnly && !requirementsChanged && !promptEditing"
           @save-import-code="uploadLocal('code')"
-          @generate="run" @instruct="instruct" @cancel="cancel" @revalidate="revalidate"
+          @generate="run" @instruct="instruct" @approve-plan="approvePlan" @cancel="cancel" @revalidate="revalidate"
           @connect="emit('connect')" />
       </v-card>
       <div class="grip" role="separator" tabindex="0" aria-label="左右の幅を調整"
@@ -208,7 +207,7 @@ onMounted(async () => { await Promise.all([refresh(), refreshAccount(), beat()])
         <div class="side-body pa-5"
           :class="{ 'side-body--profile': side === 'spec' && specSection === 'profile',
             'side-body--runtime': side === 'runtime' }">
-          <PublicationPanel v-show="side === 'publication'" :project-id="project.id" :jobs="jobs"
+          <PublicationPanel :key="project.app_slug ?? project.id" v-show="side === 'publication'" :project-id="project.id" :jobs="jobs"
             :readonly="readOnly" :visible="side === 'publication'" :can-operate="canOperatePublication"
             @open-operations="emit('openPublicationOperations')"
             @done="result => announce(result.type, result.text, result.label)" />

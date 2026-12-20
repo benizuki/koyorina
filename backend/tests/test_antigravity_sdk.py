@@ -156,7 +156,44 @@ def test_the_real_config_turns_off_tracing_and_builtin_tools(tmp_path, monkeypat
     from backend.worker.gemini_agent import sdk_tools
     tools = sdk_tools(tmp_path, Progress(tmp_path, "j"))
     config = sdk.build_config(tmp_path, "gemini-3.8-flash", tools, str(tmp_path), "high")
+    assert f"{tmp_path}/pyproject.toml" in config.system_instructions
     assert config.debug_config.enable_server_side_tracing is False
     assert config.capabilities.enabled_tools == [antigravity.BuiltinTools.FINISH]
     text = next(m for m in config.models if m.name == "gemini-3.8-flash")
     assert text.endpoint.options.thinking_level.value == "high"
+
+
+def test_sdk_absolute_paths_round_trip_without_exposing_workspace(tmp_path):
+    from backend.domain.generation import code_bundle_from_workspace
+    from backend.tests.test_codex_generation import BUNDLE
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    progress = Progress(tmp_path, "job")
+    outside = tmp_path / "workspace-other"
+    outside.mkdir()
+    (outside / "file.py").write_text("unchanged")
+    captured = {}
+
+    def capture(root, model, tools, state_dir, thinking_level=""):
+        captured.update({tool.__name__: tool for tool in tools})
+        return builder(root, model, tools, state_dir, thinking_level)
+
+    # The SDK checks the absolute path before invoking the project file tools.
+    script = [("write_file", {"path": str(workspace / f["path"]), "text": f["content"]})
+              for f in BUNDLE["files"]]
+    asyncio.run(sdk.run(workspace, prompt="作って", model="gemini-helium", progress=progress,
+                        agent_factory=fake_agent(script), config_builder=capture))
+    assert captured["check_files"]()["problems"] == []
+    assert {f.path for f in code_bundle_from_workspace(workspace).files} == {f["path"] for f in BUNDLE["files"]}
+    for f in BUNDLE["files"]:
+        path = f["path"]
+        assert captured["read_file"](str(workspace / path)) == captured["read_file"](path) == {
+            "status": "read", "path": path, "text": f["content"]}
+    assert str(workspace) not in str(progress.data)
+    (workspace / "link").symlink_to(outside, target_is_directory=True)
+    for target in (outside / "file.py", workspace / "link/file.py", workspace / "../workspace-other/file.py",
+                   workspace / "backend/../pyproject.toml", workspace / ".env", workspace / "bad.exe"):
+        assert captured["read_file"](str(target))["status"] == "rejected"
+        assert captured["write_file"](str(target), "test")["status"] == "rejected"
+    assert (outside / "file.py").read_text() == "unchanged"

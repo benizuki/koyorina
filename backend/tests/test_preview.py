@@ -53,7 +53,7 @@ def generated_job(sessions, client, owner="alice@example.com"):
             if tenant_id and not db.get(UserTenant, (member.id, tenant_id)):
                 db.add(UserTenant(user_id=member.id, tenant_id=tenant_id, role="developer"))
     login(client, owner)
-    project = client.post("/api/projects", json=INPUT).json()
+    project = client.post("/api/projects", json=INPUT | {"app_slug": "test-app"}).json()
     client.post(f"/api/projects/{project['id']}/approve", json={"revision": 1})
     with sessions.begin() as db:
         record = db.get(Project, project["id"])
