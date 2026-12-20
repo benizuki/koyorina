@@ -15,5 +15,3 @@ publication:
   registrySecret: registry-push
   registryCaSecret: registry-ca
   node: ""
-  internalRegistry:
-    enabled: true

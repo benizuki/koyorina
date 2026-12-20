@@ -100,8 +100,6 @@ spec:
             - {name: PUBLICATION_CONTROLLER_HELPER_IMAGE, value: {{ $helperImage | quote }}}
             - {name: PUBLICATION_CONTROLLER_MAX_BUILDS, value: {{ $pub.maxBuilds | quote }}}
             - {name: PUBLICATION_CONTROLLER_BUILD_TIMEOUT, value: {{ $pub.buildTimeout | quote }}}
-            # 内部Registryのガベージコレクションの時刻（UTCの時）。内部Registryが無ければ行わない。
-            - {name: PUBLICATION_CONTROLLER_REGISTRY_GC_HOUR, value: {{ ternary $pub.internalRegistry.gcHourUtc -1 $pub.internalRegistry.enabled | quote }}}
             - {name: PUBLICATION_CONTROLLER_STARTUP_TIMEOUT, value: {{ $pub.startupTimeout | quote }}}
             - {name: PUBLICATION_CONTROLLER_STORAGE_CLASS, value: {{ $pub.storageClass | quote }}}
             - {name: PUBLICATION_CONTROLLER_DATA_STORAGE_CLASS, value: {{ $pub.dataStorageClass | quote }}}
@@ -161,13 +159,6 @@ spec:
     {{- if eq .Values.appRegistryKind "private" }}
     - to: [{ipBlock: {cidr: {{ $pub.registryCidr }}}}]
       ports: [{protocol: TCP, port: {{ $registryPort }}}]
-    {{- if $pub.internalRegistry.enabled }}
-    # NodePort traffic may be evaluated after DNAT to the registry pod.
-    - to:
-        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: {{ .Release.Name }}-registry}}
-          podSelector: {matchLabels: {app: registry}}
-      ports: [{protocol: TCP, port: 5000}]
-    {{- end }}
     {{- end }}
     # WIF and AR are selectable at runtime even on an on-premises cluster.
     - to: [{ipBlock: {cidr: 0.0.0.0/0, except: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16]}}]
@@ -190,13 +181,6 @@ spec:
     {{- if eq .Values.appRegistryKind "private" }}
     - to: [{ipBlock: {cidr: {{ $pub.registryCidr }}}}]
       ports: [{protocol: TCP, port: {{ $registryPort }}}]
-    {{- if $pub.internalRegistry.enabled }}
-    # NodePort traffic may be evaluated after DNAT to the registry pod.
-    - to:
-        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: {{ .Release.Name }}-registry}}
-          podSelector: {matchLabels: {app: registry}}
-      ports: [{protocol: TCP, port: 5000}]
-    {{- end }}
     {{- end }}
 ---
 apiVersion: networking.k8s.io/v1

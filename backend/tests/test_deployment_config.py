@@ -150,16 +150,6 @@ def test_the_app_reads_the_cluster_but_cannot_change_it():
     assert deployment["spec"]["template"]["spec"]["serviceAccountName"] == "koyorina-viewer"
 
 
-def test_generated_application_images_stay_inside_the_cluster():
-    """クラスタ内レジストリは外へ出さない。"""
-    from backend.tests.chart import PUBLICATION
-    documents = render(PUBLICATION)
-    policy = find(documents, "NetworkPolicy", "registry-no-egress", "koyorina-registry")
-    assert policy["spec"]["podSelector"] == {}
-    assert "Egress" in policy["spec"]["policyTypes"]
-    assert not policy["spec"].get("egress")  # 外へは出さない
-
-
 def test_application_image_registry_is_configurable():
     """イメージの置き場は設定で選ぶ。本番はArtifact Registryで脆弱性検査を付ける。"""
     from backend.domain import app_images
@@ -171,7 +161,7 @@ def test_application_image_registry_is_configurable():
     assert config["data"]["APP_REGISTRY_KIND"] == "artifact"
     assert config["data"]["APP_REGISTRY_HOST"] == gce["appRegistryHost"]
 
-    # オンプレは初期状態では未設定。内部Registryを選ぶと公開基盤の値が反映される。
+    # オンプレは初期状態では未設定。自前のRegistryを選ぶと公開基盤の値が反映される。
     onprem = find(render(files=("setup/helm/koyorina-values.onprem.yaml.example",)), "ConfigMap", "koyorina-config")
     assert onprem["data"]["APP_REGISTRY_KIND"] == "unconfigured"
     assert onprem["data"]["APP_REGISTRY_HOST"] == ""
@@ -380,7 +370,7 @@ def pod_memory_limit():
 EXPOSURE_SETTINGS = (
     ("gateway", "enabled"), ("ingress", "enabled"), ("codex", "enabled"),
     ("previewShellEnabled",), ("localCodexEnabled",), ("auditLogRequestContent",),
-    ("publication", "enabled"), ("publication", "internalRegistry", "enabled"),
+    ("publication", "enabled"),
     ("publication", "registryHttp"), ("appNetworkPolicy", "enabled"),
 )
 

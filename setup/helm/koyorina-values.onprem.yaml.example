@@ -71,25 +71,18 @@ auditLogRequestContent: false   # 生成Podの通信監査ログに、要求の�
 # 有効にすると、生成アプリをビルドして、利用者向けの公開アプリとして *.<domain> で配信する。
 publication:
   enabled: false
-  # 内部Registryを作る。LoadBalancer（またはNodePort）で、クラスタの外にも開く。
-  internalRegistry:
-    enabled: false
   # 内部Registryを平文HTTPで使う（ノードとの間のパスワードも暗号化されない）。
   registryHttp: false
 # 公開基盤を有効にする場合は、ほかに次の値が要る（作業手順は docs/deployment/publication.md）。
-#   appRegistryKind: private           # 内部Registry。Artifact Registryなら artifact
+#   appRegistryKind: private           # 自前で用意した内部Registry。Artifact Registryなら artifact
 #   appRegistryHost: registry.internal.example:30500
 #   publication:
 #     ciliumEnabled: false             # Cilium導入済みなら true
 #     buildkitImage: moby/buildkit@sha256:...   # setup/publication/resolve_images.py で解決
 #     helperImage: python@sha256:...
 #     kubernetesApiCidr: 192.0.2.11/32          # setup/publication/resolve_api_cidr.py で解決
-#     registryCidr: 192.0.2.40/32               # 内部Registryの場合
+#     registryCidr: 192.0.2.40/32               # 内部RegistryのIP（内部Registryの場合）
 #     dataStorageClass: local-path              # 公開アプリのデータ（SQLite）の置き場
-#     internalRegistry:
-#       loadBalancerIP: 192.0.2.40
-#       storageClass: local-path
-#       storageSize: 50Gi
 
 # 生成アプリのイメージ置き場。公開基盤を有効にするまでは未設定のままにする。
 appRegistryKind: unconfigured

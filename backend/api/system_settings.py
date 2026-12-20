@@ -341,7 +341,7 @@ def registry_update(payload: system_registry.RegistrySelection, request: Request
             raise HTTPException(409, 'Compose版はローカルRegistryを使用します。接続先は変更できません。')
 
         if payload.kind == 'private' and request.app.state.settings.app_registry_kind != 'private':
-            raise HTTPException(409, '内部RegistryをHelmの配備設定で構成してから選択してください。')
+            raise HTTPException(409, '内部Registryの接続先をHelmの配備設定（appRegistryHost）で指定してから選択してください。')
 
         row = db.get(SystemSetting, system_registry.KEY) or SystemSetting(key=system_registry.KEY)
 

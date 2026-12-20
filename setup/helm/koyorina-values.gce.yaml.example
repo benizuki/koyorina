@@ -96,8 +96,6 @@ auditLogRequestContent: false   # 生成Podの通信監査ログに、要求の�
 # 有効にする場合は buildkitImage・helperImage・kubernetesApiCidr なども要る。
 publication:
   enabled: false
-  internalRegistry:
-    enabled: false              # GCEではArtifact Registryを使う
   registryHttp: false
 
 # 生成アプリのイメージはArtifact Registryへ取り込む（脆弱性検査が付く）。

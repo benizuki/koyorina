@@ -62,9 +62,6 @@ class ControllerSettings(BaseSettings):
     registry_ca_secret: str = ''
     # ADC may be configured using an external_account credential file, never a SA key.
     gcp_service_account: str = ''
-    # 内部Registryのガベージコレクションを始める時刻（UTCの時）。-1で行わない。既定は日本時間3時。
-    registry_gc_hour: int = Field(default=18, ge=-1, le=23)
-    registry_gc_timeout: int = Field(default=1800, ge=60, le=7200)
     assets: Path = Path('/app/docker/publication')
 
     @model_validator(mode='after')
@@ -99,10 +96,6 @@ class ControllerSettings(BaseSettings):
     @property
     def runtime_namespace(self):
         return f'{self.app_name}-published'
-
-    @property
-    def registry_namespace(self):
-        return f'{self.app_name}-registry'
 
 
 class BuildInput(BaseModel):
@@ -196,8 +189,6 @@ class Controller:
         self.lock = asyncio.Lock()
         self.pull_refreshed = {}
         self.transport_lock = asyncio.Lock()
-        # 内部Registryのガベージコレクション中。push と削除を受け付けない（壊れるため）。
-        self.maintenance = False
 
     async def kube(self, method, resource, name='', body=None, group='api/v1', runtime=False, query='', text=False, cluster=False,
                    namespace=None):
@@ -283,7 +274,7 @@ class Controller:
         host = (registry or {}).get('host') or self.settings.registry_host
         http = (registry or {}).get('http', self.settings.registry_http)
         if host != self.settings.registry_host:
-            raise HTTPException(422, 'ノードのPull設定を変更できるのはHelmで配備した内部Registryです。接続先を変更する場合はHelmのvaluesも更新してください。')
+            raise HTTPException(422, 'ノードのPull設定を変更できるのはHelmの配備設定で指定した内部Registryです。接続先を変更する場合はHelmのvaluesも更新してください。')
         desired = {'host': host, 'http': http}
         await self.kube('PATCH', 'configmaps', TRANSPORT_CONFIG, body={'apiVersion': 'v1', 'kind': 'ConfigMap',
             'metadata': {'name': TRANSPORT_CONFIG}, 'data': {'transport': json.dumps(desired)}})
@@ -314,10 +305,10 @@ class Controller:
         try:
             if registry.kind == 'private':
                 if self.settings.registry_kind != 'private':
-                    return {'ok': False, 'message': '内部RegistryをHelmの配備設定で構成してください。'}
+                    return {'ok': False, 'message': '内部Registryの接続先をHelmの配備設定（appRegistryHost）で指定してください。'}
                 if not registry.host:
                     await self.ensure_transport(registry.model_dump(exclude={'password'}))
-                    return {'ok': True, 'message': 'Helmで配備した内部Registry設定を使用し、全ノードへのHTTP/TLS設定の反映を確認しました。'}
+                    return {'ok': True, 'message': 'Helmの配備設定で指定した内部Registryを使用し、全ノードへのHTTP/TLS設定の反映を確認しました。'}
                 trust = ssl.create_default_context()
                 if not registry.http and self.settings.registry_ca_secret:
                     ca = await self.kube('GET', 'secrets', self.settings.registry_ca_secret)
@@ -426,8 +417,6 @@ class Controller:
     async def submit(self, build_id, payload):
         raw = await run_in_threadpool(unpack_source, payload.source, payload.source_hash)
         async with self.lock:
-            if self.maintenance:
-                raise HTTPException(409, 'Registry maintenance is running')
             name = 'build-' + str(build_id)
             existing = await self.record(name)
             if existing:
@@ -706,8 +695,6 @@ sed -n 's/.*"containerimage.digest": "\(sha256:[a-f0-9]*\)".*/\1/p' /tmp/result.
         removed, failed = [], []
         keep = set(payload.keep_digests)
         async with self.lock:
-            if self.maintenance:
-                raise HTTPException(409, 'Registry maintenance is running')
             for build in payload.builds:
                 name = 'build-' + str(build.id)
                 state = await self.record(name)
@@ -730,83 +717,6 @@ sed -n 's/.*"containerimage.digest": "\(sha256:[a-f0-9]*\)".*/\1/p' /tmp/result.
                 await self.kube('DELETE', 'configmaps', name)
                 removed.append(str(build.id))
         return {'removed': removed, 'failed': failed}
-
-    def gc_job(self, name, deployment):
-        """Registryと同じイメージ・保存領域・権限で garbage-collect を1回だけ走らせるJob。
-
-        Registryは止めない。GCが壊すのは同時に書き込まれたときだけで、書き込むのは
-        このコントローラーが管理するビルドと削除に限られる（maintenance で止めている）。
-        pull（公開アプリの起動）はそのまま続けられる。
-
-        --delete-untagged はタグの無いマニフェスト（上書きされたビルドキャッシュ）も消す。
-        ビルドは単一のマニフェストで push しており、インデックスの子を巻き込むことはない。
-        """
-        pod = deployment['spec']['template']['spec']
-        registry = next(c for c in pod['containers'] if c['name'] == 'registry')
-        data = next(v for v in pod['volumes'] if v['name'] == 'data')
-        root = next((e['value'] for e in registry.get('env', [])
-                     if e['name'] == 'REGISTRY_STORAGE_FILESYSTEM_ROOTDIRECTORY'), '/var/lib/registry')
-        return {'apiVersion': 'batch/v1', 'kind': 'Job', 'metadata': {'name': name, 'labels': {'app': 'registry-gc'}},
-            'spec': {'backoffLimit': 0, 'activeDeadlineSeconds': self.settings.registry_gc_timeout,
-                'ttlSecondsAfterFinished': 86400,
-                'template': {'metadata': {'labels': {'app': 'registry-gc'}}, 'spec': {
-                    'restartPolicy': 'Never', 'automountServiceAccountToken': False, 'enableServiceLinks': False,
-                    'securityContext': pod.get('securityContext', {}),
-                    # RWOの保存領域は、Registryと同じノードでしか同時に使えない。
-                    'affinity': {'podAffinity': {'requiredDuringSchedulingIgnoredDuringExecution': [{
-                        'labelSelector': {'matchLabels': {'app': 'registry'}},
-                        'topologyKey': 'kubernetes.io/hostname'}]}},
-                    'tolerations': pod.get('tolerations', []),
-                    'containers': [{'name': 'gc', 'image': registry['image'],
-                        'command': ['registry', 'garbage-collect', '--delete-untagged', '/etc/distribution/config.yml'],
-                        'env': [{'name': 'REGISTRY_STORAGE_FILESYSTEM_ROOTDIRECTORY', 'value': root},
-                                {'name': 'REGISTRY_STORAGE_DELETE_ENABLED', 'value': 'true'}],
-                        'securityContext': registry.get('securityContext', {}),
-                        'resources': registry.get('resources', {}),
-                        'volumeMounts': [{'name': 'data', 'mountPath': root}]}],
-                    'volumes': [data]}}}}
-
-    async def collect_garbage(self, now=None):
-        """1日1回、決めた時刻に内部Registryの使わなくなったデータを消す。"""
-        hour = self.settings.registry_gc_hour
-        now = now or datetime.now(timezone.utc)
-        if hour < 0 or now.hour != hour:
-            return None
-        day = now.date().isoformat()
-        if ((await self.record('registry-gc')) or {}).get('day') == day:
-            return None
-        namespace = self.settings.registry_namespace
-        try:
-            deployment = await self.kube('GET', 'deployments', 'registry', group='apis/apps/v1', namespace=namespace)
-        except HTTPException:
-            deployment = None  # 権限が無い＝内部Registryを配備していない
-        if not deployment:
-            return None  # 内部Registryを使わない構成（Artifact Registryなど）
-        async with self.lock:
-            records = await self.kube('GET', 'configmaps', query='?labelSelector=koyorina-record%3Dpublication')
-            if any(r['metadata']['name'].startswith('build-') and json.loads(r['data']['state'])['status'] in ACTIVE_BUILDS
-                   for r in (records or {}).get('items', [])):
-                return None  # ビルド中。この時間のうちに、空いたところでやり直す
-            self.maintenance = True
-        name = 'registry-gc-' + now.strftime('%Y%m%d')
-        status = 'failed'
-        try:
-            await self.kube('DELETE', 'jobs', name, group='apis/batch/v1', namespace=namespace,
-                            body={'propagationPolicy': 'Foreground'})
-            await self.kube('POST', 'jobs', group='apis/batch/v1', namespace=namespace,
-                            body=self.gc_job(name, deployment))
-            deadline = stamp() + self.settings.registry_gc_timeout + 60
-            while stamp() < deadline:
-                job = await self.kube('GET', 'jobs', name, group='apis/batch/v1', namespace=namespace)
-                result = (job or {}).get('status', {})
-                if result.get('succeeded') or result.get('failed'):
-                    status = 'succeeded' if result.get('succeeded') else 'failed'
-                    break
-                await asyncio.sleep(10)
-        finally:
-            self.maintenance = False
-            await self.record('registry-gc', {'day': day, 'status': status, 'finished': stamp()})
-        return status
 
     async def publish(self, project_id, payload):
         async with self.lock:
@@ -1079,16 +989,7 @@ def create_controller(settings=None):
                     import logging
                     logging.getLogger('koyorina.publication').warning('Reconciliation failed; retrying')
                 await asyncio.sleep(3)
-        async def maintenance():
-            # 状態合わせと分ける。GCは数分かかり、その間も公開アプリの状態は追い続ける。
-            while True:
-                try:
-                    await controller.collect_garbage()
-                except Exception:
-                    import logging
-                    logging.getLogger('koyorina.publication').warning('Registry garbage collection failed; retrying tomorrow')
-                await asyncio.sleep(60)
-        tasks = [asyncio.create_task(loop()), asyncio.create_task(maintenance())]
+        tasks = [asyncio.create_task(loop())]
         try:
             yield
         finally:

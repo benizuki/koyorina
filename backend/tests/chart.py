@@ -24,8 +24,6 @@ PUBLICATION = (
     ("publication.helperImage", "python@" + DIGEST),
     ("publication.kubernetesApiCidr", "192.0.2.11/32"),
     ("publication.registryCidr", "192.0.2.40/32"),
-    ("publication.internalRegistry.enabled", "true"),
-    ("publication.internalRegistry.loadBalancerIP", "192.0.2.40"),
     ("appRegistryKind", "private"),
     ("appRegistryHost", "registry.example.com:30500"),
 )

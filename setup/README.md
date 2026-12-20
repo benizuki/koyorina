@@ -38,7 +38,7 @@ setup/
 | StorageClass（local-path以外の場合） | [ストレージ構成](../docs/deployment/storage.md) |
 | 入口（MetalLB・NGINX Gateway Fabric・cert-manager、またはTraefik） | チャートの`gateway`/`ingress`がこれを使う |
 | Secret | `koyorina-secrets.yaml.example`をコピーして`kubectl apply --server-side` |
-| 内部Registryのノード側Pull設定（公開基盤を使う場合） | [公開機能の配備手順](../docs/deployment/publication.md) |
+| 内部Registry本体と、ノード側Pull設定（公開基盤で自前のRegistryを使う場合） | [公開機能の配備手順](../docs/deployment/publication.md) |
 
 DBマイグレーションと初期管理者の登録は、管理アプリPodのinitContainerが起動のたびに行います。
 クラスタ内PostgreSQLは`postgresql.enabled: true`でチャートに含められます（GCEはCloud SQL）。
@@ -116,7 +116,8 @@ kubectl -n koyorina logs deploy/koyorina -c migrate   # マイグレーション
 ## 公開基盤（生成アプリのビルド・公開）
 
 既定は無効です。valuesの`publication.enabled: true`と、`appRegistryKind`・`appRegistryHost`で有効にします。
-内部Registryを使う場合は`publication.internalRegistry.*`も指定します。以下は内部RegistryをHTTPで使う例です。
+チャートはRegistryを作りません。内部Registryは自前で用意し（要件は[公開機能の配備手順](../docs/deployment/publication.md#内部registry自前で用意する)）、
+その接続先を指定します。以下は内部RegistryをHTTPで使う例です。
 
 ```yaml
 appRegistryKind: private
@@ -127,28 +128,19 @@ publication:
   buildkitImage: moby/buildkit@sha256:...   # resolve_images.py で解決
   helperImage: python@sha256:...
   kubernetesApiCidr: 192.0.2.11/32          # resolve_api_cidr.py で解決
-  registryCidr: 192.0.2.40/32
-  internalRegistry:
-    enabled: true
-    serviceType: LoadBalancer
-    loadBalancerIP: 192.0.2.40
-    loadBalancerClass: metallb.io/l2
-    servicePort: 30500
-    storageClass: local-path    # CephFSなら cephfs と accessMode: ReadWriteMany
-    accessMode: ReadWriteOnce
-    storageSize: 50Gi
+  registryCidr: 192.0.2.40/32   # 内部RegistryのIP
 ```
 
-`make deploy`の後に`setup/publication/configure.py`を実行し、Registryの認証用Secret、
-サービス間認証鍵、Registry名のCoreDNSレコードを用意します。
+`make deploy`の後に`setup/publication/configure.py`を実行し、Registryの認証用Secretと
+サービス間認証鍵を用意します。
 各ノードの`/etc/rancher/k3s/registries.yaml`へのPull認証の追加は、チャートの外で行います。
 手順の詳細と、Artifact Registryを使う場合の設定は[公開機能の配備手順](../docs/deployment/publication.md)にあります。
 
 保存先は、管理者の「システム設定」→「生成アプリのイメージ保存先」で切り替えます。
 内部Registryの接続先・ユーザー名・パスワード・HTTP使用も、同じ画面で設定できます。
 接続先を空欄にすると、Helmのvaluesの`appRegistryHost`を使います。
-Registry側の認証設定、ノードのDNS、RegistryサーバーのTLS、通信許可、PVCは、
-Helmのvaluesとノード側の設定で管理します。
+Registryサーバー自体（認証・TLS・保存領域・ガベージコレクション）は自前で管理し、
+ノードのDNSと通信許可はHelmのvaluesとノード側の設定で管理します。
 画面の「HTTPで接続する」は、接続テスト・公開時に全ノードのPull設定へ反映します（`registry-node`）。
 
 ## ストレージ

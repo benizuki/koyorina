@@ -34,26 +34,30 @@ Kubernetes版と異なるため、詳細は[README](../../README.md#まず試す
 ローカルのvaluesファイルへコピーし、実際の値に置き換える。インフラ用のBuildKit・Python
 イメージもdigestで指定する。BuildKitはrootlessの版、Python helperは3.14の版を使う。
 
-## 内部Registry
+## 内部Registry（自前で用意する）
 
-`appRegistryKind: private` と、Pod・全対象ノードの両方から解決できる
-`appRegistryHost: registry.internal.example:30500` を指定する。
-クラスタService名（`.svc`）はノードのcontainerdから名前解決できる前提にしない。
+チャートはRegistryを作らない。オンプレでArtifact Registryを使わない場合は、次の条件を満たす
+Registryを別に用意し、`appRegistryKind: private` と `appRegistryHost`（ホスト名:ポート）を指定する。
+HarborやDistribution（`registry:3`）の公式の配備方法を使えばよい。
 
-`publication.internalRegistry.enabled: true` でBasic認証付きのRegistryを作れる。
-HTTPで使う場合は `publication.registryHttp: true` にする。この場合、証明書は不要。
-TLSを使う場合は `publication.registryHttp: false` にする。
-以下のTLS用Secret・CAの設定はTLS使用時のみ必要。
-事前に `<release>-registry` namespaceへ `registry-tls`（tls.crt/tls.key）と
-`registry-auth`（bcrypt形式のhtpasswd）を作る。証明書のSANはRegistryのホスト名に合わせる。
-NodePort 30500の接続元はクラスタのPod・ノードに限定するよう、ノード側ファイアウォールで設定する。
-既存の開発用Registryがある場合は、そのPVCをバックアップし、既存DeploymentをTLS・認証付きへ
-移行する。既存リソースをHelmへ取り込む際は所有情報を確認し、PVCを削除して作り直さない。
+- Docker Registry HTTP API v2を話す。
+- Basic認証で、Push・Pullできる利用者が1つある（生成アプリのリポジトリを作れる権限）。
+- マニフェストの削除を受け付ける（Distributionなら `REGISTRY_STORAGE_DELETE_ENABLED=true`）。
+  古いビルドのイメージを、公開コントローラーがこのAPIで消すため。
+- 削除後の領域を回収するガベージコレクションを、Registry側で定期的に動かす
+  （Harborはスケジュール機能、Distributionは `registry garbage-collect` を定期実行する）。
+  公開コントローラーはGCを行わない。
+- ホスト名は、Podと全ノードのcontainerdの両方から名前解決できる。クラスタのService名（`.svc`）は不可。
+- ビルドPodと全ノードから届くIPを `publication.registryCidr` に書く（NetworkPolicyで許可する範囲）。
+- HTTPSが既定。証明書のSANはホスト名に合わせ、私設CAならそのCAファイルを用意する。
+  HTTPで使う場合は `publication.registryHttp: true` にする。通信が暗号化されないため、接続元を基盤に限定する。
 
-`<release>-build` には `registry-push`（kubernetes.io/dockerconfigjson）と
-`registry-ca`（ca.crt）を作る。Push資格情報は管理アプリ・公開Podへ渡さない。
-Basic認証だけのDistribution Registryは利用者別の細かなリポジトリ権限を持たないため、
-ノードに厳密なPull専用権限が必要なら認証サービス付きのRegistryを使用する。
+Basic認証だけのRegistryは利用者別の細かなリポジトリ権限を持たないため、
+ノードに厳密なPull専用権限が必要なら認証サービス付きのRegistry（Harborなど）を使用する。
+
+`<release>-build` と `<release>-published` には `registry-push`（kubernetes.io/dockerconfigjson）を、
+`<release>-build` には私設CAの場合だけ `registry-ca`（ca.crt）を作る。どちらも後述の `configure.py` が作る。
+Push資格情報は管理アプリへ渡さない。
 
 各ノードの `/etc/rancher/k3s/registries.yaml` にHTTPまたはHTTPS endpointと認証を設定する。
 HTTPSの場合のみCAを設定する。HTTPでは通信が暗号化されないため、接続元を基盤に限定する。
@@ -77,7 +81,7 @@ configs:
 保存した設定は次のビルドから適用する。各ビルドに保存先・WIF設定を固定して記録するため、
 設定変更・コントローラー再起動後も旧版の公開・切り戻しに以前の保存先を使う。
 既存イメージのコピーや削除は行わない。過去版を使う間は以前のARリポジトリとWIF/IAMを維持する。
-内部Registryの接続先・HTTP/TLS・認証・PVCは、Helmのvaluesとノード側の設定で配備する。画面から接続先を変更しない。
+内部Registryそのものは自前で用意し、接続先・HTTP/TLSはHelmのvalues、認証はノード側の設定で指定する。画面から接続先を変更しない。
 
 ## Artifact Registry（オンプレ・GCE共通）
 
@@ -120,10 +124,8 @@ PullのSubjectへ `roles/artifactregistry.reader` を付与する。なりすま
 - 同じ中身のビルドは同じダイジェストになる。残すビルドと同じダイジェストのイメージは消さない
 - 同じプロジェクトでビルドが動いている間は消さない（push中のイメージを消さないため）
 
-内部Registryは`REGISTRY_STORAGE_DELETE_ENABLED=true`で削除を受け付ける。削除はマニフェストを
-外すだけなので、毎日`publication.internalRegistry.gcHourUtc`（既定18 = 日本時間3時）に
-公開コントローラーが`registry garbage-collect --delete-untagged`のJobを走らせて領域を空ける。
-Registryは止めない（pullは続く）。実行中はビルドの受付と削除を止め、ビルドが無い時を選ぶ。
+内部Registryでは、マニフェストの削除を受け付けるよう設定しておく。削除はマニフェストを外すだけなので、
+領域を空けるガベージコレクションはRegistry側で定期的に動かす（公開コントローラーは行わない）。
 
 Artifact Registryは同じAPIで消す。Push用の身元に`artifactregistry.versions.delete`が要る
 （`roles/artifactregistry.repoAdmin`）。無い場合はビルドと公開は動くが、古いイメージが溜まり続ける。
@@ -145,9 +147,8 @@ gcloud artifacts repositories add-iam-policy-binding <リポジトリ> --project
    `make deploy` を実行する。公開基盤のnamespaceとワークロードは、Helmリリースの一部として作られる。
    Secretがそろうまで、公開コントローラーは起動を待つ。
 2. 同じvaluesファイルを渡して `configure.py` を実行する。このスクリプトは、次のものを作る。
-   - Registryの認証用Secret（htpasswd・Push用・CA）
+   - Registryの認証用Secret（Push用・私設CAの場合はCA）
    - 公開コントローラーと管理アプリの間のサービス間認証鍵
-   - Registry名のCoreDNSレコード
    - ノードのPull接続方式の初期値
 
 ```sh
@@ -159,9 +160,9 @@ python3 setup/publication/configure.py --context YOUR_CONTEXT --release koyorina
   --registry-credentials /secure/path/registry-credentials.json   # 内部Registryの場合
 ```
 
-`registry-credentials.json` には `username`・`password` と、TLSの場合は `ca_file`・`cert_file`・`key_file`
+`registry-credentials.json` には `username`・`password` と、私設CAのTLSの場合は `ca_file`
 （実ファイルの絶対パス）を書く。サービス間認証鍵は既存値を保持してペアを作り、不一致なら上書きせず停止する。
-作業端末には `helm`・`kubectl`・`htpasswd`（TLSでは `openssl` も）と、PythonとPyYAMLが要る。
+作業端末には `helm`・`kubectl` と、PythonとPyYAMLが要る。
 今後の `make deploy` にも、必ず同じvaluesを渡す。値を渡さないと、公開基盤が既定値（無効）へ戻る。
 
 BuildKit・Python helperのイメージは、digestで指定する。次のコマンドでタグをdigestへ解決できる
@@ -284,7 +285,7 @@ BuildKitはビルドごとにベースイメージの最新版を解決し、最
 登録するユーザーにはメンテナンス DB（`postgres`）への接続、`CREATEDB` と `CREATEROLE` の権限が必要。管理用パスワードとアプリ用の資格情報は管理 DB に暗号化して保存する。管理 DB のバックアップとともに `TENANT_SECRET_KEY` を保管する。
 
 1. プレビューはプロジェクトの「実行管理」、本番は「公開」または「公開アプリ運用」で接続先を選ぶ。
-2. 初回は識別名（例 `quality_management`）を入力して「接続先を準備」を押す。作成した DB 名とインスタンス名が表示される。ここで既存アプリの接続先は切り替わらない。
+2. 識別名（例 `quality-management`）が未設定の場合は、開発画面上部の「基本情報」で登録する。「接続先を準備」を押してDB名を予約すると、識別名は変更できなくなる。作成した DB 名とインスタンス名が表示される。ここで既存アプリの接続先は切り替わらない。
 3. データを引き継ぐ場合は、旧 DB のバックアップを取得し、アプリのスキーマに合わせて用意した移行先へコピーして件数・内容を確認する。SQLite のプレビューは Pod 再作成前にエクスポートする。移行中の追記を防ぐため書き込みを止める。
 4. 公開アプリは停止し、対象を確認して「接続先を切り替える」を押す。次回起動時にアプリ専用ユーザーの `DATABASE_URL` が渡る。Kubernetes ではその Pod 用に宛先 IPv4・TCP ポート限定の NetworkPolicy も反映する。既存の公開イメージで psycopg を同梱していない場合は、新しいビルド基盤で再ビルドしてから起動する。
 
