@@ -17,7 +17,8 @@ from backend.domain.source_specification import (SOURCE_ANALYSIS_TIMEOUT, SOURCE
                                                   merge_source_specifications, parse_source_specification,
                                                   source_analysis_batches)
 from pydantic import ValidationError
-from backend.domain.workspace_tools import check_sources, list_sources, read_skill_source, read_source, write_source
+from backend.domain.workspace_tools import (check_sources, edit_source, list_sources, read_skill_source, read_source,
+                                            search_sources, write_source)
 
 logger = logging.getLogger("uvicorn.error")  # agent.py と同じ。コンテナのログに出る。
 
@@ -80,7 +81,7 @@ def server_error(exc: BaseException) -> bool:
     return exc.__class__.__name__ == "ServerError" and code in {500, 502, 503, 504}
 
 
-def sdk_tools(workspace: Path, progress, installer=None, *, skills=False):
+def sdk_tools(workspace: Path, progress, installer=None, *, skills=False, editing=False, checker=None):
     def write_file(path: str, text: str) -> dict:
         """Create or replace one source file in the project."""
         result = write_source(workspace, path, text)
@@ -104,6 +105,23 @@ def sdk_tools(workspace: Path, progress, installer=None, *, skills=False):
         return check_sources(workspace)
 
     tools = [write_file, read_file, list_files, check_files]
+    if editing:
+        def edit_file(path: str, old_text: str, new_text: str) -> dict:
+            """Replace one exact, unique occurrence of old_text in an existing file. Prefer this for small changes."""
+            result = edit_source(workspace, path, old_text, new_text)
+            if result["status"] == "edited":
+                progress.record("file", f"ファイルを更新しました: {path}。", response=True, state="done")
+            return result
+
+        def search_files(text: str) -> dict:
+            """Find lines containing this literal text in all project files (case-insensitive, not a regex)."""
+            return search_sources(workspace, text)
+        tools += [edit_file, search_files]
+    if checker is not None:
+        async def run_checks() -> dict:
+            """Run the type check, frontend build and tests on the current files. Takes no arguments."""
+            return await checker()
+        tools.append(run_checks)
     if skills:
         def read_skill(path: str) -> dict:
             """Read one instruction, reference or template file, for example vue-vuetify-frontend/SKILL.md."""

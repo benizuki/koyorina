@@ -39,6 +39,11 @@ class DependencyCoordinator:
         if self.marker.is_file():
             self.marker.unlink()
 
+    def ready(self) -> bool:
+        """今の宣言どおりの部品が、この環境向けに入っているか。導入はしない。"""
+        return (self.marker.is_file() and self.marker.read_text(encoding="utf-8").strip()
+                == f"{dependency_digest(self.workspace)} {platform_stamp()}")
+
     async def install(self) -> dict:
         digest = dependency_digest(self.workspace)
         # 記録は「宣言の中身 + 入れた環境」。宣言が同じでも、環境が変わったら使えない。

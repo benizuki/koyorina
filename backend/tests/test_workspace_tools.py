@@ -390,3 +390,40 @@ def test_form_dependencies_checked_before_preview(workspace, source):
     assert "python-multipart" in check_sources(workspace)["problems"][0]
     write_source(workspace, "pyproject.toml", manifest[:-1] + ', "python-multipart>=0.0.36,<0.1"]')
     assert check_sources(workspace)["status"] == "ok"
+
+
+def test_edits_change_one_unambiguous_place_only(tmp_path):
+    from backend.domain.workspace_tools import edit_source
+
+    target = tmp_path / "backend/main.py"
+    target.parent.mkdir()
+    target.write_bytes("値 = 1\r\nx = 1\r\nx = 1\r\naaa\r\n".encode())
+    before = target.read_bytes()
+    for old, new in (("x = 1", "x = 2"), ("aa", "b"), ("無い", "b"), ("", "b"), ("値", "値")):
+        assert edit_source(tmp_path, "backend/main.py", old, new)["status"] == "rejected", old
+    assert edit_source(tmp_path, "backend/main.py", "値", "\ud800")["status"] == "rejected"
+    assert target.read_bytes() == before
+    assert edit_source(tmp_path, "backend/none.py", "a", "b")["status"] == "missing"
+    assert edit_source(tmp_path, "../main.py", "a", "b")["status"] == "rejected"
+    assert edit_source(tmp_path, "backend/main.py", "値 = 1", "値 = 2")["line"] == 1
+    assert target.read_bytes() == before.replace("値 = 1".encode(), "値 = 2".encode())
+
+
+def test_search_stays_inside_the_application(tmp_path):
+    from backend.domain.workspace_tools import MAX_MATCHES, search_sources
+
+    root = tmp_path / "app"
+    (root / "backend").mkdir(parents=True)
+    (root / "frontend/node_modules/x").mkdir(parents=True)
+    (tmp_path / "secret.py").write_text("NEEDLE outside")
+    (root / "backend/link.py").symlink_to(tmp_path / "secret.py")
+    (root / "frontend/node_modules/x/index.js").write_text("NEEDLE")
+    (root / "backend/main.py").write_text("x" * 1000 + "Needle" + "y" * 1000 + "\n(a+)+$\n")
+    found = search_sources(root, "needle")["matches"]
+    assert [item["path"] for item in found] == ["backend/main.py"]
+    assert "Needle" in found[0]["text"] and len(found[0]["text"]) <= 240
+    assert search_sources(root, "(a+)+$")["matches"][0]["line"] == 2
+    assert search_sources(root, " ")["status"] == "rejected"
+    (root / "backend/many.py").write_text("needle\n" * (MAX_MATCHES + 1))
+    result = search_sources(root, "needle")
+    assert len(result["matches"]) == MAX_MATCHES and result["truncated"]

@@ -1080,7 +1080,7 @@ PLATFORM_CHECKS_NOTE = """
 """
 
 
-# コマンドを実行できるのは Codex だけ。Gemini はファイル操作の道具しか持たない。
+# 任意のコマンドを実行できるのは Codex だけ。Gemini は固定の検査（run_checks）だけを呼べる。
 # 走らせられない検査を指示すると、延々とやり直す（本番で実際に起きた）。
 RUNNABLE_CHECKS = """You can run the checks yourself as you go, and it is cheaper to fix
 failures now than to receive them back:

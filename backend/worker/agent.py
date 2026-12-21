@@ -63,6 +63,7 @@ from backend.domain.toolchain import native_binding_report, split_native_binding
 from backend.worker import toolchain_runner
 from backend.worker import usage_meter
 from backend.worker.dependency_coordinator import DependencyCoordinator
+from backend.worker.self_checks import check_tool
 
 logger = logging.getLogger("uvicorn.error")
 
@@ -1567,10 +1568,10 @@ class Agent:
         return self.merged_usage(*usages)
 
     async def gemini_phased(self, payload, workspace, progress, notes="", testing=None):
-        """Geminiはコマンドを実行できないので、段階の分け方がCodexと違う。
+        """Geminiは任意のコマンドを実行できないので、段階の分け方がCodexと違う。
 
-        宣言だけ先に書かせても、そのあと自分で確かめる手段が無い。だから
-        1回で書かせてから基盤が導入し、基盤が検査して、落ちた内容を戻して直させる。
+        1回のターンで、書いて、依存を導入し、決まった検査（run_checks）で確かめさせる。
+        そのあと基盤が改めて導入・検査し、落ちた内容を戻して直させる。
         確かめるのは常に基盤で、モデルの自己申告は通らない。
         """
         chosen = self.gemini_settings_for(payload)
@@ -1586,10 +1587,12 @@ class Agent:
             await self.record_dependencies(payload, workspace)
             return {"status": result["status"], "problems": result.get("problems", [])[:5]}
 
+        checker = check_tool(workspace, self.dependency_cache(payload.project_id), coordinator, progress)
+
         async def turn(text=None):
             return await gemini_turn(workspace, model, payload.specification, payload.instruction,
                                      progress, thinking_level=level, notes=notes, text=text,
-                                     installer=install_dependencies, job_id=payload.job_id) or {}
+                                     installer=install_dependencies, job_id=payload.job_id, checker=checker) or {}
 
         usages = [await turn()]
         await self.prepare_dependencies(payload, workspace, progress)

@@ -15,6 +15,8 @@ from backend.domain.generation import (PLATFORM_FILES, REQUIRED_FILES, is_genera
 
 MAX_FILE_BYTES = 200_000
 MAX_LISTED = 200
+MAX_MATCHES = 100
+MAX_MATCH_CHARS = 240
 
 
 def resolved(root: Path, path: str) -> Path:
@@ -63,6 +65,58 @@ def read_source(root: Path, path: str) -> dict:
         return {"status": "read", "path": path, "text": data.decode("utf-8")}
     except UnicodeDecodeError:
         return {"status": "rejected", "reason": "テキストとして読めないファイルです。"}
+
+
+def edit_source(root: Path, path: str, old_text: str, new_text: str) -> dict:
+    """1か所だけを置き換える。場所があいまいなときは書かずに返す。"""
+    try:
+        target = resolved(root, path)
+    except ValueError as exc:
+        return {"status": "rejected", "reason": str(exc)}
+    if not target.is_file():
+        return {"status": "missing", "path": path}
+    if artifact_is_binary(path):
+        return {"status": "rejected", "reason": "テキスト以外のファイルは編集できません。"}
+    try:
+        text = target.read_bytes().decode("utf-8")
+    except UnicodeDecodeError:
+        return {"status": "rejected", "reason": "テキストとして読めないファイルです。"}
+    if not old_text or old_text == new_text:
+        return {"status": "rejected", "reason": "old_text には、new_text と異なる既存の文字列を指定してください。"}
+    start = text.find(old_text)
+    if start < 0:
+        return {"status": "rejected", "reason": "old_text が見つかりません。read_file で今の内容を確認し、空白や改行も含めて一致させてください。"}
+    if text.find(old_text, start + 1) >= 0:
+        return {"status": "rejected", "reason": "old_text が複数の場所に一致します。前後の行を含めて1か所に絞ってください。"}
+    result = write_source(root, path, text[:start] + new_text + text[start + len(old_text):])
+    if result["status"] == "written":
+        result.update(status="edited", line=text.count("\n", 0, start) + 1)
+    return result
+
+
+def search_sources(root: Path, text: str) -> dict:
+    """成果物のテキストから、文字列を含む行を探す。大文字と小文字は区別しない。
+
+    正規表現は受け取らない。書き方しだいで、終わらない検索になるため。
+    """
+    needle = text.casefold()
+    if not needle.strip() or "\n" in needle:
+        return {"status": "rejected", "reason": "探す文字列を1行で指定してください。"}
+    collected = collect_sources(root)
+    matches = []
+    for item in collected["files"]:
+        if artifact_is_binary(item["path"]):
+            continue
+        for number, line in enumerate(item["content"].splitlines(), 1):
+            position = line.casefold().find(needle)
+            if position < 0:
+                continue
+            if len(matches) == MAX_MATCHES:
+                return {"status": "searched", "matches": matches, "truncated": True}
+            # 長い行は、一致した所の周りだけを返す。
+            begin = max(0, position - 80) if len(line) > MAX_MATCH_CHARS else 0
+            matches.append({"path": item["path"], "line": number, "text": line[begin:begin + MAX_MATCH_CHARS]})
+    return {"status": "searched", "matches": matches, "truncated": collected["truncated"]}
 
 
 def read_skill_source(path: str) -> dict:

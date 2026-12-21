@@ -57,10 +57,13 @@ class IncompleteResponse(RuntimeError):
 
 TOOL_LABELS = {
     "write_file": "ファイルを書き込み中",
+    "edit_file": "ファイルを部分修正中",
     "read_file": "ファイルを確認中",
+    "search_files": "ファイル内を検索中",
     "list_files": "ファイル一覧を確認中",
     "read_skill": "手順書を確認中",
     "check_files": "ファイル構成と構文を検査中",
+    "run_checks": "型・ビルド・試験を確認中",
     "app_forge_install_dependencies": "依存パッケージをインストール中",
 }
 
@@ -158,8 +161,16 @@ async def generate(client, model, contents, config, progress, step, totals):
         await asyncio.sleep(delay)
 
 
+RUN_CHECKS_NOTE = (
+    " After check_files is ok, install the dependencies and call run_checks, which runs the type check, the "
+    "frontend build and the tests for you. Fix the application source for every failure, never the checks, and "
+    "do not delete tests. Call it again only after fixing all reported problems: the number of runs is limited. "
+    "If it returns unavailable, stop calling it and finish. The final result is decided by the platform checks "
+    "that run afterwards, so do not report the application as verified.")
+
+
 async def gemini_turn(workspace: Path, model: str, specification, instruction, progress,
-                      thinking_level="", notes="", text=None, installer=None, *, job_id=None) -> dict:
+                      thinking_level="", notes="", text=None, installer=None, *, job_id=None, checker=None) -> dict:
     workspace = workspace.resolve(strict=True)
     prompt = text if text is not None else (
         (instruction_prompt(instruction, specification) if instruction else generation_prompt(specification)) + notes)
@@ -169,12 +180,15 @@ async def gemini_turn(workspace: Path, model: str, specification, instruction, p
     contents = [types.Content(role="user", parts=parts)]
     skills = skill_tool_section()
     tools = {tool.__name__: tool for tool in gemini_agent.sdk_tools(
-        workspace, progress, installer, skills=bool(skills))}
+        workspace, progress, installer, skills=bool(skills), editing=True, checker=checker)}
     config = types.GenerateContentConfig(
         system_instruction=conventions(with_skills=False) + skills + (
             "\nUse the provided tools to create and edit files using project-relative paths. "
             "Work in small batches of files. Do not repeat tool calls whose results you already have. "
-            "You cannot run commands. Call check_files before finishing and fix every problem.") + PLATFORM_CHECKS_NOTE,
+            "Use search_files to find every place a change affects. For a small change to an existing file use "
+            "edit_file instead of rewriting the whole file with write_file. "
+            "You cannot run commands. Call check_files before finishing and fix every problem."
+            + (RUN_CHECKS_NOTE if checker else "")) + PLATFORM_CHECKS_NOTE,
         tools=list(tools.values()),
         automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
         thinking_config=types.ThinkingConfig(thinking_level=thinking_level.upper()) if thinking_level else None)

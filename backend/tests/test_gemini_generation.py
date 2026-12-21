@@ -74,7 +74,8 @@ def test_gemini_generation(tmp_path, monkeypatch, vertex):
     first = requests[0]
     assert first["generationConfig"]["thinkingConfig"]["thinking_level"] == "HIGH"
     assert {f["name"] for tool in first["tools"] for f in tool["functionDeclarations"]} == {
-        "write_file", "read_file", "list_files", "check_files", "read_skill", "app_forge_install_dependencies"}
+        "write_file", "read_file", "list_files", "check_files", "edit_file", "search_files", "read_skill",
+        "app_forge_install_dependencies"}
     parts = first["contents"][0]["parts"]
     assert parts[0]["text"].endswith("修正してください" if vertex else "NOTE")
     assert {part["inlineData"]["mime_type"] for part in parts[1:]} == {"image/png", "application/pdf"}
@@ -169,7 +170,7 @@ def test_gemini_stream_safety(tmp_path, monkeypatch, case):
     assert "confidential" not in str(events)
 
 
-def scripted_turn(tmp_path, monkeypatch, replies, installer=None):
+def scripted_turn(tmp_path, monkeypatch, replies, installer=None, checker=None):
     """決めた応答を順に返すGeminiで1ターン回す。例外を置くと、その回の通信が失敗する。"""
     from backend.worker import gemini_generation
 
@@ -194,7 +195,7 @@ def scripted_turn(tmp_path, monkeypatch, replies, installer=None):
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     turn = gemini_turn(workspace, "gemini-3.8-flash", None, None, Progress(tmp_path, "job"),
-                       text="test", installer=installer)
+                       text="test", installer=installer, checker=checker)
     return workspace, requests, turn
 
 
@@ -355,3 +356,30 @@ def test_models_without_commands_know_the_platform_runs_the_checks(tmp_path, mon
     assert seen and PLATFORM_CHECKS_NOTE in seen[0]
     # Codexは自分で検査を実行できるので、共通の規約には入れない。
     assert PLATFORM_CHECKS_NOTE not in conventions()
+
+
+def test_gemini_edits_searches_and_checks_its_own_code(tmp_path, monkeypatch):
+    def call(name, **args):
+        return reply({"functionCall": {"name": name, "args": args}})
+
+    async def checker():
+        return {"status": "passed", "problems": []}
+
+    workspace, requests, turn = scripted_turn(tmp_path, monkeypatch, [
+        call("write_file", path="backend/main.py", text="a = 1\nb = 2\n"), call("search_files", text="B ="),
+        call("edit_file", path="backend/main.py", old_text="b = 2", new_text="b = 3"),
+        call("run_checks"), DONE], checker=checker)
+    asyncio.run(turn)
+    results = [request["contents"][-1]["parts"][0]["functionResponse"]["response"] for request in requests[1:]]
+    assert results[1]["matches"] == [{"path": "backend/main.py", "line": 2, "text": "b = 2"}]
+    assert results[2]["status"] == "edited" and results[2]["line"] == 2
+    assert results[3] == {"status": "passed", "problems": []}
+    assert (workspace / "backend/main.py").read_text() == "a = 1\nb = 3\n"
+    assert "call run_checks" in json.dumps(requests[0]["systemInstruction"])
+
+
+def test_run_checks_is_not_mentioned_when_it_is_not_available(tmp_path, monkeypatch):
+    _, requests, turn = scripted_turn(tmp_path, monkeypatch, [DONE])
+    asyncio.run(turn)
+    assert "call run_checks" not in json.dumps(requests[0]["systemInstruction"])
+    assert all(f["name"] != "run_checks" for tool in requests[0]["tools"] for f in tool["functionDeclarations"])
