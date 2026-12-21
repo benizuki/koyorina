@@ -65,6 +65,10 @@ class ProviderUnavailable(RuntimeError):
     pass
 
 
+class ResponseBlocked(RuntimeError):
+    """安全フィルターなどで応答が止められた。同じ内容で再試行しても結果は変わらない。"""
+
+
 def quota_error(exc: BaseException) -> bool:
     text = f"{type(exc).__name__} {exc}"
     return "RESOURCE_EXHAUSTED" in text or "429" in text

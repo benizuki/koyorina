@@ -59,6 +59,14 @@ def test_symlinks_are_refused(workspace):
     assert (workspace.parent / "secret.txt").read_text() == "外部の秘密"
 
 
+def test_unwritable_sources_are_refused_instead_of_raising(workspace):
+    assert write_source(workspace, "frontend/src/App.ts", "x")["status"] == "written"
+    assert write_source(workspace, "frontend/src/App.ts/util.ts", "x")["status"] == "rejected"
+    (workspace / "backend/folder.py").mkdir(parents=True)
+    assert write_source(workspace, "backend/folder.py", "x")["status"] == "rejected"
+    assert write_source(workspace, "backend/bad.py", "\ud800")["status"] == "rejected"
+
+
 def test_write_read_and_list(workspace):
     assert write_source(workspace, "frontend/src/App.vue", "<template/>")["status"] == "written"
     assert read_source(workspace, "frontend/src/App.vue")["text"] == "<template/>"

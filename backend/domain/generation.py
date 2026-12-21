@@ -38,6 +38,7 @@ GENERATION_ERRORS = {
     "timeout": "1回の生成にかけられる時間を超えました。依頼を分けて、小さく頼み直してください。 [timeout]",
     "quota": "Gemini APIの割り当て上限が続き、生成を完了できませんでした。時間を置くか、Codexのモデルを選んで再実行してください。 [quota]",
     "provider_busy": "Gemini APIの混雑が続き、生成を開始できませんでした。少し待つか、別のGeminiモデルまたはCodexを選んで再実行してください。 [provider_busy]",
+    "blocked": "Geminiの安全フィルターにより応答が止められました。依頼文や添付の内容を見直すか、別のモデルを選んで再実行してください。 [blocked]",
     "usage_limit": "ChatGPTの利用枠の上限に達しました。時間を置くか、Geminiのモデルを選んで再実行してください。 [usage_limit]",
     "cancelled": "生成を中止しました。",
     "approval": "計画の承認が完了しなかったため、実装を開始しませんでした。",
@@ -970,7 +971,7 @@ code, tests or README yet.
 1. `pyproject.toml` with a `[project]` table, `requires-python = ">=3.14"` and every Python
    package the application will need in `dependencies`. Include `python-multipart>=0.0.36,<0.1` for
    FastAPI Form, File, UploadFile, request.form() or OAuth2PasswordRequestForm. Omit it for JSON-only
-   APIs and browser-only file processing.
+   APIs and for files processed only in the browser.
 2. `frontend/package.json` with every npm package the screens will need, and a `build`
    script that runs `vite build`. Start from the version ranges in
    `.agents/skills/vue-vuetify-frontend/assets/package.json` (Vuetify 4, vue-router 5,

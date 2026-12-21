@@ -86,7 +86,7 @@ def test_gemini_generation(tmp_path, monkeypatch, vertex):
 
 
 @pytest.mark.parametrize("status, expected, attempts", [
-    (429, gemini_agent.QuotaExceeded, 1),
+    (429, gemini_agent.QuotaExceeded, 3),
     (503, gemini_agent.ProviderUnavailable, 2),
 ])
 def test_gemini_generation_handles_service_errors(tmp_path, monkeypatch, status, expected, attempts):
@@ -103,6 +103,7 @@ def test_gemini_generation_handles_service_errors(tmp_path, monkeypatch, status,
         raise error(status, {"error": {"code": status, "message": "unavailable"}})
 
     monkeypatch.setattr(gemini_agent, "SERVER_RETRY_DELAYS", (0,))
+    monkeypatch.setattr(gemini_agent, "RETRY_DELAYS", (0, 0))
     with pytest.raises(expected):
         client = SimpleNamespace(models=SimpleNamespace(generate_content_stream=fail))
         asyncio.run(generate(client, "model", [], None, Progress(tmp_path, "j"), 1, {}))
@@ -166,3 +167,104 @@ def test_gemini_stream_safety(tmp_path, monkeypatch, case):
     assert not any(e["state"] == "running" for e in events)
     assert "private thought" not in str(events)
     assert "confidential" not in str(events)
+
+
+def scripted_turn(tmp_path, monkeypatch, replies, installer=None):
+    """決めた応答を順に返すGeminiで1ターン回す。例外を置くと、その回の通信が失敗する。"""
+    from backend.worker import gemini_generation
+
+    client = genai.Client(api_key="test-only")
+    monkeypatch.setattr(gemini_agent, "configured_client", lambda: client)
+    monkeypatch.setattr(gemini_agent, "RETRY_DELAYS", (0, 0))
+    monkeypatch.setattr(gemini_agent, "SERVER_RETRY_DELAYS", (0, 0))
+    monkeypatch.setattr(gemini_generation, "RESPONSE_RETRY_DELAYS", (0, 0))
+    requests = []
+
+    async def request(method, path, body, *args, **kwargs):
+        reply = replies[len(requests)]
+        requests.append(body)
+        if isinstance(reply, Exception):
+            raise reply
+
+        async def chunks():
+            yield types.HttpResponse(body=json.dumps(reply))
+        return chunks()
+
+    monkeypatch.setattr(client._api_client, "async_request_streamed", request)
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    turn = gemini_turn(workspace, "gemini-3.8-flash", None, None, Progress(tmp_path, "job"),
+                       text="test", installer=installer)
+    return workspace, requests, turn
+
+
+def reply(*parts, finish="STOP"):
+    return {"candidates": [{"finishReason": finish, "content": {"role": "model", "parts": list(parts)}}]}
+
+
+def write(path):
+    return {"functionCall": {"name": "write_file", "args": {"path": path, "text": "x = 1"}}}
+
+
+DONE = reply({"text": "作成しました。"})
+
+
+def test_temporary_failures_do_not_discard_the_turn(tmp_path, monkeypatch):
+    import httpx
+    from google.genai.errors import ClientError, ServerError
+    quota = ClientError(429, {"error": {"code": 429, "status": "RESOURCE_EXHAUSTED", "message": "per minute"}})
+    busy = ServerError(503, {"error": {"code": 503, "message": "unavailable"}})
+    replies = [reply(write("backend/main.py")), quota, busy, httpx.ReadError("closed"), reply(),
+               reply(finish="MALFORMED_FUNCTION_CALL"), DONE]
+    workspace, requests, turn = scripted_turn(tmp_path, monkeypatch, replies)
+    asyncio.run(turn)
+    assert len(requests) == len(replies)
+    assert (workspace / "backend/main.py").is_file()
+    # 失敗した応答は履歴に残さず、同じ依頼をやり直す。
+    assert all(body["contents"] == requests[1]["contents"] for body in requests[2:])
+
+
+@pytest.mark.parametrize("bad", [reply(), reply(finish="MALFORMED_FUNCTION_CALL")])
+def test_unusable_responses_stop_after_bounded_retries(tmp_path, monkeypatch, bad):
+    _, requests, turn = scripted_turn(tmp_path, monkeypatch, [bad] * 3)
+    with pytest.raises(RuntimeError, match="有効な応答"):
+        asyncio.run(turn)
+    assert len(requests) == 3
+
+
+@pytest.mark.parametrize("blocked, reason", [
+    ({"promptFeedback": {"blockReason": "PROHIBITED_CONTENT"}}, "PROHIBITED_CONTENT"),
+    (reply({"text": "途中"}, finish="SAFETY"), "SAFETY"),
+])
+def test_blocked_responses_are_not_retried_as_disconnects(tmp_path, monkeypatch, blocked, reason):
+    _, requests, turn = scripted_turn(tmp_path, monkeypatch, [blocked])
+    with pytest.raises(gemini_agent.ResponseBlocked, match=reason):
+        asyncio.run(turn)
+    assert len(requests) == 1
+    assert any("安全フィルター" in event["message"] for event in Progress.read(tmp_path)["events"])
+
+
+def test_tool_failures_are_returned_to_the_model(tmp_path, monkeypatch):
+    async def install():
+        raise RuntimeError("/private/path")
+
+    calls = reply(write("frontend/src/App.ts"), write("frontend/src/App.ts/util.ts"),
+                  {"functionCall": {"name": "app_forge_install_dependencies", "args": {}}})
+    _, requests, turn = scripted_turn(tmp_path, monkeypatch, [calls, DONE], install)
+    asyncio.run(turn)
+    results = [part["functionResponse"]["response"] for part in requests[1]["contents"][2]["parts"]]
+    assert [result["status"] for result in results] == ["written", "rejected", "rejected"]
+    assert "/private/path" not in str(results)
+
+
+def test_storage_failures_still_stop_the_turn(tmp_path, monkeypatch):
+    import errno
+
+    async def install():
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    calls = reply({"functionCall": {"name": "app_forge_install_dependencies", "args": {}}})
+    _, requests, turn = scripted_turn(tmp_path, monkeypatch, [calls, DONE], install)
+    with pytest.raises(OSError):
+        asyncio.run(turn)
+    assert len(requests) == 1

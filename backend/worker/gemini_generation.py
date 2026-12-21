@@ -1,6 +1,8 @@
 """Gemini API / Vertex AI のコード生成。道具の実行と履歴はこのターン内で管理する。"""
 import asyncio
+import errno
 import inspect
+import logging
 from pathlib import Path
 
 import httpx
@@ -10,6 +12,10 @@ from backend.domain import attachments
 from backend.domain.generation import conventions, generation_prompt, instruction_prompt
 from backend.domain.generation_progress import safe_report
 from backend.worker import gemini_agent, usage_meter
+
+logger = logging.getLogger("uvicorn.error")
+# 保存先そのものの障害。モデルには直せないので、生成を止めて知らせる。
+STORAGE_ERRORS = {errno.ENOSPC, errno.EDQUOT, errno.EROFS, errno.EIO}
 
 
 def usage_of(metadata) -> dict:
@@ -25,11 +31,27 @@ async def invoke(call, tools):
     if (not tool or set(args) != set(inspect.signature(tool).parameters)
             or not all(isinstance(value, str) for value in args.values())):
         return {"status": "rejected", "reason": "Unknown tool or invalid arguments."}
-    result = tool(**args)
-    return await result if inspect.isawaitable(result) else result
+    try:
+        result = tool(**args)
+        return await result if inspect.isawaitable(result) else result
+    except Exception as exc:
+        if isinstance(exc, OSError) and exc.errno in STORAGE_ERRORS:
+            raise
+        # 1回の操作の失敗で、書けたファイルごと生成を捨てない。内部のパスを含みうる本文は渡さない。
+        logger.warning("gemini_tool_failed tool=%s exception=%s", call.name, type(exc).__name__)
+        return {"status": "rejected", "reason": f"The tool failed ({type(exc).__name__}). Try a different approach."}
 
 
 IDLE_SECONDS = 180
+# 空の応答や壊れたツール呼び出しは、同じ依頼をやり直すと通ることが多い。
+RESPONSE_RETRY_DELAYS = (2, 5)
+RETRYABLE_FINISH = {"MALFORMED_FUNCTION_CALL", "UNEXPECTED_TOOL_CALL"}
+
+
+class IncompleteResponse(RuntimeError):
+    pass
+
+
 TOOL_LABELS = {
     "write_file": "ファイルを書き込み中",
     "read_file": "ファイルを確認中",
@@ -43,6 +65,7 @@ async def receive(client, model, contents, config, progress, step, totals):
     # 途中で切れた応答のツールを実行しない。署名を含む各パートは順番どおり保持する。
     parts = []
     finish = None
+    blocked = None
     usage = {}
     received = progress.data["response_bytes"]
     loop = asyncio.get_running_loop()
@@ -56,6 +79,8 @@ async def receive(client, model, contents, config, progress, step, totals):
                 idle.reschedule(now + IDLE_SECONDS)
                 usage.update(usage_of(chunk.usage_metadata))
                 received += len(chunk.model_dump_json(exclude_none=True, exclude={"sdk_http_response"}).encode())
+                if chunk.prompt_feedback and chunk.prompt_feedback.block_reason:
+                    blocked = chunk.prompt_feedback.block_reason
                 if chunk.candidates:
                     candidate = chunk.candidates[0]
                     finish = candidate.finish_reason or finish
@@ -73,37 +98,55 @@ async def receive(client, model, contents, config, progress, step, totals):
     if received > progress.data["response_bytes"]:
         progress.record("status", f"Geminiの応答を受信中（{step}回目）", key="gemini-stream",
                         state="running", response=True, response_bytes=received)
+    if blocked is None and finish and finish.value in gemini_agent.SOURCE_ANALYSIS_BLOCKED:
+        blocked = finish
+    if blocked:
+        progress.record("error", f"Geminiの安全フィルターにより応答が止められました（{blocked.value}）。")
+        raise gemini_agent.ResponseBlocked(f"Gemini response blocked ({blocked.value})")
     if finish is None:
         raise ConnectionError("Geminiの応答が完了前に途切れました。")
-    if finish != types.FinishReason.STOP or not parts:
+    if finish.value in RETRYABLE_FINISH or (finish == types.FinishReason.STOP and not parts):
+        raise IncompleteResponse(f"Geminiから有効な応答が返りませんでした（{finish.value}）")
+    if finish != types.FinishReason.STOP:
         raise RuntimeError(f"Geminiの応答を完了できませんでした（{finish.value}）。")
     return types.Content(role="model", parts=parts)
 
 
 async def generate(client, model, contents, config, progress, step, totals):
-    delays = gemini_agent.SERVER_RETRY_DELAYS
-    for attempt in range(len(delays) + 1):
+    # 失敗の種類ごとに回数を数える。混雑の後に通信が切れても、通信の再試行を残す。
+    waits = {"quota": gemini_agent.RETRY_DELAYS, "server": gemini_agent.SERVER_RETRY_DELAYS,
+             "transport": gemini_agent.SERVER_RETRY_DELAYS[:1], "response": RESPONSE_RETRY_DELAYS}
+    used = dict.fromkeys(waits, 0)
+    while True:
         try:
             return await receive(client, model, contents, config, progress, step, totals)
+        except IncompleteResponse as exc:
+            kind, reason, failure = "response", str(exc), exc
         except (TimeoutError, ConnectionError, httpx.TransportError) as exc:
+            kind = "transport"
             reason = (f"Geminiから{IDLE_SECONDS}秒間応答がありません" if isinstance(exc, TimeoutError)
                       else "Geminiとの通信が途切れました")
-            if attempt or not delays:
-                progress.record("error", reason + "。再試行を終了します。")
-                if isinstance(exc, (TimeoutError, httpx.TimeoutException)):
-                    raise TimeoutError(reason) from exc
-                raise gemini_agent.ProviderUnavailable(reason) from exc
+            failure = (TimeoutError(reason) if isinstance(exc, (TimeoutError, httpx.TimeoutException))
+                       else gemini_agent.ProviderUnavailable(reason))
+            failure.__cause__ = exc
         except Exception as exc:
             if gemini_agent.quota_error(exc):
-                raise gemini_agent.QuotaExceeded("Gemini API quota exhausted") from exc
-            if not gemini_agent.server_error(exc):
+                kind, reason = "quota", "Gemini APIの割り当て上限に達しました"
+                failure = gemini_agent.QuotaExceeded("Gemini API quota exhausted")
+            elif gemini_agent.server_error(exc):
+                kind, reason = "server", "Geminiが混雑しています"
+                failure = gemini_agent.ProviderUnavailable("Gemini API temporarily unavailable")
+            else:
                 raise
-            if attempt == len(delays):
-                raise gemini_agent.ProviderUnavailable("Gemini API temporarily unavailable") from exc
-            reason = "Geminiが混雑しています"
-        progress.record("status", f"{reason}。{delays[attempt]}秒後に再試行します。",
+            failure.__cause__ = exc
+        if used[kind] == len(waits[kind]):
+            progress.record("error", reason + "。再試行を終了します。")
+            raise failure
+        delay = waits[kind][used[kind]]
+        used[kind] += 1
+        progress.record("status", f"{reason}。{delay}秒後に再試行します。",
                         key="gemini-stream", state="running")
-        await asyncio.sleep(delays[attempt])
+        await asyncio.sleep(delay)
 
 
 async def gemini_turn(workspace: Path, model: str, specification, instruction, progress,

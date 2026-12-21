@@ -31,15 +31,21 @@ def resolved(root: Path, path: str) -> Path:
 
 
 def write_source(root: Path, path: str, text: str) -> dict:
-    if len(text.encode()) > MAX_FILE_BYTES:
-        return {"status": "rejected", "reason": "1ファイルの上限を超えています。"}
     try:
+        if len(text.encode()) > MAX_FILE_BYTES:
+            return {"status": "rejected", "reason": "1ファイルの上限を超えています。"}
         target = resolved(root, path)
         data = artifact_bytes(path, text)
+    except UnicodeEncodeError:
+        return {"status": "rejected", "reason": "UTF-8で保存できない文字が含まれています。"}
     except ValueError as exc:
         return {"status": "rejected", "reason": str(exc)}
-    target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    target.write_bytes(data)
+    try:
+        target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        target.write_bytes(data)
+    except (FileExistsError, NotADirectoryError, IsADirectoryError):
+        # それ以外の OSError（容量不足など）はモデルには直せないので、ここでは隠さない。
+        return {"status": "rejected", "reason": "同じ名前のファイルまたはフォルダが既にあります。別のパスを指定してください。"}
     return {"status": "written", "path": path, "bytes": len(data)}
 
 

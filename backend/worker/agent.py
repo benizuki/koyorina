@@ -57,7 +57,7 @@ from backend.domain.preview import dependency_digest, materialize, package_sourc
 from backend.domain.workspace_tools import check_sources, collect_sources, list_sources, read_source
 from backend.worker.gemini_generation import gemini_turn
 from backend.worker.claude_agent import claude_turn
-from backend.worker.gemini_agent import ProviderUnavailable, QuotaExceeded, source_specification, structured_interview
+from backend.worker.gemini_agent import ProviderUnavailable, QuotaExceeded, ResponseBlocked, source_specification, structured_interview
 from backend.worker.openai_compatible_agent import run as openai_compatible_turn
 from backend.domain.toolchain import native_binding_report, split_native_binding
 from backend.worker import toolchain_runner
@@ -1353,6 +1353,7 @@ class Agent:
             failure_code = ("cancelled" if isinstance(exc, asyncio.CancelledError)
                             else "quota" if isinstance(exc, QuotaExceeded)
                             else "provider_busy" if isinstance(exc, ProviderUnavailable)
+                            else "blocked" if isinstance(exc, ResponseBlocked)
                             else validation_failure_code(exc) if stage == "validation"
                             # 枠切れは通信の中断ではない。待つか、生成元を変えるしかない。
                             else "usage_limit" if usage_limited(turn_detail)
