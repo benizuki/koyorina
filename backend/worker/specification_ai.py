@@ -2,11 +2,29 @@
 import json
 from tempfile import TemporaryDirectory
 
+from backend.core.codex_bridge import CodexTransportClosed, CodexTurnFailed, redacted, usage_limited
 from backend.worker.usage_meter import token_counts
 from backend.domain.source_specification import SourceAnalysisFormatError
 from backend.domain.spec_review import ReviewResult, parse_review
 from backend.domain.generation import generation_skills_root
-from backend.domain.interview import gemini_response_schema, interview_json
+from backend.domain.interview import failure_status, gemini_response_schema, interview_json
+
+# 混雑や通信断は、少し待てば通ることが多い。生成の途中なので長くは待たない。
+RETRY_DELAYS = (5, 20)
+TRANSIENT_STATUS = {429, 500, 502, 503, 504, 529}
+TRANSIENT_ERRORS = {"ConnectionError", "APIConnectionError", "NetworkError", "RemoteProtocolError",
+                    "ConnectTimeout", "ReadTimeout", "ClientConnectionError"}
+CODEX_TRANSIENT = ("serverOverloaded", "httpConnectionFailed", "responseStreamConnectionFailed",
+                   "responseStreamDisconnected", "internalServerError")
+
+
+def transient(exc: BaseException) -> bool:
+    """同じ内容をもう一度送れば通る見込みがあるか。時間切れと枠切れは含めない。"""
+    if isinstance(exc, CodexTurnFailed):
+        detail = str(exc)
+        return not usage_limited(detail) and any(name in detail for name in CODEX_TRANSIENT)
+    return (isinstance(exc, CodexTransportClosed) or failure_status(exc) in TRANSIENT_STATUS
+            or any(kind.__name__ in TRANSIENT_ERRORS for kind in type(exc).__mro__))
 
 
 async def codex_text(agent, instruction, contents, model="", effort="", usage=None):
@@ -29,7 +47,7 @@ async def codex_text(agent, instruction, contents, model="", effort="", usage=No
             event = await bridge.notifications.get()
             params = event.get("params", {})
             if event["method"] == "transport/closed":
-                raise RuntimeError("Codexの接続が終了しました。")
+                raise CodexTransportClosed("Codexの接続が終了しました。")
             if event["method"] == "thread/tokenUsage/updated" and usage is not None:
                 # Each text request has a fresh thread. Notifications contain cumulative totals.
                 counts = params.get("tokenUsage")
@@ -40,7 +58,7 @@ async def codex_text(agent, instruction, contents, model="", effort="", usage=No
                     text = item.get("text", "")
             if event["method"] == "turn/completed" and params["turn"]["id"] == turn["turn"]["id"]:
                 if params["turn"]["status"] != "completed":
-                    raise RuntimeError("Codexの応答が完了しませんでした。")
+                    raise CodexTurnFailed({"error": redacted(str(params["turn"].get("error") or ""))})
                 return text
 
 

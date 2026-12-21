@@ -227,6 +227,14 @@ export interface GenerationExecution {
   costs: Record<string, number>; budget: number; limited: boolean; unknown: boolean
 }
 export interface SecurityCheck { flags: string[] }
+export interface SecurityIssue {
+  severity: 'critical' | 'high' | 'medium' | 'low'
+  category: string; file: string; place: string; problem: string; impact: string; fix: string
+}
+// flags は、以前の分類だけの審査結果。履歴に残っている。
+export interface SecurityAudit extends SecurityCheck {
+  issues: SecurityIssue[]; files: number; unreviewed: string[]; unreviewed_count: number
+}
 export interface ImplementationPlan {
   requirements: { statement: string; acceptance: string }[]
   screens: string[]; data: string[]; apis: string[]; tasks: string[]
@@ -255,11 +263,11 @@ export type GenerationChecks = Record<
   execution?: GenerationExecution
   security?: SecurityCheck
   selection?: ModelRole & { efforts?: Record<string, string>; reason: string | null; coder: ModelRole; reviewer: ModelRole; planner?: ModelRole | null; tester?: ModelRole | null; security?: ModelRole | null }
-  security_ai?: ModelRole & { findings: SecurityCheck | null }
+  security_ai?: ModelRole & { findings: SecurityAudit | null }
   planning?: PlanningResult
   testing?: IndependentTests
   review?: GenerationReview
-  ai_review?: ModelRole & { usage: { total_tokens?: number }; findings: { issues: string[] } | null }
+  ai_review?: ModelRole & { usage: { total_tokens?: number }; findings: { issues: string[] } | null; shortened?: number }
 }
 export interface GenerationJob {
   checks?: GenerationChecks | null

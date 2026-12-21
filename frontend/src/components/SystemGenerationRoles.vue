@@ -173,7 +173,7 @@ async function save() {
           label="候補モデル（2〜16件）" class="mb-4" :disabled="saving"
           no-data-text="利用可能なAIを選択し、接続設定を確認してください" />
         <v-select v-model="selector" :items="choices" label="担当を選定するモデル" :disabled="saving" class="mb-4" />
-        <p class="meta">選定担当には仕様・変更依頼・画像枚数と設定済みの単価を渡します。下の各欄で使う工程と、選定失敗時の既定モデルを指定します。未指定の工程は実行しません。</p>
+        <p class="meta">選定担当には仕様・変更依頼・画像枚数と設定済みの単価を渡します。下の各欄で使う工程と、選定失敗時の既定モデルを指定します。セキュリティ審査だけは選定せず、指定したモデルをそのまま使います。未指定の工程は実行しません。</p>
         <p v-if="!poolValid" class="text-warning">許可したAIごとに候補を1件以上、全体で2〜16件選び、選定担当を指定してください。</p>
       </div>
       <v-select v-model="coder" :items="choices" :label="automatic ? '既定の実装・自動修復' : '実装・自動修復'" :disabled="saving"
@@ -197,7 +197,7 @@ async function save() {
       <v-select v-model="reviewer" :items="textModels" label="独立レビュー" class="mb-4" :disabled="saving"
         no-data-text="実装と異なるレビューモデルがありません" @update:model-value="saved = false" />
       <v-select v-model="security" :items="textModels" label="セキュリティ審査（任意）" clearable :disabled="saving"
-        hint="仕様とソースの抜粋を送り、認証やデータの扱いを確認します。ローカル検査は常に実施します。"
+        :hint="(automatic ? 'AIおまかせでも、ここで選んだモデルに固定します。' : '') + '仕様とソースを分けて送り、権限の漏れや入力の扱いなどの弱点を調べます。ローカル検査は常に実施します。'"
         persistent-hint class="mb-3" />
       <v-checkbox v-model="repair" label="レビュー・セキュリティ審査の指摘を1回自動修復して再検査する（高速を除く）"
         :disabled="saving" density="compact" hide-details />
@@ -231,8 +231,8 @@ async function save() {
       <p v-else-if="codexStatus === 'disconnected'">Codexを選ぶには、接続後に設定画面を開き直してください。</p>
       <p v-else-if="codexStatus === 'unavailable'">Codexのモデル一覧を取得できませんでした。</p>
       <p v-if="!valid" class="text-warning">実装とレビューには異なるモデルを選び、利用できない担当モデルは選び直してください。</p>
-      <p v-if="!automatic" class="meta">計画・テスト・レビュー・セキュリティ審査はCodex・Gemini・Claude・OpenAI互換APIに対応します。標準・高速・高品質のいずれかで実装に指定したモデルは候補から除きます。担当AIに仕様と変更依頼を送信し、テストとレビューには計画を、レビューにはソースの抜粋も渡します。追加の利用料が発生する場合があります。</p>
-      <p v-if="automatic" class="meta">テナントと利用者に許可された候補だけを使います。既定の担当が使えない場合は候補順で補い、実装とレビューに異なるモデルを確保できない場合は生成を停止します。</p>
+      <p v-if="!automatic" class="meta">計画・テスト・レビュー・セキュリティ審査はCodex・Gemini・Claude・OpenAI互換APIに対応します。標準・高速・高品質のいずれかで実装に指定したモデルは候補から除きます。担当AIに仕様と変更依頼を送信し、テストとレビューには計画を、レビューにはソースの抜粋を、セキュリティ審査にはソース全体を分けて渡します。追加の利用料が発生する場合があります。</p>
+      <p v-if="automatic" class="meta">テナントと利用者に許可された候補だけを使います。既定の担当が使えない場合や、開発チャットでセキュリティ審査と同じモデルを実装に選んだ場合は候補順で補い、実装とレビューに異なるモデルを確保できない場合は生成を停止します。</p>
       <p v-else class="meta">テナントの既定AIや利用権限によりいずれかを使えない場合、開発チャットには表示されません。</p>
     </template>
     <v-alert v-if="error" type="error" class="my-3">{{ error }}</v-alert>

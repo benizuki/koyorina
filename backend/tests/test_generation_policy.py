@@ -9,10 +9,12 @@ from fastapi import HTTPException
 from backend.domain import generation_policy as policy
 from backend.domain.generation import CodeBundle
 from backend.domain.multi_model import Findings, Plan
+from backend.domain.security_review import Reply
 from backend.tests.test_admin_project_view import context, login
 from backend.tests.test_codex_generation import INPUT, BUNDLE, settings
 from backend.tests.test_generation_api import controller_mock
 from backend.tests.test_multi_model import PATH, PLAN, REVIEWER, ROLES, CODER
+from backend.tests.test_security_review import ISSUE
 from backend.worker.agent import Agent, GenerationFromSourceInput
 
 
@@ -77,8 +79,8 @@ def test_review_cycle_and_costs(tmp_path, monkeypatch, mode):
             if mode == "failed_plan":
                 raise ValueError("invalid")
             return Plan(**PLAN)
-        if schema is policy.Security:
-            return schema(flags=["data_scope"] if len(turns) == 1 else [])
+        if schema is Reply:
+            return schema(issues=[ISSUE, ISSUE | {"severity": "low", "problem": "軽微な点"}] if len(turns) == 1 else [])
         return schema(issues=["検索欄がありません"] if len(turns) == 1 else [])
 
     async def code(request, workspace, progress, notes, **kwargs):
@@ -140,7 +142,7 @@ def test_review_cycle_and_costs(tmp_path, monkeypatch, mode):
         assert execution["limited"] and requests == [Plan] and len(turns) == 1
         return
     assert len(turns) == 2 and "検索欄がありません" in turns[1]
-    assert "データの共有" in turns[1]
+    assert "他人のデータを読めます" in turns[1] and "軽微な点" not in turns[1]
     bundle = json.loads((agent.job_path(payload.job_id) / "bundle.json").read_text())
     assert result["checks"]["build"] == "passed"
     if mode == "rollback":
@@ -148,6 +150,6 @@ def test_review_cycle_and_costs(tmp_path, monkeypatch, mode):
         assert "版1" in (agent.workspace_path(payload.project_id) / "frontend/src/App.vue").read_text()
     else:
         assert execution["repair"] == "applied" and "版2" in str(bundle)
-        assert requests == [Plan, policy.Security, Findings, policy.Security, Findings]
+        assert requests == [Plan, Reply, Findings, Reply, Findings]
         assert result["checks"]["ai_review"]["findings"]["issues"] == []
         assert sum(execution["costs"].values()) == pytest.approx(2.1)

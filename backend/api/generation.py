@@ -273,8 +273,11 @@ async def dispatch(request, db, user, project, spec, instruction=None, choice=No
                 if key in allowed_keys:
                     effort_options[key] = option.get("efforts") or []
             if selected.effort and selected.effort not in effort_options.get(multi_model.model_key(roles.coder), []):
-                compatible = next((m for m in roles.models()
-                                   if selected.effort in effort_options.get(multi_model.model_key(m), [])), None)
+                compatible = [m for m in roles.models()
+                              if selected.effort in effort_options.get(multi_model.model_key(m), [])]
+                # 審査に設定したモデルを実装へ回すと、審査が別のモデルに替わってしまう。
+                compatible = next((m for m in compatible if not roles.security or m.model != roles.security.model),
+                                  compatible[0] if compatible else None)
                 if selected.manual_coder or not compatible:
                     raise HTTPException(422, "選択した思考レベルに対応する実装モデルがありません。")
                 # Keep the user's requested level even if the selector times out.

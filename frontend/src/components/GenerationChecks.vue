@@ -41,7 +41,14 @@ const flags = computed(() => [...new Set([...(security.value?.flags ?? []), ...(
 const securityLabels: Record<string, string> = {
   credential: '秘密鍵・APIキーの埋め込み', forward_auth: '基盤の転送認証', raw_html: 'HTMLの直接表示',
   data_scope: 'データの共有範囲', sensitive_logging: '機密データのログ出力', external_data: '外部へのデータ送信',
+  access_control: '権限の確認漏れ', injection: '命令文への入力の埋め込み', path_traversal: 'ファイルの場所の指定',
+  ssrf: '接続先の指定', unsafe_execution: '安全でない実行・復元', file_upload: 'ファイルの受け取り', other: 'その他',
 }
+const severities = { critical: '緊急', high: '高', medium: '中', low: '低' }
+const vulnerabilities = computed(() => audit.value?.findings?.issues ?? [])
+const serious = computed(() => vulnerabilities.value.some(issue => issue.severity === 'critical' || issue.severity === 'high'))
+const concerns = computed(() => flags.value.length + vulnerabilities.value.length)
+const unread = computed(() => audit.value?.findings?.unreviewed_count ?? 0)
 const stages: Record<string, string> = {
   selection: '担当選定', planning: '計画', coding: '実装・修復', testing: 'テスト作成', ai_review: 'レビュー', security_ai: 'セキュリティ審査',
 }
@@ -78,8 +85,8 @@ const needsReview = computed(() => review.value && (
         独立テスト {{ testing.cases ? testCases.filter(c => c.state === 'passed').length + '/' + testCases.length + ' 合格' : '作成未完了' }}
       </span>
       <span v-if="security" class="chip chip--sm"
-        :class="security.flags.includes('credential') ? 'chip--danger' : flags.length || (audit && !audit.findings) ? 'chip--warn' : ''">
-        {{ security.flags.includes('credential') ? '公開用ビルド停止' : flags.length ? 'セキュリティ要確認 ' + flags.length + '件' : 'セキュリティ検査' }}
+        :class="security.flags.includes('credential') || serious ? 'chip--danger' : concerns || unread || (audit && !audit.findings) ? 'chip--warn' : ''">
+        {{ security.flags.includes('credential') ? '公開用ビルド停止' : concerns ? 'セキュリティ要確認 ' + concerns + '件' : unread ? 'セキュリティ 一部未審査' : 'セキュリティ検査' }}
       </span>
       <span v-if="execution?.limited" class="chip chip--sm chip--warn">予算判定で停止</span>
       <span v-if="needsReview" class="chip chip--sm chip--warn">仕様・画面の確認事項あり</span>
@@ -106,12 +113,32 @@ const needsReview = computed(() => review.value && (
     <section v-if="security" class="review">
       <strong>セキュリティ検査</strong>
       <p v-if="security.flags.includes('credential')" class="issue">秘密値の候補を削除してから公開用ビルドをやり直してください。</p>
-      <p v-if="audit">AI審査（{{ audit.model }}）　{{ audit.findings ? '完了' : '未完了' }}</p>
+      <p v-if="audit">AI審査（{{ audit.model }}）　{{ !audit.findings ? '未完了' : unread ? '一部未審査' : '完了' }}
+        <span v-if="audit.findings?.files" class="meta">　対象 {{ audit.findings.files }} ファイル</span></p>
+      <div v-if="unread">
+        <p class="issue">次の{{ unread }}ファイルは、審査できていない部分があります。人の目で確認してください。</p>
+        <ul>
+          <li v-for="path in audit?.findings?.unreviewed" :key="path">{{ path }}</li>
+        </ul>
+        <p v-if="unread > (audit?.findings?.unreviewed.length ?? 0)" class="meta">ほか {{ unread - (audit?.findings?.unreviewed.length ?? 0) }} ファイル</p>
+      </div>
+      <ul v-if="vulnerabilities.length" class="vulnerabilities">
+        <li v-for="(issue, index) in vulnerabilities" :key="index">
+          <span class="chip chip--sm" :class="issue.severity === 'critical' || issue.severity === 'high' ? 'chip--danger' : issue.severity === 'medium' ? 'chip--warn' : ''">
+            重大度 {{ severities[issue.severity] }}
+          </span>
+          <strong>　{{ securityLabels[issue.category] ?? 'その他' }}</strong>
+          <p v-if="issue.file || issue.place" class="meta">{{ [issue.file, issue.place].filter(Boolean).join('　') }}</p>
+          <p>{{ issue.problem }}</p>
+          <p>影響　{{ issue.impact }}</p>
+          <p>直し方　{{ issue.fix }}</p>
+        </li>
+      </ul>
       <ul v-if="flags.length">
         <li v-for="flag in flags" :key="flag">{{ securityLabels[flag] }}を確認してください。</li>
       </ul>
-      <p v-else>実施した範囲で指摘はありません。</p>
-      <p class="meta">ローカル検査は秘密値のパターン、転送認証の記述、HTMLの直接表示を照合します。</p>
+      <p v-if="!concerns">{{ audit && !audit.findings ? 'ローカル検査での指摘はありません。' : '実施した範囲で指摘はありません。' }}</p>
+      <p class="meta">ローカル検査は秘密値のパターン、転送認証の記述、HTMLの直接表示を照合します。<template v-if="audit">AI審査はコードを読んだ参考意見で、安全を保証するものではありません。</template></p>
     </section>
     <section v-if="testing" class="review">
       <strong>独立テスト（{{ testing.model }}）</strong>
@@ -134,6 +161,7 @@ const needsReview = computed(() => review.value && (
         <li v-for="(issue, index) in ai.findings.issues" :key="index">{{ issue }}</li>
       </ul>
       <p v-else>確認した範囲で指摘はありません。</p>
+      <p v-if="ai.shortened" class="meta">長い{{ ai.shortened }}ファイルは、途中までの内容で確認しました。</p>
       <p class="meta">仕様とソースの抜粋に基づくAIの参考意見です。自動検査の合否には影響しません。</p>
     </section>
     <dl>
@@ -182,5 +210,7 @@ dd { margin: 0; font-weight: var(--fw-medium); }
 .review { display: grid; gap: var(--sp-2); margin-block: var(--sp-3); overflow-wrap: anywhere; }
 .review ul { padding-inline-start: var(--sp-5); max-height: 14rem; overflow-y: auto; }
 .review li + li { margin-top: var(--sp-1); }
+.review .vulnerabilities { max-height: 28rem; }
+.vulnerabilities li + li { margin-top: var(--sp-3); }
 .review summary { text-decoration: underline; text-underline-offset: 0.2em; }
 </style>

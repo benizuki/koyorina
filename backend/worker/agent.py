@@ -24,7 +24,7 @@ from backend.config.settings import SECRETS_DIR
 from backend.core.request_log import RequestLogMiddleware, configure_logging
 from backend.core import code_history
 from backend.domain import generation_policy as policy
-from backend.domain import acceptance, multi_model, commit_message, next_steps, generation_checks, generation_review
+from backend.domain import acceptance, multi_model, security_review, commit_message, next_steps, generation_checks, generation_review
 from backend.core.codex_bridge import (codex_home_path, CodexBridge, CodexTransportClosed, CodexTurnFailed,
                                        redacted, usage_limited, usages_resume_at)
 from backend.domain.attachments import Upload as AttachmentUpload
@@ -47,6 +47,7 @@ from backend.domain.purpose_draft import (PurposeDraft, PurposeDraftInput, purpo
                                           SlugDraft, SlugDraftInput, SLUG_INSTRUCTION)
 from backend.domain.generation import Provider
 from backend.domain.interview import GeminiInterviewDecision
+from backend.worker import specification_ai
 from backend.worker.specification_ai import structured_reply
 from backend.worker.usage_meter import token_counts
 from backend.worker.gemini_agent import INTERVIEW_INSTRUCTION
@@ -1111,14 +1112,14 @@ class Agent:
         try:
             self.check_text_model(selector)
             data = multi_model.request_data(payload)
-            data.update(enabled=list(team), images=len(attachments.images(self.workspace_path(payload.project_id), payload.job_id)),
+            data.update(enabled=[role for role in team if role != "security"],
+                        security_model=payload.security.model if payload.security else None, images=len(attachments.images(self.workspace_path(payload.project_id), payload.job_id)),
                         required_coder_effort=payload.effort or None,
                         candidates=[dict(index=i, efforts=payload.effort_options.get(multi_model.model_key(m), []),
                                          **m.model_dump()) for i, m in enumerate(payload.automatic.candidates)],
                         pricing_jpy_per_million=payload.pricing.model_dump() if payload.pricing else None)
-            async with asyncio.timeout(60):
-                decision = await structured_reply(self, selector.provider, multi_model.Selection,
-                    multi_model.SELECT_INSTRUCTION, json.dumps(data, ensure_ascii=False), model=selector.model, usage=usage)
+            decision = await self.ask(selector, multi_model.Selection, multi_model.SELECT_INSTRUCTION,
+                                      json.dumps(data, ensure_ascii=False), usage=usage, timeout=60)
             team = multi_model.selected_team(payload, decision)
             reason = decision.reason
         except Exception as exc:
@@ -1278,12 +1279,20 @@ class Agent:
                         if previous:
                             stages[key] = {**previous, "findings": None}
                         continue
-                    report = await self.independent_review(payload, bundle, progress, plan, security=key == "security_ai")
+                    if key == "security_ai":
+                        def proceed(counts, previous=previous, role=role):
+                            stages["security_ai"] = {**role.model_dump(), "findings": None,
+                                                     "usage": self.merged_usage(previous.get("usage"), counts)}
+                            return not budget_reached(usage)
+                        report = await self.security_audit(payload, bundle, progress, plan, proceed)
+                    else:
+                        report = await self.independent_review(payload, bundle, progress, plan)
                     report["usage"] = self.merged_usage(previous.get("usage"), report["usage"])
                     stages[key] = report
-                    findings = report.get("findings") or {}
-                    issues.extend(findings.get("issues", []))
-                    issues.extend(policy.GUIDANCE[flag] for flag in findings.get("flags", []))
+                    if key == "ai_review":
+                        issues.extend((report["findings"] or {}).get("issues", []))
+                    elif report["findings"]:
+                        issues.extend(security_review.Audit.model_validate(report["findings"]).notes())
                 if "credential" in local.flags:
                     progress.record("status", "秘密値の疑いがあるため、AIへの追加送信と公開用ビルドを停止します。")
                     break
@@ -1479,6 +1488,27 @@ class Agent:
                 or role.model != self.settings.openai_compatible_model):
             raise ValueError("OpenAI-compatible model is unavailable")
 
+    async def ask(self, role, schema, instruction, contents, *, usage, timeout, **thinking):
+        """担当に1回答えさせる。混雑や通信断のときだけ、少し待って送り直す。
+
+        1回の503で計画や審査を丸ごと落とさないため。時間切れと形式の誤りは
+        送り直しても変わらないことが多いので、そのまま呼び出し元へ返す。
+        """
+        for delay in (*specification_ai.RETRY_DELAYS, None):
+            counts = {}
+            try:
+                async with asyncio.timeout(timeout):
+                    return await structured_reply(self, role.provider, schema, instruction, contents,
+                                                  model=role.model, usage=counts, **thinking)
+            except Exception as exc:
+                if delay is None or not specification_ai.transient(exc):
+                    raise
+                logger.warning("assistant_retry %s", type(exc).__name__)
+            finally:
+                # 失敗した回も、使った分は数える。
+                usage.update(self.merged_usage(usage, counts))
+            await asyncio.sleep(delay)
+
     async def create_plan(self, payload, progress):
         planner = payload.planner
         progress.record("status", f"{planner.model} が要件と受け入れ条件を整理しています。")
@@ -1486,10 +1516,8 @@ class Agent:
         try:
             self.check_text_model(planner)
             contents = json.dumps(multi_model.request_data(payload), ensure_ascii=False)
-            async with asyncio.timeout(120):
-                plan = await structured_reply(self, planner.provider, multi_model.Plan,
-                                              multi_model.PLAN_INSTRUCTION, contents, model=planner.model, usage=usage,
-                                              **payload.thinking("planner"))
+            plan = await self.ask(planner, multi_model.Plan, multi_model.PLAN_INSTRUCTION, contents,
+                                  usage=usage, timeout=120, **payload.thinking("planner"))
             result = multi_model.PlanningResult(**planner.model_dump(), plan=plan, usage=usage)
         except Exception as exc:
             logger.warning("planning_failed %s", type(exc).__name__)
@@ -1507,10 +1535,9 @@ class Agent:
             data = multi_model.request_data(payload)
             if plan:
                 data["plan"] = plan.numbered()
-            async with asyncio.timeout(120):
-                suite = await structured_reply(self, tester.provider, acceptance.Suite, acceptance.INSTRUCTION,
-                                               json.dumps(data, ensure_ascii=False), model=tester.model, usage=usage,
-                                               **payload.thinking("tester"))
+            suite = await self.ask(tester, acceptance.Suite, acceptance.INSTRUCTION,
+                                   json.dumps(data, ensure_ascii=False), usage=usage, timeout=120,
+                                   **payload.thinking("tester"))
             cases = [acceptance.Outcome(title=case.title, mode="dom" if case.steps[0].ui else "api")
                      for case in suite.cases]
             result = acceptance.Result(**tester.model_dump(), cases=cases, usage=usage)
@@ -1521,28 +1548,70 @@ class Agent:
         progress.record("status", f"独立テストを{len(cases)}件作成しました。")
         return suite, result
 
-    async def independent_review(self, payload, bundle, progress, plan=None, *, security=False):
-        reviewer = payload.security if security else payload.reviewer
-        schema = policy.Security if security else multi_model.Findings
-        instruction = policy.SECURITY_INSTRUCTION if security else multi_model.INSTRUCTION
-        report_type = multi_model.SecurityReport if security else multi_model.Report
-        label = "セキュリティ審査" if security else "AIレビュー"
-        progress.record("status", f"{reviewer.model} が{label}を行っています。")
-        usage = {}
+    async def independent_review(self, payload, bundle, progress, plan=None):
+        reviewer = payload.reviewer
+        progress.record("status", f"{reviewer.model} がAIレビューを行っています。")
+        usage, shortened = {}, 0
         try:
             self.check_text_model(reviewer)
-            async with asyncio.timeout(120):
-                contents = await asyncio.to_thread(multi_model.context, payload, bundle, plan)
-                findings = await structured_reply(self, reviewer.provider, schema, instruction, contents,
-                                                  model=reviewer.model, usage=usage,
-                                                  **payload.thinking("security" if security else "reviewer"))
-                report = report_type(**reviewer.model_dump(), findings=findings, usage=usage)
+            contents, shortened = await asyncio.to_thread(multi_model.context, payload, bundle, plan)
+            findings = await self.ask(reviewer, multi_model.Findings, multi_model.INSTRUCTION, contents,
+                                      usage=usage, timeout=120, **payload.thinking("reviewer"))
+            report = multi_model.Report(**reviewer.model_dump(), findings=findings, usage=usage, shortened=shortened)
         except Exception as exc:
             logger.warning("independent_review_failed %s", type(exc).__name__)
-            report = report_type(**reviewer.model_dump(), findings=None, usage=token_counts(usage))
-            progress.record("status", f"{label}を完了できませんでした。生成物と自動検査結果を保存します。")
+            report = multi_model.Report(**reviewer.model_dump(), findings=None, usage=token_counts(usage),
+                                        shortened=shortened)
+            progress.record("status", "AIレビューを完了できませんでした。生成物と自動検査結果を保存します。")
         else:
-            progress.record("status", f"{label}が完了しました。指摘は{len(findings.flags if security else findings.issues)}件です。")
+            progress.record("status", f"AIレビューが完了しました。指摘は{len(findings.issues)}件です。")
+        return report.model_dump()
+
+    async def security_audit(self, payload, bundle, progress, plan=None, proceed=lambda usage: True):
+        """全部のソースを分けて審査する。一部の回が失敗しても、答えが得られた分は残す。
+
+        proceed は2回目以降の前に、使った分を渡して続けてよいかを確かめる。
+        """
+        reviewer = payload.security
+        progress.record("status", f"{reviewer.model} がセキュリティ審査を行っています。")
+        usage = {}
+        audit = None
+
+        async def inspect(contents):
+            try:
+                return await self.ask(reviewer, security_review.Reply, security_review.INSTRUCTION, contents,
+                                      usage=usage, timeout=180, **payload.thinking("security"))
+            except Exception as exc:
+                logger.warning("security_audit_failed %s", type(exc).__name__)
+                return None
+
+        try:
+            self.check_text_model(reviewer)
+            groups, omitted = await asyncio.to_thread(security_review.batches, bundle)
+            data = multi_model.request_data(payload)
+            if plan:
+                data["plan"] = plan.numbered()
+            replies = [None] * len(groups)
+            # 予算があるときは1回ごとに確かめる。無いときは2つずつ同時に進める。
+            step = 1 if payload.pricing and payload.pricing.budget else 2
+            for start in range(0, len(groups), step):
+                if start and not proceed(usage):
+                    break
+                part = range(start, min(start + step, len(groups)))
+                replies[start:start + step] = await asyncio.gather(*(
+                    inspect(security_review.request(data, groups[i], i + 1, len(groups))) for i in part))
+            if any(replies):
+                audit = security_review.merged(groups, replies, omitted)
+        except Exception as exc:
+            logger.warning("security_audit_failed %s", type(exc).__name__)
+        report = multi_model.SecurityReport(**reviewer.model_dump(), findings=audit, usage=token_counts(usage))
+        if not audit:
+            message = "セキュリティ審査を完了できませんでした。生成物と自動検査結果を保存します。"
+        else:
+            message = f"セキュリティ審査が終わりました。対象{audit.files}ファイル、指摘は{len(audit.issues)}件です。"
+            if audit.unreviewed_count:
+                message += f"{audit.unreviewed_count}ファイルは審査できていない部分があります。"
+        progress.record("status", message)
         return report.model_dump()
 
     async def codex_phased(self, payload, workspace, progress, notes="", testing=None):

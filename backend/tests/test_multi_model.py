@@ -289,7 +289,7 @@ def test_codex_text_roles_use_separate_threads_and_report_usage(tmp_path):
     from backend.tests.test_codex_generation import FakeBridge
     from backend.tests.test_independent_tests import SUITE
 
-    responses = iter([PLAN, SUITE, {"issues": []}, {"flags": []}])
+    responses = iter([PLAN, SUITE, {"issues": []}, {"issues": []}])
     threads = []
 
     class TextBridge(FakeBridge):
@@ -325,9 +325,8 @@ def test_codex_text_roles_use_separate_threads_and_report_usage(tmp_path):
             assert result.plan and result.usage["total_tokens"] == 12
             suite, tests = await agent.create_tests(request, progress, result.plan)
             assert suite and tests.usage["input_tokens"] == 10
-            for security in (False, True):
-                report = await agent.independent_review(request, request.source_bundle, progress,
-                                                        result.plan, security=security)
+            for review in (agent.independent_review, agent.security_audit):
+                report = await review(request, request.source_bundle, progress, result.plan)
                 assert report["findings"] is not None and report["usage"]["output_tokens"] == 2
         finally:
             await agent.close()

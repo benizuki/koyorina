@@ -22,8 +22,9 @@ def test_restrict_candidates_and_fallbacks():
     options = [{"id": m["model"], "provider": m["provider"]} for m in (FLASH, REVIEWER)]
     assert roles.restricted(options[:1]) is None
     visible = roles.restricted(options)
-    assert visible.coder.model == REVIEWER["model"]
-    assert all(role.model == FLASH["model"] for role in visible.assistants())
+    # 審査に設定したモデルは、既定の実装が使えなくても実装へ回さない。
+    assert visible.coder.model == FLASH["model"]
+    assert all(role.model == REVIEWER["model"] for role in visible.assistants())
     assert visible.approve_plan and len(visible.automatic.candidates) == 2
 
 
@@ -138,8 +139,33 @@ def test_automatic_effort_is_independent_per_role():
     supported = ["minimal", "low", "medium", "high", "ultra"]
     assert automatic_effort("coder", supported, decision) == "high"
     assert automatic_effort("planner", supported, decision) == "medium"
-    for role in ("reviewer", "security", "tester"):
+    for role in ("reviewer", "tester"):
         assert automatic_effort(role, supported, decision) == "low"
+    # 審査だけは、選定が浅いレベルを返しても medium を下回らない。
+    assert automatic_effort("security", supported, decision) == "medium"
+    assert automatic_effort("security", ["low", "high"], None) == "high"
+    assert automatic_effort("security", ["low"], None) == "low"
+
+
+def test_security_model_is_pinned_in_automatic_mode():
+    from types import SimpleNamespace
+    from backend.domain.multi_model import TextModel, selected_team
+
+    security = TextModel(**REVIEWER)
+    payload = SimpleNamespace(automatic=Roles(**CONFIG).automatic, reviewer=security, planner=None, tester=None,
+                              security=security, effort="", effort_options={})
+    # 他の担当は選定に従い、審査は設定のまま。
+    team = selected_team(payload, Selection(coder=0, reviewer=2, reason="cost"))
+    assert team["security"] == security and team["reviewer"].model == FLASH["model"]
+    # 審査のモデルを実装に選んだ答えは採用しない（既定の担当に戻る）。
+    with pytest.raises(ValueError):
+        selected_team(payload, Selection(coder=1, reviewer=0, reason="cost"))
+
+
+def test_unavailable_coder_does_not_displace_security_model():
+    roles = Roles(coder=CODER, reviewer=FLASH, security=REVIEWER, automatic=AUTO)
+    visible = roles.restricted([{"id": m["model"], "provider": m["provider"]} for m in (REVIEWER, FLASH)])
+    assert visible.coder.model == FLASH["model"] and visible.security.model == REVIEWER["model"]
 
 
 @pytest.mark.parametrize(("supported", "expected"), [
