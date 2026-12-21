@@ -66,9 +66,9 @@ imageTag: ""
 # make pin / pin.py が書き換える、digestで固定した3イメージ。
 images:
   app:
-    digest: "sha256:95b6bd836b60dd3dcf57a630fcbbe95bd3ef5f3440b51ee06e986ebb4dc2c355"
+    digest: "sha256:2010d9fff007667251c4e4aabd16b6ea44ee3707c9aea67ef69559440fdd3d4e"
   agent:
-    digest: "sha256:3703538e14dae2f5e695213cdbde52a420e2abd5da2a9910b58a09c062bfe3a6"
+    digest: "sha256:31c67cf7e7da053fdd9d7f2d3b31bbd5564310ba5532a305c79c02c79992fc9e"
   previewRuntime:
     digest: "sha256:ea785734fa74809d8ef7379c1bd96b25da7cf59449a4c4a77a99cf06ec921e38"
 
