@@ -9,7 +9,7 @@ import httpx
 from google.genai import types
 
 from backend.domain import attachments
-from backend.domain.generation import conventions, generation_prompt, instruction_prompt
+from backend.domain.generation import conventions, generation_prompt, instruction_prompt, skill_tool_section
 from backend.domain.generation_progress import safe_report
 from backend.worker import gemini_agent, usage_meter
 
@@ -58,6 +58,7 @@ TOOL_LABELS = {
     "write_file": "ファイルを書き込み中",
     "read_file": "ファイルを確認中",
     "list_files": "ファイル一覧を確認中",
+    "read_skill": "手順書を確認中",
     "check_files": "ファイル構成と構文を検査中",
     "app_forge_install_dependencies": "依存パッケージをインストール中",
 }
@@ -165,9 +166,11 @@ async def gemini_turn(workspace: Path, model: str, specification, instruction, p
     for path in attachments.documents(workspace, job_id):
         parts.append(types.Part.from_bytes(data=path.read_bytes(), mime_type=attachments.media_type(path)))
     contents = [types.Content(role="user", parts=parts)]
-    tools = {tool.__name__: tool for tool in gemini_agent.sdk_tools(workspace, progress, installer)}
+    skills = skill_tool_section()
+    tools = {tool.__name__: tool for tool in gemini_agent.sdk_tools(
+        workspace, progress, installer, skills=bool(skills))}
     config = types.GenerateContentConfig(
-        system_instruction=conventions(with_skills=False) + (
+        system_instruction=conventions(with_skills=False) + skills + (
             "\nUse the provided tools to create and edit files using project-relative paths. "
             "Work in small batches of files. Do not repeat tool calls whose results you already have. "
             "You cannot run commands. Call check_files before finishing and fix every problem."),

@@ -214,17 +214,43 @@ class _Progress:
         pass
 
 
-def test_gemini_is_not_told_about_skills_in_its_system_instruction():
-    """Geminiが実際に読むのはシステム指示。作業場所のAGENTS.mdではない。
+def test_skill_files_are_read_only_from_the_distributed_set():
+    from backend.domain.workspace_tools import read_skill_source
 
-    置くファイルのほうだけ経路で出し分けても、こちらに一覧が載っていれば
-    「あると書いてあるのに読めない」は解消しない。
-    """
-    from pathlib import Path as FilePath
-    source = (FilePath(__file__).resolve().parents[1]
-              / "worker" / "gemini_generation.py").read_text(encoding="utf-8")
-    assert "conventions(with_skills=False)" in source
-    assert "system_instruction=conventions()" not in source
+    guide = read_skill_source("vue-vuetify-frontend/SKILL.md")
+    assert guide["status"] == "read" and "Vuetify" in guide["text"]
+    assert "vue-vuetify-frontend/assets/package.json" in guide["files"]
+    assert all(read_skill_source(path)["status"] == "read" for path in guide["files"])
+    # Codexと同じ置き場の書き方や、スキル名だけでも読める。
+    assert read_skill_source(".agents/skills/vue-vuetify-frontend/SKILL.md") == guide
+    assert read_skill_source("vue-vuetify-frontend") == guide
+    # 旧サンプルを含むスキルは手順書だけ。Codexへ配る範囲と同じ。
+    assert read_skill_source("webapp-auth-security/SKILL.md")["files"] == []
+    for path in ("webapp-auth-security/assets/backend/core/dev_auth.py", "../README.md", "/etc/passwd",
+                 "vue-vuetify-frontend/../../README.md", ""):
+        assert read_skill_source(path)["status"] == "missing", path
+
+
+def test_skill_tool_never_follows_links(tmp_path, monkeypatch):
+    from backend.domain.workspace_tools import read_skill_source
+
+    skill = tmp_path / "skills/sample"
+    skill.mkdir(parents=True)
+    (skill / "SKILL.md").write_text("---\ndescription: 見本\n---\n本文", encoding="utf-8")
+    (tmp_path / "secret.md").write_text("secret")
+    (skill / "link.md").symlink_to(tmp_path / "secret.md")
+    monkeypatch.setenv("GENERATION_SKILLS_ROOT", str(tmp_path / "skills"))
+    assert read_skill_source("sample/SKILL.md")["files"] == []
+    assert read_skill_source("sample/link.md")["status"] == "missing"
+
+
+def test_readable_skills_match_what_codex_receives(tmp_path):
+    from backend.domain.generation import install_generation_skills, readable_skill_files
+
+    install_generation_skills(tmp_path / "skills")
+    installed = {path.relative_to(tmp_path / "skills").as_posix()
+                 for path in (tmp_path / "skills").rglob("*") if path.is_file()}
+    assert {path for path in installed if "__pycache__" not in path} == set(readable_skill_files())
 
 
 def test_the_repair_loop_also_returns_acceptance_problems(tmp_path, monkeypatch):

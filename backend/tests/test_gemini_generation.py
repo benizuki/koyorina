@@ -74,7 +74,7 @@ def test_gemini_generation(tmp_path, monkeypatch, vertex):
     first = requests[0]
     assert first["generationConfig"]["thinkingConfig"]["thinking_level"] == "HIGH"
     assert {f["name"] for tool in first["tools"] for f in tool["functionDeclarations"]} == {
-        "write_file", "read_file", "list_files", "check_files", "app_forge_install_dependencies"}
+        "write_file", "read_file", "list_files", "check_files", "read_skill", "app_forge_install_dependencies"}
     parts = first["contents"][0]["parts"]
     assert parts[0]["text"].endswith("修正してください" if vertex else "NOTE")
     assert {part["inlineData"]["mime_type"] for part in parts[1:]} == {"image/png", "application/pdf"}
@@ -297,3 +297,27 @@ def test_storage_failures_still_stop_the_turn(tmp_path, monkeypatch):
     with pytest.raises(OSError):
         asyncio.run(turn)
     assert len(requests) == 1
+
+
+def test_gemini_can_read_the_skills_it_is_told_about(tmp_path, monkeypatch):
+    call = reply({"functionCall": {"name": "read_skill", "args": {"path": "vue-vuetify-frontend/SKILL.md"}}})
+    workspace, requests, turn = scripted_turn(tmp_path, monkeypatch, [call, DONE])
+    asyncio.run(turn)
+    system = json.dumps(requests[0]["systemInstruction"], ensure_ascii=False)
+    assert "read_skill で読める手順書" in system and "vue-vuetify-frontend" in system
+    # 作業場所の置き場は読めないので、そちらの案内は載せない。
+    assert "この作業場所にあるスキル" not in system
+    result = requests[1]["contents"][2]["parts"][0]["functionResponse"]["response"]
+    assert result["status"] == "read" and "vue-vuetify-frontend/assets/package.json" in result["files"]
+    assert not list(workspace.iterdir())
+    assert any("手順書を確認しました" in event["message"] for event in Progress.read(tmp_path)["events"])
+
+
+def test_gemini_is_not_offered_skills_when_none_are_installed(tmp_path, monkeypatch):
+    from backend.domain import generation
+
+    monkeypatch.delenv("GENERATION_SKILLS_ROOT", raising=False)
+    monkeypatch.setattr(generation, "PACKAGED_GENERATION_SKILLS", tmp_path / "missing")
+    _, requests, turn = scripted_turn(tmp_path, monkeypatch, [DONE])
+    asyncio.run(turn)
+    assert "read_skill" not in json.dumps(requests[0])

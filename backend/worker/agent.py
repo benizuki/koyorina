@@ -1206,9 +1206,9 @@ class Agent:
                 stage = "thread_start"
             workspace.mkdir(mode=0o700, parents=True, exist_ok=True)
             # 生成規約はcwdのAGENTS.mdとして渡す。成果物の収集時に除外される。
-            # スキルの一覧を載せるのはCodexだけ。Geminiはコマンドを実行できず、
-            # ファイル操作の道具も作業場所の中しか見えないので、載せると
-            # 「あると書いてあるのに読めない」ことになる。
+            # 作業場所のスキルの一覧を載せるのはCodexだけ。他の生成元はそこを読めず、
+            # 載せると「あると書いてあるのに読めない」ことになる。Geminiには
+            # read_skill の一覧をシステム指示で別に渡す（gemini_generation）。
             route = self.route_for(payload)
             (workspace / "AGENTS.md").write_text(
                 conventions(with_skills=route == "codex"), encoding="utf-8")

@@ -10,7 +10,7 @@ import os
 from pathlib import Path
 from backend.domain.generation import (PLATFORM_FILES, REQUIRED_FILES, is_generated_leftover,
                                        artifact_bytes, artifact_content, artifact_is_binary,
-                                       artifact_path_is_allowed, parse_json_source,
+                                       artifact_path_is_allowed, parse_json_source, readable_skill_files,
                                        runtime_contract_problems)
 
 MAX_FILE_BYTES = 200_000
@@ -63,6 +63,29 @@ def read_source(root: Path, path: str) -> dict:
         return {"status": "read", "path": path, "text": data.decode("utf-8")}
     except UnicodeDecodeError:
         return {"status": "rejected", "reason": "テキストとして読めないファイルです。"}
+
+
+def read_skill_source(path: str) -> dict:
+    """生成用スキルの1ファイルを読む。作業場所とは別の、読み取り専用の範囲。"""
+    files = readable_skill_files()
+    name = path.removeprefix(".agents/skills/").strip("/")
+    if name and "/" not in name:
+        name += "/SKILL.md"
+    target = files.get(name)
+    if target is None:
+        return {"status": "missing", "reason": "その手順書はありません。一覧か、SKILL.md の結果の files にある名前を指定してください。"}
+    try:
+        data = target.read_bytes()
+        text = data.decode("utf-8")
+    except (OSError, UnicodeDecodeError):
+        return {"status": "rejected", "reason": "テキストとして読めないファイルです。"}
+    if len(data) > MAX_FILE_BYTES:
+        return {"status": "rejected", "reason": "1ファイルの上限を超えています。"}
+    result = {"status": "read", "path": name, "text": text}
+    skill, _, relative = name.partition("/")
+    if relative == "SKILL.md":
+        result["files"] = [item for item in files if item.startswith(skill + "/") and item != name]
+    return result
 
 
 def list_sources(root: Path) -> dict:

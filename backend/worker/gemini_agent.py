@@ -17,7 +17,7 @@ from backend.domain.source_specification import (SOURCE_ANALYSIS_TIMEOUT, SOURCE
                                                   merge_source_specifications, parse_source_specification,
                                                   source_analysis_batches)
 from pydantic import ValidationError
-from backend.domain.workspace_tools import check_sources, list_sources, read_source, write_source
+from backend.domain.workspace_tools import check_sources, list_sources, read_skill_source, read_source, write_source
 
 logger = logging.getLogger("uvicorn.error")  # agent.py と同じ。コンテナのログに出る。
 
@@ -80,7 +80,7 @@ def server_error(exc: BaseException) -> bool:
     return exc.__class__.__name__ == "ServerError" and code in {500, 502, 503, 504}
 
 
-def sdk_tools(workspace: Path, progress, installer=None):
+def sdk_tools(workspace: Path, progress, installer=None, *, skills=False):
     def write_file(path: str, text: str) -> dict:
         """Create or replace one source file in the project."""
         result = write_source(workspace, path, text)
@@ -104,6 +104,14 @@ def sdk_tools(workspace: Path, progress, installer=None):
         return check_sources(workspace)
 
     tools = [write_file, read_file, list_files, check_files]
+    if skills:
+        def read_skill(path: str) -> dict:
+            """Read one instruction, reference or template file, for example vue-vuetify-frontend/SKILL.md."""
+            result = read_skill_source(path)
+            if result["status"] == "read":
+                progress.record("status", f"手順書を確認しました: {result['path']}。")
+            return result
+        tools.append(read_skill)
     if installer is not None:
         async def app_forge_install_dependencies() -> dict:
             """Install dependencies declared in this workspace. This function takes no arguments."""

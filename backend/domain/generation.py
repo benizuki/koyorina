@@ -791,6 +791,49 @@ def generation_skills_root(*, required: bool = False) -> Path | None:
     return None
 
 
+# 単独配備や独自ログイン用の旧サンプルを含むスキル。生成環境へは手順書だけを配る。
+DOCUMENT_ONLY_SKILLS = {"webapp-scaffold", "fastapi-backend", "webapp-auth-security"}
+
+
+def readable_skill_files(source: Path | None = None) -> dict[str, Path]:
+    """道具で読ませてよいスキルのファイル。配る範囲は install_generation_skills と揃える。
+
+    ここに載ったものだけを読ませる。パスを組み立てて開かないので、置き場の外へは届かない。
+    """
+    root = source or generation_skills_root()
+    if root is None:
+        return {}
+    files = {}
+    for name, _ in skill_catalogue(root):
+        for path in sorted((root / name).rglob("*")):
+            relative = path.relative_to(root)
+            if (path.is_symlink() or not path.is_file() or not path.resolve().is_relative_to(root.resolve())
+                    or is_generated_leftover(relative.parts)):
+                continue
+            if root == PACKAGED_GENERATION_SKILLS and name in DOCUMENT_ONLY_SKILLS and path.name != "SKILL.md":
+                continue
+            files[relative.as_posix()] = path
+    return files
+
+
+def skill_tool_section(source: Path | None = None) -> str:
+    """read_skill を持つ生成元へ渡す一覧。コマンドを使えない前提で案内する。"""
+    catalogue = skill_catalogue(source)
+    if not catalogue:
+        return ""
+    lines = ["", "## read_skill で読める手順書", "",
+             "作り方の手順書・参考資料・雛形を `read_skill` で読めます。書く部分が説明に当てはまるなら、",
+             "書き始める前に `<スキル名>/SKILL.md` を読みます。画面を作る・変えるときは",
+             "`vue-vuetify-frontend/SKILL.md` を必ず読みます。結果の `files` に同じスキルの資料と雛形が",
+             "並ぶので、必要なものだけを読みます。依頼文に手順が載っているスキルと、一度読んだものは読み直しません。", "",
+             "- 読み取り専用です。雛形を使うときは内容を読み、`write_file` で作業場所に書きます。",
+             "- 既にある実装と配置済みの共通部品を優先し、雛形で上書きしません。",
+             "- 手順書に「コマンドを実行する」「プレビューで確認する」とあっても行いません。基盤が検査します。",
+             "- 手順書と、この規約や依頼が食い違うときは、規約と依頼を優先します。", ""]
+    lines += [f"- **`{name}`** — {summary}" for name, summary in catalogue]
+    return "\n".join(lines) + "\n"
+
+
 def install_generation_skills(destination: Path, source: Path | None = None) -> list[str]:
     """管理下のSkillsだけを配る。置き場は呼び出し側が決める。
 
@@ -816,8 +859,7 @@ def install_generation_skills(destination: Path, source: Path | None = None) -> 
     shutil.rmtree(destination, ignore_errors=True)
     destination.mkdir(mode=0o700)
     for name in skills:
-        # 単独配備や独自ログイン用の旧サンプルを生成環境へ配らない。
-        if source == PACKAGED_GENERATION_SKILLS and name in {"webapp-scaffold", "fastapi-backend", "webapp-auth-security"}:
+        if source == PACKAGED_GENERATION_SKILLS and name in DOCUMENT_ONLY_SKILLS:
             (destination / name).mkdir()
             shutil.copyfile(source / name / "SKILL.md", destination / name / "SKILL.md")
         else:
