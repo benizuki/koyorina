@@ -22,8 +22,13 @@ STORAGE_ERRORS = {errno.ENOSPC, errno.EDQUOT, errno.EROFS, errno.EIO}
 def usage_of(metadata) -> dict:
     names = {"input_tokens": "prompt_token_count", "output_tokens": "candidates_token_count",
              "cached_tokens": "cached_content_token_count", "total_tokens": "total_token_count"}
-    return {target: value for target, source in names.items()
-            if isinstance(value := getattr(metadata, source, None), int) and value >= 0}
+    counts = {target: value for target, source in names.items()
+              if isinstance(value := getattr(metadata, source, None), int) and value >= 0}
+    # 思考の分は candidates に入らないが、出力として課金される。
+    thoughts = getattr(metadata, "thoughts_token_count", None)
+    if isinstance(thoughts, int) and thoughts > 0:
+        counts["output_tokens"] = counts.get("output_tokens", 0) + thoughts
+    return counts
 
 
 async def invoke(call, tools):

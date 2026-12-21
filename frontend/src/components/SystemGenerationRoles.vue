@@ -13,7 +13,8 @@ const coder = ref<ModelRole>(), reviewer = ref<ModelRole>(), planner = ref<Model
 const tester = ref<ModelRole | null>(null)
 const security = ref<ModelRole | null>(null), fast = ref<ModelRole | null>(null), quality = ref<ModelRole | null>(null)
 const approval = ref(false), repair = ref(false), priced = ref(false), budget = ref(0)
-type Rate = { input: number; output: number }
+// cached は再利用された入力の単価。空なら通常の入力単価で計算する。
+type Rate = { input: number; output: number; cached?: number | '' | null }
 type Quote = { yen: number; date: string; prices: Record<string, Rate & { source: string }> }
 const rates = ref<Record<string, Partial<Rate>>>({})
 const quote = ref<Quote>()
@@ -35,7 +36,7 @@ async function fetchPrices() {
 }
 function applyPrice(key: string) {
   const price = quote.value?.prices[key]
-  if (price) rates.value[key] = { input: price.input, output: price.output }
+  if (price) rates.value[key] = { input: price.input, output: price.output, cached: price.cached }
 }
 const automatic = ref(false)
 const selector = ref<ModelRole>()
@@ -58,6 +59,8 @@ watch(keys, list => {
 watch(planner, value => { if (!value) approval.value = false })
 watch([security, fast, quality, approval, repair, priced, budget, rates], () => { saved.value = false }, { deep: true })
 const priceValid = (value?: number) => typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 1e9
+const hasCached = (rate: Partial<Rate>) => rate.cached !== undefined && rate.cached !== null && rate.cached !== ''
+const quoteText = (rate?: Partial<Rate>) => rate && hasCached(rate) ? ` ／ キャッシュ入力 ${rate.cached} 円` : ''
 const choices = computed(() => automatic.value
   ? allowed.value.filter(m => pool.value.some(c => matches(m.value, c))) : available.value)
 const textModels = computed(() => choices.value.filter(({ value }) =>
@@ -123,7 +126,7 @@ const valid = computed(() => !enabled.value || (poolValid.value && choices.value
   && (!security.value || textModels.value.some(m => matches(m.value, security.value)))
   && (!priced.value || (priceValid(budget.value) && keys.value.every(key => {
     const r = rates.value[key]
-    return r && priceValid(r.input) && priceValid(r.output)
+    return r && priceValid(r.input) && priceValid(r.output) && (!hasCached(r) || priceValid(r.cached as number))
   })))
   && textModels.value.some(m => matches(m.value, reviewer.value))
   && (!tester.value || textModels.value.some(m => matches(m.value, tester.value)))
@@ -178,7 +181,10 @@ async function save() {
       ...(automatic.value && { automatic: { selector: selector.value, candidates: pool.value } }),
       ...(security.value && { security: security.value }), ...(!automatic.value && fast.value && { fast_coder: fast.value }),
       ...(!automatic.value && quality.value && { quality_coder: quality.value }),
-      ...(priced.value && { pricing: { rates: Object.fromEntries(keys.value.map(k => [k, rates.value[k]])), budget: budget.value } }),
+      ...(priced.value && { pricing: { rates: Object.fromEntries(keys.value.map(k => {
+        const rate = rates.value[k]!
+        return [k, { input: rate.input, output: rate.output, ...(hasCached(rate) && { cached: rate.cached }) }]
+      })), budget: budget.value } }),
       efforts: Object.fromEntries(Object.entries(efforts.value).filter(([role, level]) => level && assigned.value[role as EffortRole])),
       ...(planner.value && { planner: planner.value }), ...(tester.value && { tester: tester.value }) }
     await api(path, 'PUT', { roles: enabled.value ? roles : null })
@@ -255,22 +261,23 @@ async function save() {
         :disabled="saving" density="compact" hide-details />
       <v-checkbox v-model="priced" label="モデル別の概算料金を表示する" density="compact" hide-details :disabled="saving" />
       <div v-if="priced" class="my-3">
-        <p>100万トークンあたりの契約単価（円）を入力します。0円は無料として計算します。</p>
+        <p>100万トークンあたりの契約単価（円）を入力します。0円は無料として計算します。同じ内容を続けて送ると入力の多くが割引になるため、キャッシュ入力の単価も設定してください。空欄なら通常の入力単価で計算し、実際より高めに出ます。</p>
         <v-btn variant="outlined" class="my-2" :disabled="saving || !keys.length" :loading="fetching"
           prepend-icon="mdi-cloud-download-outline" @click="fetchPrices">公開単価を取得</v-btn>
-        <p class="meta">Models.dev の基本単価を Frankfurter の為替で円換算します。長文・キャッシュ・月額契約などで実際の料金と異なる場合があります。</p>
+        <p class="meta">Models.dev の基本単価を Frankfurter の為替で円換算します。長文・キャッシュの書き込み・月額契約などで実際の料金と異なる場合があります。</p>
         <p v-if="priceError" role="alert" class="text-warning">{{ priceError }}</p>
         <p v-if="quote" role="status">1ドル {{ quote.yen }} 円（{{ quote.date }}）。反映する単価を選び、内容を確認して設定を保存してください。</p>
         <div v-for="key in keys" :key="key" class="my-3">
           <strong>{{ key }}</strong>
           <div v-if="quote?.prices[key]" class="d-flex flex-wrap align-center ga-2 mt-1">
-            <span class="meta">{{ quote.prices[key]!.source }}　入力 {{ quote.prices[key]!.input }} 円 ／ 出力 {{ quote.prices[key]!.output }} 円</span>
+            <span class="meta">{{ quote.prices[key]!.source }}　入力 {{ quote.prices[key]!.input }} 円 ／ 出力 {{ quote.prices[key]!.output }} 円{{ quoteText(quote.prices[key]) }}</span>
             <v-btn size="small" variant="tonal" :disabled="saving" @click="applyPrice(key)">この単価を反映</v-btn>
           </div>
           <p v-else-if="quote" class="meta">公開単価が見つかりません。契約単価を手入力してください。</p>
-          <div v-if="rates[key]" class="d-flex ga-3 mt-2">
+          <div v-if="rates[key]" class="prices mt-2">
             <v-text-field v-model.number="rates[key]!.input" type="number" min="0" label="入力（円）" hide-details :disabled="saving" />
             <v-text-field v-model.number="rates[key]!.output" type="number" min="0" label="出力（円）" hide-details :disabled="saving" />
+            <v-text-field v-model.number="rates[key]!.cached" type="number" min="0" label="キャッシュ入力（円・任意）" hide-details :disabled="saving" />
           </div>
         </div>
         <v-text-field v-model.number="budget" type="number" min="0" label="1依頼の概算予算（円、0で無制限）" :disabled="saving"
@@ -296,5 +303,6 @@ async function save() {
 <style scoped>
 /* 担当のモデルと思考の深さを並べる。狭い画面では縦に積む。 */
 .role { display: grid; grid-template-columns: minmax(0, 1fr) minmax(9rem, 12rem); gap: var(--sp-3); align-items: start; }
+.prices { display: grid; grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr)); gap: var(--sp-3); }
 @media (max-width: 600px) { .role { grid-template-columns: minmax(0, 1fr); } }
 </style>

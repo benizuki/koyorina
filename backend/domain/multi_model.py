@@ -8,7 +8,7 @@ from backend.domain.generation_policy import Pricing
 from backend.domain.generation import Provider, model_settings
 from backend.domain.generation_progress import safe_commentary
 from backend.domain.security_review import Audit
-from backend.domain.source_specification import analysis_input, redact_source
+from backend.domain.source_specification import MAX_CONTEXT_CHARS, analysis_input, redact_source
 
 KEY = "generation_roles"
 
@@ -325,7 +325,7 @@ INSTRUCTION = """あなたは実装担当とは独立したレビュー担当で
 
 def context(payload, bundle, plan=None):
     """レビューに渡す資料と、途中までしか渡せなかったファイルの数。"""
-    source, paths, shortened = analysis_input(bundle)
+    source, paths, shortened = analysis_input(bundle, MAX_CONTEXT_CHARS)
     if not paths:
         raise ValueError("No reviewable source")
     data = request_data(payload)

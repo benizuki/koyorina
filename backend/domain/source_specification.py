@@ -13,6 +13,8 @@ from backend.domain.generation import CodeBundle, Provider
 from backend.domain.generation_progress import IDENTIFIER, SECRET_PATTERN
 
 MAX_CONTEXT_CHARS = 120_000
+# 仕様の取り込みはファイル単位で分けて送るので、1ファイルだけで1回分を超えないようにする。
+MAX_FILE_CHARS = 24_000
 MAX_BATCH_SOURCE_CHARS = 36_000
 MAX_BATCH_REQUIREMENTS = 12
 SOURCE_ANALYSIS_TIMEOUT = 135
@@ -126,11 +128,25 @@ def redact_source(text: str) -> str:
     return "\n".join(lines)
 
 
-def analysis_input(bundle: CodeBundle) -> tuple[SourceAnalysisInput, set[str], int]:
-    return analysis_files([(file.path, file.content) for file in bundle.files])
+def analysis_input(bundle: CodeBundle, max_file_chars: int = MAX_FILE_CHARS) -> tuple[SourceAnalysisInput, set[str], int]:
+    return analysis_files([(file.path, file.content) for file in bundle.files], max_file_chars)
 
 
-def analysis_files(entries: list[tuple[str, str]]) -> tuple[SourceAnalysisInput, set[str], int]:
+def fair_limit(sizes: list[int], total: int) -> int:
+    """合計が total に収まる、1ファイルの上限。短いファイルの余りを長いファイルへ回す。
+
+    件数で割るだけだと、全体は収まる量でも長いファイルが途中で切れる。長いファイルほど
+    主要な処理が入っているので、そこを読まずに判断することになる。
+    """
+    for index, size in enumerate(ordered := sorted(sizes)):
+        share = total // (len(ordered) - index)
+        if size > share:
+            return share
+        total -= size
+    return max(sizes, default=0)
+
+
+def analysis_files(entries: list[tuple[str, str]], max_file_chars: int = MAX_FILE_CHARS) -> tuple[SourceAnalysisInput, set[str], int]:
     files = []
     for name, content in entries:
         path = PurePosixPath(name)
@@ -140,7 +156,7 @@ def analysis_files(entries: list[tuple[str, str]]) -> tuple[SourceAnalysisInput,
                 or re.search(r"-----BEGIN [^\n]*PRIVATE KEY-----", content)):
             continue
         files.append({"path": name, "content": redact_source(content)})
-    chars_per_file = min(24_000, MAX_CONTEXT_CHARS // max(1, len(files)))
+    chars_per_file = fair_limit([min(max_file_chars, len(file["content"])) for file in files], MAX_CONTEXT_CHARS)
     shortened = 0
     for file in files:
         if len(file["content"]) > chars_per_file:

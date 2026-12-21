@@ -18,7 +18,7 @@ def test_price_preview_only_admin_and_no_external_model_identifiers(context, mon
         if str(request.url) == model_prices.FX:
             return httpx.Response(200, json={"date": "2026-12-18", "base": "USD", "quote": "JPY", "rate": 150})
         return httpx.Response(200, json={
-            "google-vertex": {"models": {"gemini-4-neon": {"cost": {"input": 3, "output": 15}}}},
+            "google-vertex": {"models": {"gemini-4-neon": {"cost": {"input": 3, "output": 15, "cache_read": 0.15}}}},
             "google": {"models": {"gemini-helium": {"cost": {"input": 1.5, "output": 7.5}}}}})
     original = httpx.Client
     monkeypatch.setattr(model_prices.httpx, "Client", lambda **kw: original(transport=httpx.MockTransport(respond), **kw))
@@ -30,7 +30,7 @@ def test_price_preview_only_admin_and_no_external_model_identifiers(context, mon
     result = client.post(PATH, json=MODELS).json()
     assert calls == [model_prices.FX, model_prices.CATALOG]
     assert result["prices"] == {
-        "gemini:gemini-4-neon": {"source": "Vertex AI", "input": 450, "output": 2250},
+        "gemini:gemini-4-neon": {"source": "Vertex AI", "input": 450, "output": 2250, "cached": 22.5},
         "gemini:gemini-helium": {"source": "Gemini API（Vertex AIの参考値）", "input": 225, "output": 1125}}
     assert client.get("/api/system/generation-roles").json() == {"roles": None}
 

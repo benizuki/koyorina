@@ -58,6 +58,8 @@ def lookup(models, settings):
             if not isinstance(cost, dict) or not all(_positive(cost.get(k)) for k in ("input", "output")):
                 continue
             rate = {k: round(cost[k] * yen, 4) for k in ("input", "output")}
+            if _positive(cost.get("cache_read")):
+                rate["cached"] = round(cost["cache_read"] * yen, 4)
             if all(0 < v <= 1e9 for v in rate.values()):
                 prices[f"{role.provider}:{name}"] = {**rate, "source": label}
                 break

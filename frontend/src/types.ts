@@ -218,7 +218,7 @@ export interface GenerationRoles {
   automatic?: { selector: ModelRole; candidates: ModelRole[] }
   planner?: ModelRole; tester?: ModelRole; coder: ModelRole; reviewer: ModelRole; security?: ModelRole
   fast_coder?: ModelRole; quality_coder?: ModelRole; approve_plan?: boolean; auto_repair?: boolean
-  pricing?: { rates: Record<string, { input: number; output: number }>; budget: number }
+  pricing?: { rates: Record<string, { input: number; output: number; cached?: number }>; budget: number }
   efforts?: Record<string, string>
 }
 export interface GenerationExecution {

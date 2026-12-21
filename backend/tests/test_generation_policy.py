@@ -153,3 +153,34 @@ def test_review_cycle_and_costs(tmp_path, monkeypatch, mode):
         assert requests == [Plan, Reply, Findings, Reply, Findings]
         assert result["checks"]["ai_review"]["findings"]["issues"] == []
         assert sum(execution["costs"].values()) == pytest.approx(2.1)
+
+
+def test_cached_input_uses_its_own_rate():
+    counts = {"input_tokens": 1_000_000, "output_tokens": 100_000, "cached_tokens": 900_000}
+    assert policy.Rate(input=500, output=2000).cost(counts) == pytest.approx(700)
+    assert policy.Rate(input=500, output=2000, cached=25).cost(counts) == pytest.approx(50 + 22.5 + 200)
+    assert policy.Rate(input=500, output=2000, cached=0).cost(counts) == pytest.approx(250)
+    # 以前に保存した単価は、形を変えずに読める。
+    assert policy.Rate(input=1, output=2).model_dump() == {"input": 1, "output": 2}
+
+
+def test_gemini_thinking_is_counted_as_output():
+    from types import SimpleNamespace
+    from backend.worker.gemini_generation import usage_of
+    usage = usage_of(SimpleNamespace(prompt_token_count=100, candidates_token_count=20, thoughts_token_count=30,
+                                     total_token_count=150))
+    assert usage == {"input_tokens": 100, "output_tokens": 50, "total_tokens": 150}
+
+
+def test_review_reads_long_files_when_everything_fits():
+    from types import SimpleNamespace
+    from backend.domain.multi_model import context as review_context
+    from backend.domain.source_specification import fair_limit
+
+    files = [SimpleNamespace(path=f"backend/m{i}.py", content="x = 1\n") for i in range(20)]
+    files.append(SimpleNamespace(path="backend/main.py", content="y = 2\n" * 8000 + "END = 1"))
+    payload = GenerationFromSourceInput(job_id=uuid4(), project_id=uuid4(), specification=INPUT, source_bundle=BUNDLE)
+    text, shortened = review_context(payload, SimpleNamespace(files=files))
+    assert shortened == 0 and "END = 1" in text
+    # 収まらないときは、短いファイルを残して長いものだけを切る。
+    assert fair_limit([10, 100, 100], 110) == 50 and fair_limit([], 10) == 0

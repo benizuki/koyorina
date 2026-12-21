@@ -40,6 +40,15 @@ def inspect(bundle):
 class Rate(PolicyModel):
     input: float = Field(ge=0, le=1e9)
     output: float = Field(ge=0, le=1e9)
+    # 再利用された入力の単価。未設定なら通常の入力単価で数える（実際より高めに出る）。
+    cached: float | None = Field(default=None, ge=0, le=1e9, exclude_if=lambda v: v is None)
+
+    def cost(self, counts):
+        """input_tokens はキャッシュ分を含む。その分だけを別の単価で数える。"""
+        cached = min(counts.get("cached_tokens", 0), counts["input_tokens"])
+        discounted = self.input if self.cached is None else self.cached
+        return (self.input * (counts["input_tokens"] - cached) + discounted * cached
+                + self.output * counts["output_tokens"]) / 1e6
 
 
 class Pricing(PolicyModel):
@@ -70,7 +79,7 @@ class Execution(PolicyModel):
             if not rate or not counts or not {"input_tokens", "output_tokens"} <= counts.keys():
                 self.unknown = True
                 continue
-            self.costs[key] = (rate.input * counts["input_tokens"] + rate.output * counts["output_tokens"]) / 1e6
+            self.costs[key] = rate.cost(counts)
         self.limited = bool(self.budget and (self.unknown or sum(self.costs.values()) >= self.budget))
         return self.limited
 
