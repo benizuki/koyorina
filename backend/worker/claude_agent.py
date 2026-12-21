@@ -21,7 +21,7 @@ import shutil
 import tempfile
 from pathlib import Path
 
-from backend.domain.generation import conventions, generation_prompt, instruction_prompt
+from backend.domain.generation import PLATFORM_CHECKS_NOTE, conventions, generation_prompt, instruction_prompt
 from backend.domain.generation_progress import safe_report
 from backend.worker import usage_meter
 from backend.worker.gemini_agent import ProviderUnavailable, QuotaExceeded, sdk_tools
@@ -31,7 +31,7 @@ MAX_TURNS = 120
 SAY_KEY = "claude-say"
 SERVER = "koyorina"
 SYSTEM_NOTE = ("\n\nUse the koyorina tools to create and edit files. "
-               "You cannot run commands. Call check_files before finishing and fix every problem.")
+               "You cannot run commands. Call check_files before finishing and fix every problem." + PLATFORM_CHECKS_NOTE)
 EFFORTS = {"low", "medium", "high", "xhigh", "max"}
 
 

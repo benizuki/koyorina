@@ -9,7 +9,8 @@ import httpx
 from google.genai import types
 
 from backend.domain import attachments
-from backend.domain.generation import conventions, generation_prompt, instruction_prompt, skill_tool_section
+from backend.domain.generation import (PLATFORM_CHECKS_NOTE, conventions, generation_prompt, instruction_prompt,
+                                       skill_tool_section)
 from backend.domain.generation_progress import safe_report
 from backend.worker import gemini_agent, usage_meter
 
@@ -173,7 +174,7 @@ async def gemini_turn(workspace: Path, model: str, specification, instruction, p
         system_instruction=conventions(with_skills=False) + skills + (
             "\nUse the provided tools to create and edit files using project-relative paths. "
             "Work in small batches of files. Do not repeat tool calls whose results you already have. "
-            "You cannot run commands. Call check_files before finishing and fix every problem."),
+            "You cannot run commands. Call check_files before finishing and fix every problem.") + PLATFORM_CHECKS_NOTE,
         tools=list(tools.values()),
         automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
         thinking_config=types.ThinkingConfig(thinking_level=thinking_level.upper()) if thinking_level else None)

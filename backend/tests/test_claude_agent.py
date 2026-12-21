@@ -105,9 +105,11 @@ def test_the_real_options_disable_builtin_tools(tmp_path, monkeypatch):
     pytest.importorskip("claude_agent_sdk")
     monkeypatch.setenv("AGENT_CLAUDE_API_KEY", "sk-ant-test-only")
     monkeypatch.delenv("AGENT_CLAUDE_BACKEND", raising=False)
+    from backend.domain.generation import PLATFORM_CHECKS_NOTE
     from backend.worker.gemini_agent import sdk_tools
     tools = sdk_tools(tmp_path, Progress(tmp_path, "j"))
     options = claude_agent.build_options(tmp_path, "claude-sonnet-5", tools, str(tmp_path), "high")
     assert options.tools == [] and options.setting_sources == []
     assert sorted(options.allowed_tools) == sorted(f"mcp__koyorina__{t.__name__}" for t in tools)
     assert options.effort == "high" and options.model == "claude-sonnet-5"
+    assert PLATFORM_CHECKS_NOTE in options.system_prompt

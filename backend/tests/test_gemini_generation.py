@@ -321,3 +321,37 @@ def test_gemini_is_not_offered_skills_when_none_are_installed(tmp_path, monkeypa
     _, requests, turn = scripted_turn(tmp_path, monkeypatch, [DONE])
     asyncio.run(turn)
     assert "read_skill" not in json.dumps(requests[0])
+
+
+def test_models_without_commands_know_the_platform_runs_the_checks(tmp_path, monkeypatch):
+    """検査は基盤が行う。「実行していません」と報告されると、検査されていないように読める。"""
+    import openai
+    from backend.domain.generation import PLATFORM_CHECKS_NOTE, conventions
+    from backend.worker import openai_compatible_agent
+
+    _, requests, turn = scripted_turn(tmp_path, monkeypatch, [DONE])
+    asyncio.run(turn)
+    assert PLATFORM_CHECKS_NOTE in requests[0]["systemInstruction"]["parts"][0]["text"]
+
+    class Sent(Exception):
+        pass
+
+    def send(request):
+        raise Sent(json.loads(request.content)["messages"][0]["content"])
+
+    import httpx
+    real = openai.AsyncOpenAI
+    monkeypatch.setattr(openai, "AsyncOpenAI", lambda **options: real(
+        **options, http_client=httpx.AsyncClient(transport=httpx.MockTransport(send))))
+    seen = []
+    try:
+        asyncio.run(openai_compatible_agent.run(
+            tmp_path, None, None, Progress(tmp_path, "openai"), model="test", base_url="http://llm.test/v1",
+            api_key="test-only", prompt_override="test"))
+    except Exception as exc:
+        while exc is not None:
+            seen += [str(exc)] if isinstance(exc, Sent) else []
+            exc = exc.__cause__ or exc.__context__
+    assert seen and PLATFORM_CHECKS_NOTE in seen[0]
+    # Codexは自分で検査を実行できるので、共通の規約には入れない。
+    assert PLATFORM_CHECKS_NOTE not in conventions()

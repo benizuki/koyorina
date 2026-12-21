@@ -13,7 +13,7 @@ from contextlib import suppress
 from urllib.parse import urlparse
 
 from backend.domain import attachments
-from backend.domain.generation import conventions, generation_prompt, instruction_prompt
+from backend.domain.generation import PLATFORM_CHECKS_NOTE, conventions, generation_prompt, instruction_prompt
 from backend.domain.generation_progress import safe_report
 from backend.domain.workspace_tools import check_sources, list_sources, read_source, write_source
 from backend.worker import usage_meter
@@ -107,7 +107,7 @@ async def run(workspace: Path, specification, instruction, progress, *, model: s
             (instruction_prompt(instruction, specification) if instruction else generation_prompt(specification))) + notes
     messages = [{"role": "system", "content": conventions(with_skills=False) +
                  "\n\nUse the tools to create and edit files. You cannot run commands. "
-                 "Call check_files before finishing and fix every problem."},
+                 "Call check_files before finishing and fix every problem." + PLATFORM_CHECKS_NOTE},
                 {"role": "user", "content": text}]
     pictures = attachments.images(workspace, job_id)
     documents = [path for path in attachments.documents(workspace, job_id)
