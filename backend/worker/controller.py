@@ -894,6 +894,8 @@ class Provisioner:
                 "containers": [{"name": "cleanup", "image": self.settings.agent_image,
                     "imagePullPolicy": pull_policy(self.settings.agent_image),
                     "command": ["python", "-c", script], "securityContext": security,
+                    "resources": {"requests": {"cpu": "50m", "memory": "128Mi"},
+                                  "limits": {"cpu": "1", "memory": "1Gi"}},
                     "volumeMounts": [{"name": "source", "mountPath": "/source"},
                                      {"name": "tmp", "mountPath": "/tmp"}]}],
                 "volumes": [{"name": "source", "persistentVolumeClaim": {"claimName": claim}},

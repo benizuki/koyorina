@@ -160,6 +160,10 @@ def test_generation_migration_mounts_only_source_and_target_tenants(cleanup, gce
     assert result["status"] == ("cleaned" if cleanup else "copied")
     pod = next(item for item in created if item.get("kind") == "Pod")
     compile(pod["spec"]["containers"][0]["command"][2], "<tenant-migration>", "exec")
+    # codex-budget requires CPU and memory requests and limits for every container.
+    for container in pod["spec"]["containers"]:
+        for key in ("requests", "limits"):
+            assert {"cpu", "memory"} <= container["resources"][key].keys()
     claims = {volume["persistentVolumeClaim"]["claimName"] for volume in pod["spec"]["volumes"]
               if "persistentVolumeClaim" in volume}
     assert claims == ({generation_claim(source)} if cleanup else
