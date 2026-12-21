@@ -68,8 +68,12 @@ async def save_generation_roles(payload: multi_model.Configuration, request: Req
 
     with request.app.state.sessions() as db:
         administrator(request, db)
-    if payload.roles and not payload.roles.available((await models(request))["models"]):
-        raise HTTPException(422, "利用可能なモデルを選んでください。")
+    if payload.roles:
+        options = (await models(request))["models"]
+        if not payload.roles.available(options):
+            raise HTTPException(422, "利用可能なモデルを選んでください。")
+        if not payload.roles.efforts_supported(options):
+            raise HTTPException(422, "選んだモデルで使える思考の深さを指定してください。")
     with request.app.state.sessions() as db:
         admin = administrator(request, db)
         row = db.get(SystemSetting, multi_model.KEY) or SystemSetting(key=multi_model.KEY)

@@ -47,6 +47,10 @@ class Automatic(BaseModel):
         return self
 
 
+Effort = Literal["minimal", "low", "medium", "high", "xhigh", "max", "ultra"]
+RoleName = Literal["coder", "planner", "tester", "reviewer", "security"]
+
+
 class Roles(BaseModel):
     model_config = ConfigDict(extra="forbid")
     automatic: Automatic | None = Field(default=None, exclude_if=lambda v: v is None)
@@ -58,6 +62,9 @@ class Roles(BaseModel):
     approve_plan: bool = Field(default=False, exclude_if=lambda v: not v)
     auto_repair: bool = Field(default=False, exclude_if=lambda v: not v)
     pricing: Pricing | None = Field(default=None, exclude_if=lambda v: v is None)
+    # 担当ごとの思考の深さ。書かれていない担当は、AIおまかせなら自動、それ以外はモデル既定。
+    efforts: dict[RoleName | Literal["fast_coder", "quality_coder"], Effort] = Field(
+        default_factory=dict, exclude_if=lambda v: not v)
     tester: TextModel | None = Field(default=None, exclude_if=lambda value: value is None)
     planner: TextModel | None = Field(default=None, exclude_if=lambda value: value is None)
 
@@ -79,6 +86,8 @@ class Roles(BaseModel):
                 raise ValueError("Geminiのモデルを選んでください。")
             if any(role and role.model == coder.model for role in self.assistants()):
                 raise ValueError("実装と他の担当には異なるモデルを選んでください。")
+        if any(not getattr(self, key) for key in self.efforts):
+            raise ValueError("思考の深さは、担当を設定した工程にだけ指定してください。")
         if self.pricing:
             keys = {role.provider + ":" + role.model for role in self.models() if role}
             if set(self.pricing.rates) != keys:
@@ -115,7 +124,15 @@ class Roles(BaseModel):
         return Roles(coder=Model(**coder.model_dump()), reviewer=fallback(self.reviewer),
                      planner=fallback(self.planner), tester=fallback(self.tester), security=fallback(self.security),
                      auto_repair=self.auto_repair, approve_plan=self.approve_plan, pricing=pricing,
+                     efforts=self.efforts,
                      automatic=Automatic(selector=selector if selector in pool else others[0], candidates=pool))
+
+    def efforts_supported(self, options):
+        """設定した深さを使えるか。自動で選ぶ担当は、使える候補が1つでもあればよい。"""
+        levels = {model_key(Model.from_option(option)): option.get("efforts") or [] for option in options}
+        return all(any(level in levels.get(model_key(model), ()) for model in (
+            self.automatic.candidates if self.automatic and key != "security" else [getattr(self, key)]))
+            for key, level in self.efforts.items())
 
     def available(self, options):
         models = (Model.from_option(option) for option in options)
@@ -144,10 +161,6 @@ class Findings(BaseModel):
 class StageResult(TextModel):
     usage: dict[Literal["input_tokens", "output_tokens", "cached_tokens", "total_tokens"],
                 Annotated[int, Field(strict=True, ge=0)]] = Field(default_factory=dict)
-
-
-Effort = Literal["minimal", "low", "medium", "high", "xhigh", "max", "ultra"]
-RoleName = Literal["coder", "planner", "tester", "reviewer", "security"]
 
 
 def model_key(model):
@@ -200,6 +213,7 @@ coderは実装、reviewerは独立レビューです。enabledに含まれる工
 highはmediumでは不足する例外に限定します。大規模な設計変更(architecture)、複雑な認証・権限変更(access_control)、
 データ損失リスクの高い移行(data_migration)の場合のみ、該当工程と理由をhigh_exceptionsに列挙します。通常は空配列。
 実装の難易度を他工程に引き継がず、レビューというだけでレベルを上げません。security_effortはmedium以上から選びます。自動ではhighを超えるレベルは使いません。
+configured_effortsは管理者が工程ごとに決めたレベルです。その工程には対応する候補を優先し、同じ値を記入してください。
 required_coder_effortがあれば実装には必ずそのレベルに対応する候補を選び、指定値を使用してください。
 reasonは主な選定理由です。ui=画面・画像、data=データ設計、logic=処理・API、security=認証・権限、scope=変更規模、cost=料金、general=一般。"""
 

@@ -207,8 +207,13 @@ const resolvedMode = computed(() => {
   const change = text.value.trim()
   return generated.value && [...change].length <= 100 && /色|余白|フォント|見出し|文言/.test(change) ? 'fast' : 'standard'
 })
-const coder = computed(() => (resolvedMode.value === 'fast' ? assignment.value?.fast_coder
-  : resolvedMode.value === 'quality' ? assignment.value?.quality_coder : undefined) ?? assignment.value?.coder)
+const coderKey = computed(() => resolvedMode.value === 'fast' && assignment.value?.fast_coder ? 'fast_coder'
+  : resolvedMode.value === 'quality' && assignment.value?.quality_coder ? 'quality_coder' : 'coder')
+const coder = computed(() => assignment.value?.[coderKey.value])
+const depth = (role: string) => {
+  const level = assignment.value?.efforts?.[role]
+  return level ? `（${level.toUpperCase()}）` : ''
+}
 const provider = computed(() => coder.value?.provider || chosen.value?.provider || props.status?.generator || 'codex')
 const settingsSummary = computed(() => {
   if (automatic.value) {
@@ -485,16 +490,17 @@ onUnmounted(() => Object.values(imagePreviews.value).forEach(url => URL.revokeOb
             <p v-if="assignment.approve_plan">計画を承認するまで実装を開始しません。</p>
             <p v-else-if="assignment.planner && resolvedMode !== 'fast'">計画担当に仕様と変更依頼を送信します。計画を作成できない場合も実装を続けます。</p>
             <p v-if="assignment.tester && resolvedMode !== 'fast'">テスト担当に仕様・変更依頼と作成済みの計画を渡し、実装と並行してテストを作成します。</p>
-            <p v-if="assignment.security">セキュリティ審査担当（{{ assignment.security.model }}）にも仕様とコードの抜粋を送信します。</p>
+            <p v-if="assignment.security">セキュリティ審査担当（{{ assignment.security.model }}）にも仕様とコードを送信します。</p>
             <p v-if="assignment.pricing?.budget">概算予算 {{ assignment.pricing.budget }} 円（工程単位で判定）</p>
             <p>レビュー担当にも仕様・変更依頼とコードの抜粋を送信します。追加料金がかかる場合があります。</p>
           </div>
           <p v-else-if="!automatic && multi" class="meta">マルチモデルを利用できません。設定を確認してください。</p>
           <span v-if="!automatic && assignment" class="meta">
-            <template v-if="assignment.planner && (assignment.approve_plan || resolvedMode !== 'fast')">計画　{{ assignment.planner.model }} ／ </template>
-            実装　{{ coder?.model }} ／
-            <template v-if="assignment.tester && resolvedMode !== 'fast'">テスト　{{ assignment.tester.model }} ／ </template>
-            レビュー　{{ assignment.reviewer.model }}
+            <template v-if="assignment.planner && (assignment.approve_plan || resolvedMode !== 'fast')">計画　{{ assignment.planner.model }}{{ depth('planner') }} ／ </template>
+            実装　{{ coder?.model }}{{ depth(coderKey) }} ／
+            <template v-if="assignment.tester && resolvedMode !== 'fast'">テスト　{{ assignment.tester.model }}{{ depth('tester') }} ／ </template>
+            レビュー　{{ assignment.reviewer.model }}{{ depth('reviewer') }}
+            <template v-if="assignment.security"> ／ セキュリティ審査　{{ assignment.security.model }}{{ depth('security') }}</template>
           </span>
           <v-select v-else-if="!automatic" v-model="model" :items="choices" density="compact" hide-details
             class="mt-3" label="実装モデル" :disabled="loading || active" />

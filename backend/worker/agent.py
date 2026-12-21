@@ -180,6 +180,10 @@ class RevalidateInput(BaseModel):
     requested_by: str | None = Field(default=None, max_length=120)
 
 
+# 思考の深さごとの、待ち時間の倍率。
+DEEP_TIMEOUT = {"high": 2, "xhigh": 3, "max": 4, "ultra": 4}
+
+
 class GenerationInput(BaseModel):
     attachments: list[AttachmentUpload] | None = Field(default=None, max_length=attachments.MAX_ATTACHMENTS)
     effort_options: dict[str, list[multi_model.Effort]] = Field(default_factory=dict, max_length=16)
@@ -1114,7 +1118,7 @@ class Agent:
             data = multi_model.request_data(payload)
             data.update(enabled=[role for role in team if role != "security"],
                         security_model=payload.security.model if payload.security else None, images=len(attachments.images(self.workspace_path(payload.project_id), payload.job_id)),
-                        required_coder_effort=payload.effort or None,
+                        required_coder_effort=payload.effort or None, configured_efforts=payload.role_efforts,
                         candidates=[dict(index=i, efforts=payload.effort_options.get(multi_model.model_key(m), []),
                                          **m.model_dump()) for i, m in enumerate(payload.automatic.candidates)],
                         pricing_jpy_per_million=payload.pricing.model_dump() if payload.pricing else None)
@@ -1127,8 +1131,10 @@ class Agent:
         efforts = {}
         for role, model in team.items():
             supported = payload.effort_options.get(multi_model.model_key(model), [])
-            if role == "coder" and payload.effort in supported:
-                efforts[role] = payload.effort
+            # 依頼者の指定、管理者の設定、自動の順に使う。選んだモデルが対応しない深さは使わない。
+            wanted = [payload.effort if role == "coder" else "", payload.role_efforts.get(role, "")]
+            if fixed := next((value for value in wanted if value and value in supported), None):
+                efforts[role] = fixed
             elif level := multi_model.automatic_effort(role, supported, decision if reason else None):
                 efforts[role] = level
         report = multi_model.SelectionReport(**selector.model_dump(), **team, usage=usage, reason=reason, efforts=efforts)
@@ -1494,6 +1500,8 @@ class Agent:
         1回の503で計画や審査を丸ごと落とさないため。時間切れと形式の誤りは
         送り直しても変わらないことが多いので、そのまま呼び出し元へ返す。
         """
+        # 深く考えさせる設定にしたのに、時間切れで結果を捨てることにならないようにする。
+        timeout *= DEEP_TIMEOUT.get(thinking.get("effort"), 1)
         for delay in (*specification_ai.RETRY_DELAYS, None):
             counts = {}
             try:

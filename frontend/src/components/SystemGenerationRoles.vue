@@ -2,6 +2,7 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { api } from '@/composables/useApi'
 import { useModels, modelRole } from '@/composables/useModels'
+import RoleEffort from './RoleEffort.vue'
 import type { AIProvider, GenerationRoles, ModelRole } from '@/types'
 
 const path = '/api/system/generation-roles'
@@ -61,6 +62,33 @@ const choices = computed(() => automatic.value
   ? allowed.value.filter(m => pool.value.some(c => matches(m.value, c))) : available.value)
 const textModels = computed(() => choices.value.filter(({ value }) =>
   ['codex', 'gemini', 'claude', 'openai_compatible'].includes(value.provider) && !coders.value.some(m => m?.model === value.model)))
+// 担当ごとの思考の深さ。空文字は指定なし（AIおまかせなら自動、それ以外はモデル既定）。
+type EffortRole = 'coder' | 'fast_coder' | 'quality_coder' | 'planner' | 'tester' | 'reviewer' | 'security'
+const efforts = ref<Record<EffortRole, string>>({
+  coder: '', fast_coder: '', quality_coder: '', planner: '', tester: '', reviewer: '', security: '' })
+const assigned = computed<Record<EffortRole, ModelRole | null | undefined>>(() => ({
+  coder: coder.value, fast_coder: automatic.value ? null : fast.value, quality_coder: automatic.value ? null : quality.value,
+  planner: planner.value, tester: tester.value, reviewer: reviewer.value, security: security.value }))
+const levels = computed(() => {
+  const order = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra']
+  const result = {} as Record<EffortRole, string[]>
+  for (const role of Object.keys(efforts.value) as EffortRole[]) {
+    const target = assigned.value[role]
+    // 自動で選ぶ担当はモデルが依頼ごとに変わるので、候補のどれかで使える深さを出す。
+    const list = !target ? [] : automatic.value && role !== 'security' ? pool.value : [target]
+    const supported = new Set(models.value.filter(m => list.some(c => matches(modelRole(m), c))).flatMap(m => m.efforts))
+    result[role] = order.filter(level => supported.has(level))
+  }
+  return result
+})
+// 一覧を読み終える前は、保存済みの指定を消さない。
+watch([levels, loaded], () => {
+  if (!loaded.value || !models.value.length || codexStatus.value === 'preparing') return
+  for (const role of Object.keys(efforts.value) as EffortRole[]) {
+    if (efforts.value[role] && !levels.value[role].includes(efforts.value[role])) efforts.value[role] = ''
+  }
+})
+watch(efforts, () => { saved.value = false }, { deep: true })
 const matches = (a: ModelRole, b?: ModelRole | null) => a.provider === b?.provider && a.model === b.model
 function seedCandidates(value: boolean | null) {
   if (!value || pool.value.length) return
@@ -137,6 +165,7 @@ onMounted(async () => {
     planner.value = roles?.planner ?? null
     coder.value = roles?.coder
     reviewer.value = roles?.reviewer
+    Object.assign(efforts.value, roles?.efforts)
     loaded.value = true
   } catch (e) { error.value = (e as Error).message }
 })
@@ -150,6 +179,7 @@ async function save() {
       ...(security.value && { security: security.value }), ...(!automatic.value && fast.value && { fast_coder: fast.value }),
       ...(!automatic.value && quality.value && { quality_coder: quality.value }),
       ...(priced.value && { pricing: { rates: Object.fromEntries(keys.value.map(k => [k, rates.value[k]])), budget: budget.value } }),
+      efforts: Object.fromEntries(Object.entries(efforts.value).filter(([role, level]) => level && assigned.value[role as EffortRole])),
       ...(planner.value && { planner: planner.value }), ...(tester.value && { tester: tester.value }) }
     await api(path, 'PUT', { roles: enabled.value ? roles : null })
     saved.value = true
@@ -174,31 +204,53 @@ async function save() {
           no-data-text="利用可能なAIを選択し、接続設定を確認してください" />
         <v-select v-model="selector" :items="choices" label="担当を選定するモデル" :disabled="saving" class="mb-4" />
         <p class="meta">選定担当には仕様・変更依頼・画像枚数と設定済みの単価を渡します。下の各欄で使う工程と、選定失敗時の既定モデルを指定します。セキュリティ審査だけは選定せず、指定したモデルをそのまま使います。未指定の工程は実行しません。</p>
+        <p class="meta">思考の深さを指定した工程は、選んだモデルが対応していればその深さを使います。「自動」では依頼に合わせて決めます。</p>
         <p v-if="!poolValid" class="text-warning">許可したAIごとに候補を1件以上、全体で2〜16件選び、選定担当を指定してください。</p>
       </div>
-      <v-select v-model="coder" :items="choices" :label="automatic ? '既定の実装・自動修復' : '実装・自動修復'" :disabled="saving"
-        class="mb-4" @update:model-value="changeCoder" />
+      <div class="role mb-4">
+        <v-select v-model="coder" :items="choices" :label="automatic ? '既定の実装・自動修復' : '実装・自動修復'" :disabled="saving"
+          @update:model-value="changeCoder" />
+        <RoleEffort v-model="efforts.coder" role="実装" :levels="levels.coder" :automatic="automatic" :disabled="saving" />
+      </div>
       <details v-if="!automatic" class="mt-3 mb-4">
         <summary>自動選択・モード別の実装モデル（任意）</summary>
         <p class="meta mb-2">開発チャットで「マルチモデルで生成」をオンにし、「生成モード」で「自動」を選びます。要件数・テーブル数・変更内容に応じて高速・標準・高品質を切り替えます。未指定のモードでは上の実装モデルを使います。</p>
-        <v-select v-model="fast" :items="choices" clearable label="高速" class="mb-4" :disabled="saving" />
-        <v-select v-model="quality" :items="choices" clearable label="高品質" :disabled="saving" />
+        <div class="role mb-4">
+          <v-select v-model="fast" :items="choices" clearable label="高速" :disabled="saving" />
+          <RoleEffort v-if="fast" v-model="efforts.fast_coder" role="高速" :levels="levels.fast_coder" :automatic="false" :disabled="saving" />
+        </div>
+        <div class="role mb-4">
+          <v-select v-model="quality" :items="choices" clearable label="高品質" :disabled="saving" />
+          <RoleEffort v-if="quality" v-model="efforts.quality_coder" role="高品質" :levels="levels.quality_coder" :automatic="false" :disabled="saving" />
+        </div>
       </details>
-      <v-select v-model="planner" :items="textModels" label="計画・設計（任意）" clearable :disabled="saving"
-        placeholder="計画を省略" persistent-placeholder no-data-text="実装と異なる計画モデルがありません"
-        hint="仕様と変更依頼から計画を作り、実装とレビューに渡します。レビューと同じモデルも選べます。"
-        persistent-hint class="mb-3" @update:model-value="saved = false" />
+      <div class="role mb-3">
+        <v-select v-model="planner" :items="textModels" label="計画・設計（任意）" clearable :disabled="saving"
+          placeholder="計画を省略" persistent-placeholder no-data-text="実装と異なる計画モデルがありません"
+          hint="仕様と変更依頼から計画を作り、実装とレビューに渡します。レビューと同じモデルも選べます。"
+          persistent-hint @update:model-value="saved = false" />
+        <RoleEffort v-if="planner" v-model="efforts.planner" role="計画・設計" :levels="levels.planner" :automatic="automatic" :disabled="saving" />
+      </div>
       <v-checkbox v-model="approval" label="依頼者の計画承認を必須にする（15分で期限切れ）"
         :disabled="!planner || saving" density="compact" class="mb-3" hide-details />
-      <v-select v-model="tester" :items="textModels" label="独立テスト（任意）" clearable :disabled="saving"
-        placeholder="通常の自動検査のみ" persistent-placeholder no-data-text="実装と異なるテストモデルがありません"
-        hint="実装と並行してAPIや画面のテストを作成します。計画やレビューと同じモデルも選べます。"
-        persistent-hint class="mb-3" @update:model-value="saved = false" />
-      <v-select v-model="reviewer" :items="textModels" label="独立レビュー" class="mb-4" :disabled="saving"
-        no-data-text="実装と異なるレビューモデルがありません" @update:model-value="saved = false" />
-      <v-select v-model="security" :items="textModels" label="セキュリティ審査（任意）" clearable :disabled="saving"
-        :hint="(automatic ? 'AIおまかせでも、ここで選んだモデルに固定します。' : '') + '仕様とソースを分けて送り、権限の漏れや入力の扱いなどの弱点を調べます。ローカル検査は常に実施します。'"
-        persistent-hint class="mb-3" />
+      <div class="role mb-3">
+        <v-select v-model="tester" :items="textModels" label="独立テスト（任意）" clearable :disabled="saving"
+          placeholder="通常の自動検査のみ" persistent-placeholder no-data-text="実装と異なるテストモデルがありません"
+          hint="実装と並行してAPIや画面のテストを作成します。計画やレビューと同じモデルも選べます。"
+          persistent-hint @update:model-value="saved = false" />
+        <RoleEffort v-if="tester" v-model="efforts.tester" role="独立テスト" :levels="levels.tester" :automatic="automatic" :disabled="saving" />
+      </div>
+      <div class="role mb-4">
+        <v-select v-model="reviewer" :items="textModels" label="独立レビュー" :disabled="saving"
+          no-data-text="実装と異なるレビューモデルがありません" @update:model-value="saved = false" />
+        <RoleEffort v-model="efforts.reviewer" role="独立レビュー" :levels="levels.reviewer" :automatic="automatic" :disabled="saving" />
+      </div>
+      <div class="role mb-3">
+        <v-select v-model="security" :items="textModels" label="セキュリティ審査（任意）" clearable :disabled="saving"
+          :hint="(automatic ? 'AIおまかせでも、ここで選んだモデルに固定します。' : '') + '仕様とソースを分けて送り、権限の漏れや入力の扱いなどの弱点を調べます。ローカル検査は常に実施します。'"
+          persistent-hint />
+        <RoleEffort v-if="security" v-model="efforts.security" role="セキュリティ審査" :levels="levels.security" :automatic="automatic" :disabled="saving" />
+      </div>
       <v-checkbox v-model="repair" label="レビュー・セキュリティ審査の指摘を1回自動修復して再検査する（高速を除く）"
         :disabled="saving" density="compact" hide-details />
       <v-checkbox v-model="priced" label="モデル別の概算料金を表示する" density="compact" hide-details :disabled="saving" />
@@ -240,3 +292,9 @@ async function save() {
     <span v-if="saved" class="ml-3" role="status">保存しました。開発チャットを開き直すと反映されます。</span>
   </section>
 </template>
+
+<style scoped>
+/* 担当のモデルと思考の深さを並べる。狭い画面では縦に積む。 */
+.role { display: grid; grid-template-columns: minmax(0, 1fr) minmax(9rem, 12rem); gap: var(--sp-3); align-items: start; }
+@media (max-width: 600px) { .role { grid-template-columns: minmax(0, 1fr); } }
+</style>

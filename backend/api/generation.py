@@ -222,6 +222,12 @@ async def reconcile_generation(db, settings, job):
     return True
 
 
+def supported_efforts(options) -> dict[str, list[str]]:
+    """モデルごとに選べる思考の深さ。"""
+    return {multi_model.model_key(multi_model.Model.from_option(option)): option.get("efforts") or []
+            for option in options}
+
+
 async def dispatch(request, db, user, project, spec, instruction=None, choice=None, source_bundle=None):
     """1ターン＝1ジョブ。初回は承認済み仕様から、以降は既存コードへの変更依頼として送る。"""
     from backend.api.tenant_llm import default_provider, generation_settings, require_provider
@@ -244,7 +250,7 @@ async def dispatch(request, db, user, project, spec, instruction=None, choice=No
     assistants = {}
     account = {}
     automatic = None
-    effort_options = {}
+    effort_options, role_efforts = {}, {}
     config = db.get(SystemSetting, multi_model.KEY)
     enforced = config and (config.value.get("roles") or {}).get("automatic")
     if selected.roles or enforced or selected.manual_coder:
@@ -268,10 +274,7 @@ async def dispatch(request, db, user, project, spec, instruction=None, choice=No
             for candidate in roles.models():
                 require_provider(db, project.tenant_id, candidate.provider, runner, settings)
             allowed_keys = {multi_model.model_key(m) for m in roles.models()}
-            for option in options:
-                key = multi_model.model_key(multi_model.Model.from_option(option))
-                if key in allowed_keys:
-                    effort_options[key] = option.get("efforts") or []
+            effort_options = {key: levels for key, levels in supported_efforts(options).items() if key in allowed_keys}
             if selected.effort and selected.effort not in effort_options.get(multi_model.model_key(roles.coder), []):
                 compatible = [m for m in roles.models()
                               if selected.effort in effort_options.get(multi_model.model_key(m), [])]
@@ -289,7 +292,9 @@ async def dispatch(request, db, user, project, spec, instruction=None, choice=No
             raise HTTPException(409, "AIおまかせの設定が変更されました。画面を開き直してください。")
         else:
             mode = generation_policy.resolve_mode(selected.mode, spec, instruction)
-        coder = {"fast": roles.fast_coder, "quality": roles.quality_coder}.get(mode) or roles.coder
+            effort_options = supported_efforts(available["models"])
+        coder_key = mode + "_coder" if getattr(roles, mode + "_coder", None) else "coder"
+        coder = getattr(roles, coder_key)
         for key in ("reviewer", "security", "planner", "tester"):
             if mode == "fast" and (key == "tester" or (key == "planner" and not roles.approve_plan)):
                 continue
@@ -297,8 +302,21 @@ async def dispatch(request, db, user, project, spec, instruction=None, choice=No
             if role:
                 require_provider(db, project.tenant_id, role.provider, runner, settings)
                 assistants[key] = role
+
+        def configured(key, model):
+            """設定した深さ。モデルの更新などで使えなくなっていたら、指定なしに戻す。"""
+            level = roles.efforts.get(key, "")
+            return level if level in effort_options.get(multi_model.model_key(model), []) else ""
+
+        if automatic:
+            # 担当のモデルは選定で決まる。対応しているかは、選んだあとに実行側で確かめる。
+            role_efforts = {key: level for key, level in roles.efforts.items() if key == "coder" or key in assistants}
+            effort = selected.effort
+        else:
+            role_efforts = {key: level for key, role in assistants.items() if (level := configured(key, role))}
+            effort = selected.effort if roles.automatic else configured(coder_key, coder)
         selected = selected.model_copy(update={"roles": roles, "provider": coder.provider, "model": coder.model,
-                                               "effort": selected.effort if roles.automatic else ""})
+                                               "effort": effort})
     preferred = default_provider(db, project.tenant_id)
     if preferred and selected.provider and preferred != selected.provider:
         raise HTTPException(409, "テナントの既定AIが変更されました。モデルを選び直してください。")
@@ -370,6 +388,8 @@ async def dispatch(request, db, user, project, spec, instruction=None, choice=No
         if automatic:
             body["automatic"] = automatic.model_dump()
             body["effort_options"] = effort_options
+        if role_efforts:
+            body["role_efforts"] = role_efforts
         body.update(mode=mode, approve_plan=roles.approve_plan, auto_repair=roles.auto_repair and mode != "fast")
         body.update({key: role.model_dump() for key, role in assistants.items()})
         if roles.pricing:
