@@ -46,11 +46,18 @@ def test_gemini_generation(tmp_path, monkeypatch, vertex):
             parts[0]["thoughtSignature"] = "YWJj"
         else:
             parts = [{"text": "作成しました。"}]
-        return types.HttpResponse(body=json.dumps({
-            "candidates": [{"finishReason": "STOP", "content": {"role": "model", "parts": parts}}],
-            "usageMetadata": {"promptTokenCount": 10, "candidatesTokenCount": 4, "totalTokenCount": 14}}))
+        async def chunks():
+            yield types.HttpResponse(body=json.dumps({
+                "candidates": [{"content": {"role": "model", "parts": parts[:1]}}],
+                "usageMetadata": {"promptTokenCount": 10, "totalTokenCount": 10}}))
+            assert progress.data["response_bytes"] > 0
+            assert progress.data["events"][-1]["state"] == "running"
+            yield types.HttpResponse(body=json.dumps({
+                "candidates": [{"finishReason": "STOP", "content": {"role": "model", "parts": parts[1:]}}],
+                "usageMetadata": {"promptTokenCount": 10, "candidatesTokenCount": 4, "totalTokenCount": 14}}))
+        return chunks()
 
-    monkeypatch.setattr(client._api_client, "async_request", request)
+    monkeypatch.setattr(client._api_client, "async_request_streamed", request)
     progress = Progress(tmp_path, "j")
 
     async def run():
@@ -82,7 +89,7 @@ def test_gemini_generation(tmp_path, monkeypatch, vertex):
     (429, gemini_agent.QuotaExceeded, 1),
     (503, gemini_agent.ProviderUnavailable, 2),
 ])
-def test_gemini_generation_handles_service_errors(monkeypatch, status, expected, attempts):
+def test_gemini_generation_handles_service_errors(tmp_path, monkeypatch, status, expected, attempts):
     from google.genai.errors import ClientError, ServerError
     from types import SimpleNamespace
     from backend.worker.gemini_generation import generate
@@ -97,5 +104,65 @@ def test_gemini_generation_handles_service_errors(monkeypatch, status, expected,
 
     monkeypatch.setattr(gemini_agent, "SERVER_RETRY_DELAYS", (0,))
     with pytest.raises(expected):
-        asyncio.run(generate(SimpleNamespace(models=SimpleNamespace(generate_content=fail)), "model", [], None))
+        client = SimpleNamespace(models=SimpleNamespace(generate_content_stream=fail))
+        asyncio.run(generate(client, "model", [], None, Progress(tmp_path, "j"), 1, {}))
     assert count == attempts
+
+
+@pytest.mark.parametrize("case", ["timeout", "disconnect", "repeat", "cancel", "truncated"])
+def test_gemini_stream_safety(tmp_path, monkeypatch, case):
+    from backend.worker import gemini_generation
+
+    client = genai.Client(api_key="test-only")
+    monkeypatch.setattr(gemini_agent, "configured_client", lambda: client)
+    monkeypatch.setattr(gemini_agent, "SERVER_RETRY_DELAYS", (0,))
+    monkeypatch.setattr(gemini_generation, "IDLE_SECONDS", 0.05)
+    progress = Progress(tmp_path, "job")
+    requests = 0
+    installs = []
+
+    async def install():
+        installs.append(True)
+        return {"status": "installed"}
+
+    async def request(*args, **kwargs):
+        nonlocal requests
+        requests += 1
+
+        async def chunks():
+            if requests == 2 and case == "disconnect":
+                for text in ("api_", "key=confidential"):
+                    yield types.HttpResponse(body=json.dumps({"candidates": [
+                        {"content": {"parts": [{"text": text}]}}]}))
+                yield types.HttpResponse(body='{"candidates":[{"finishReason":"STOP"}]}')
+                return
+            yield types.HttpResponse(body=json.dumps({"candidates": [{"content": {"parts": [
+                {"thought": True, "text": "private thought"},
+                {"functionCall": {"name": "app_forge_install_dependencies", "args": {}}},
+            ]}}]}))
+            assert progress.data["last_response_at"]
+            if case == "timeout":
+                await asyncio.sleep(1)
+            if case == "cancel":
+                raise asyncio.CancelledError()
+            if case == "repeat":
+                yield types.HttpResponse(body='{"candidates":[{"finishReason":"STOP"}]}')
+            if case == "truncated":
+                yield types.HttpResponse(body='{"candidates":[{"finishReason":"MAX_TOKENS"}]}')
+        return chunks()
+
+    monkeypatch.setattr(client._api_client, "async_request_streamed", request)
+    task = gemini_turn(tmp_path, "gemini-3.8-flash", None, None, progress, text="test", installer=install)
+    if case == "disconnect":
+        asyncio.run(task)
+        assert requests == 2
+    else:
+        error = {"timeout": TimeoutError, "cancel": asyncio.CancelledError}.get(case, RuntimeError)
+        with pytest.raises(error):
+            asyncio.run(task)
+        assert requests == {"timeout": 2, "repeat": 3}.get(case, 1)
+    assert len(installs) == (2 if case == "repeat" else 0)
+    events = Progress.read(tmp_path)["events"]
+    assert not any(e["state"] == "running" for e in events)
+    assert "private thought" not in str(events)
+    assert "confidential" not in str(events)

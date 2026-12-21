@@ -11,6 +11,12 @@ onUnmounted(() => clearInterval(clock))
 const received = computed(() => progress.value.response_bytes < 1024
   ? `${progress.value.response_bytes} B`
   : `${(progress.value.response_bytes / 1024).toFixed(1)} KB`)
+const current = computed(() => {
+  if (!props.active) return
+  return progress.value.events.find(event => event.key === 'gemini-stream' && event.state === 'running')
+})
+const idleSeconds = computed(() => current.value
+  ? Math.max(0, Math.floor((now.value - Date.parse(current.value.at)) / 1000)) : 0)
 const elapsed = computed(() => {
   const start = progress.value.events[0]?.at
   if (!start) return ''
@@ -30,8 +36,12 @@ const eventIcon = (kind: string) => kind === 'codex' ? 'mdi-robot-outline' : kin
   <details class="my-3" :open="active">
     <summary>AppGenの作業報告</summary>
     <p class="tip my-3">生成中は約2秒ごとに更新します。AppGenの報告、作業計画、ファイル変更、ローカル検査を表示します。同じ作業は1行が状態を変えていきます。コード本文・コマンド出力・内部の思考は表示しません。</p>
+    <div v-if="current" class="my-3" role="status">
+      <strong>{{ current.message }}</strong>
+      <span v-if="idleSeconds >= 5"> ／ 最終更新から {{ idleSeconds }} 秒</span>
+    </div>
     <p v-if="progress.last_response_at" class="my-3">
-      AppGen応答中：メッセージ受信量 {{ received }} ／ 最終受信 {{ time(progress.last_response_at) }}
+      応答受信量 {{ received }} ／ 最終受信 {{ time(progress.last_response_at) }}
     </p>
     <p v-else class="my-3">応答受信の記録はまだありません。</p>
     <p v-if="active && elapsed" class="my-3">開始からの経過時間：{{ elapsed }}</p>
