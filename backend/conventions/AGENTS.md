@@ -189,6 +189,9 @@
   `uv pip install -r pyproject.toml` で入れるのもこれ。バックエンドが import する第三者
   パッケージをすべて、版の範囲付きで書く。`fastapi` と `uvicorn[standard]` は必ず含める。
   アプリはこの一覧だけから導入される。**ここに無いパッケージは、アプリが起動しない。**
+- FastAPI の `Form`、`File`、`UploadFile`、`request.form()`、`OAuth2PasswordRequestForm` を使う場合は、
+  直接 import しなくても `python-multipart>=0.0.36,<0.1` を `[project].dependencies` に追加する。
+  JSON だけの API やブラウザ内だけのファイル処理には不要。変更時も実装と依存宣言を一緒に更新する。
 - `backend/requirements.txt` は書かない。同じ依存の一覧が2つあると必ず片方だけ直され、
   しかも入るのは写しでないほうになる。
 - `frontend/package.json` には `vite build` を実行する動く `build` スクリプトを定義し、

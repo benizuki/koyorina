@@ -105,6 +105,26 @@ def collect_sources(root: Path) -> dict:
     return {"status": "collected", "files": found, "truncated": False}
 
 
+def needs_multipart(tree: ast.Module) -> bool:
+    """FastAPI のフォーム引数は、直接 import しない python-multipart も必要。"""
+    symbols = {"Form", "File", "UploadFile", "OAuth2PasswordRequestForm", "OAuth2PasswordRequestFormStrict"}
+    names, modules = set(), set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and (node.module or "").split(".")[0] == "fastapi":
+            names.update(alias.asname or alias.name for alias in node.names if alias.name in symbols)
+        elif isinstance(node, ast.Import):
+            modules.update(alias.asname or "fastapi" for alias in node.names if alias.name.split(".")[0] == "fastapi")
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load) and node.id in names:
+            return True
+        if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
+            if node.attr in symbols and node.value.id in modules:
+                return True
+            if node.attr == "form" and node.value.id in {"request", "req"}:
+                return True
+    return False
+
+
 def check_sources(root: Path) -> dict:
     """成果物として受け取れる状態かを調べる。Koyorina側の検証と同じ観点で見る。
 
@@ -114,6 +134,7 @@ def check_sources(root: Path) -> dict:
     """
     base = root.resolve(strict=True)
     problems, present, sources = [], set(), {}
+    multipart = False
     for directory, dirnames, filenames in os.walk(base, followlinks=False):
         dirnames[:] = [name for name in dirnames if not is_generated_leftover([name])]
         for name in sorted(filenames):
@@ -141,7 +162,9 @@ def check_sources(root: Path) -> dict:
                 problems.append(f"{relative}: 1ファイルの上限（{MAX_FILE_BYTES}バイト）を超えています。分割してください。")
             if relative.endswith(".py"):
                 try:
-                    ast.parse(text)
+                    tree = ast.parse(text)
+                    if relative.startswith("backend/") and not relative.startswith("backend/tests/"):
+                        multipart = multipart or needs_multipart(tree)
                 except SyntaxError as exc:
                     problems.append(f"{relative}:{exc.lineno}: Pythonの構文エラー: {exc.msg}")
             elif relative.endswith(".json"):
@@ -153,6 +176,6 @@ def check_sources(root: Path) -> dict:
         if required not in present:
             problems.append(f"{required}: 必須ファイルがありません。")
     if set(REQUIRED_FILES).issubset(present):
-        problems.extend(runtime_contract_problems(sources))
+        problems.extend(runtime_contract_problems(sources, multipart=multipart))
     problems = sorted(problems)[:40]
     return {"status": "ok" if not problems else "problems", "problems": problems}

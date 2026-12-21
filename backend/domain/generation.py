@@ -290,7 +290,7 @@ def parse_json_source(path: str, text: str) -> None:
     json.loads(strip_jsonc(text) if JSONC_FILES.search(path) else text)
 
 
-def pyproject_problems(text: str) -> list[str]:
+def pyproject_problems(text: str, *, multipart: bool = False) -> list[str]:
     """pyproject.toml は宣言であると同時に、プレビューが実際に読む導入元。
 
     プレビューは `uv pip install -r pyproject.toml` でここから依存を入れる。
@@ -310,7 +310,8 @@ def pyproject_problems(text: str) -> list[str]:
         return ["pyproject.toml: [project].dependencies に依存パッケージを文字列の配列で書いてください。"]
     declared = {re.split(r"[\s\[<>=!~;]", item, maxsplit=1)[0].casefold().replace("_", "-")
                 for item in dependencies}
-    if missing := [name for name in BASELINE_PACKAGES if name not in declared]:
+    required = (*BASELINE_PACKAGES, "python-multipart") if multipart else BASELINE_PACKAGES
+    if missing := [name for name in required if name not in declared]:
         return ["pyproject.toml: " + "・".join(missing) + " を dependencies に入れてください。"]
     return []
 
@@ -392,7 +393,7 @@ VUETIFY_STYLES = re.compile(r"""import\s+['"]vuetify/(styles|dist/vuetify(\.min)
 USES_VUETIFY = re.compile(r"""import\s*\{[^}]*\bcreateVuetify\b[^}]*\}\s*from\s*['"]vuetify['"]""")
 
 
-def runtime_contract_problems(sources: dict[str, str]) -> list[str]:
+def runtime_contract_problems(sources: dict[str, str], *, multipart: bool = False) -> list[str]:
     """Check source contracts; dependency compatibility is decided by the actual build."""
     problems = []
     package_text = sources.get("frontend/package.json")
@@ -422,7 +423,7 @@ def runtime_contract_problems(sources: dict[str, str]) -> list[str]:
 
     project = sources.get("pyproject.toml")
     if project is not None:
-        problems += pyproject_problems(project)
+        problems += pyproject_problems(project, multipart=multipart)
 
     main_text = sources.get("backend/main.py")
     if main_text is not None and "FastAPI" in main_text:
@@ -949,8 +950,7 @@ def manifest_prompt(spec: ProjectInput) -> str:
     if spec.creation_profile and spec.creation_profile.app_pattern == "local_file_visualization" and remote_source(spec):
         stack = ("Python 3.14 and FastAPI for the SPA and authenticated read-only file relay. "
                  "Do not add SQLAlchemy, Alembic or a database;")
-    ai_packages = ("The person selected AI processing with Gemini: include `google-genai` and "
-                   "`python-multipart` (for file uploads) in `dependencies`.\n" if ai_processing_note(spec) else "")
+    ai_packages = ("Include `google-genai` for Gemini processing.\n" if ai_processing_note(spec) else "")
     if spec.llm and spec.llm.available:
         ai_packages += GEMINI_RUNTIME_NOTE
     drive_packages = ("The requirements involve Google Drive: include `httpx` in `dependencies` (the broker client "
@@ -968,7 +968,9 @@ In this first step, write ONLY the two dependency manifests and the TypeScript c
 code, tests or README yet.
 
 1. `pyproject.toml` with a `[project]` table, `requires-python = ">=3.14"` and every Python
-   package the application will need in `dependencies`.
+   package the application will need in `dependencies`. Include `python-multipart>=0.0.36,<0.1` for
+   FastAPI Form, File, UploadFile, request.form() or OAuth2PasswordRequestForm. Omit it for JSON-only
+   APIs and browser-only file processing.
 2. `frontend/package.json` with every npm package the screens will need, and a `build`
    script that runs `vite build`. Start from the version ranges in
    `.agents/skills/vue-vuetify-frontend/assets/package.json` (Vuetify 4, vue-router 5,

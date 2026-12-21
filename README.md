@@ -234,6 +234,23 @@ k3s版との違い:
 - プレビューを起動するため、管理アプリにDockerのソケットを渡しています。
   これはホストのroot相当の権限です。信頼できない環境では動かさないでください
 
+## プレビューの共通依存を更新する
+
+プレビューは生成アプリの依存を読む前に `docker/preview-runtime/requirements.txt` の全パッケージを導入します。
+アプリ固有の依存はルートの `pyproject.toml` に宣言します。フォームやファイルを受け取る既存アプリで
+`python-multipart` の宣言が漏れている場合は、`[project].dependencies` に `"python-multipart>=0.0.36,<0.1"` を追加してください。
+`pyproject.toml` がない旧形式のアプリには、従来どおりプレビューがこの依存を補います。
+
+配布元によって利用できる版が異なるため、更新時は配備先の Helm の `pypiIndex` と同じ URL を `UV_DEFAULT_INDEX` に設定して確認します。
+次の例は Linux AMD64 用です。ARM64 では `aarch64-unknown-linux-musl` を指定します。
+
+```sh
+uv pip compile --no-cache --python-version 3.14 --python-platform x86_64-unknown-linux-musl \
+  --only-binary :all: docker/preview-runtime/requirements.txt
+```
+
+変更は preview-runtime イメージを再ビルドして配備し、プレビューを再起動すると反映されます。生成アプリの作り直しは不要です。
+
 ## プレビューの依存取得にプロキシを使う
 
 Compose版は `.env` に `PREVIEW_PACKAGE_PROXY=http://proxy.example.com:3128` を設定し、`docker compose up -d app` で反映します。プロキシにはプレビューコンテナから到達できるアドレスを指定します。

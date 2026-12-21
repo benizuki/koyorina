@@ -333,3 +333,26 @@ def test_the_repair_prompt_forbids_swapping_the_toolchain():
     from backend.domain.generation import verification_repair_prompt
     text = verification_repair_prompt(["x"])
     assert "Never change the build toolchain" in text and "overrides" in text
+
+
+@pytest.mark.parametrize("source", [
+    "from fastapi import UploadFile\nasync def upload(file: UploadFile): pass",
+    "from fastapi import File as InputFile\nfile = InputFile(...)",
+    "import fastapi as api\nfield = api.Form()",
+    "async def submit(request): return await request.form()",
+    "from fastapi.security import OAuth2PasswordRequestForm\nform = OAuth2PasswordRequestForm",
+])
+def test_form_dependencies_checked_before_preview(workspace, source):
+    from backend.domain.workspace_tools import check_sources
+
+    write_source(workspace, "backend/main.py", "app = 1")
+    write_source(workspace, "frontend/package.json", '{"scripts":{"build":"vite build"}}')
+    write_source(workspace, "frontend/src/app.vue", "<template><div /></template>")
+    manifest = '[project]\ndependencies = ["fastapi", "uvicorn"]'
+    write_source(workspace, "pyproject.toml", manifest)
+    write_source(workspace, "backend/routes.py", "from fastapi import File\n# File()\nasync def post(request): return await request.json()")
+    assert check_sources(workspace)["status"] == "ok"
+    write_source(workspace, "backend/routes.py", source)
+    assert "python-multipart" in check_sources(workspace)["problems"][0]
+    write_source(workspace, "pyproject.toml", manifest[:-1] + ', "python-multipart>=0.0.36,<0.1"]')
+    assert check_sources(workspace)["status"] == "ok"

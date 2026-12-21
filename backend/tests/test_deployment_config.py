@@ -86,6 +86,7 @@ def test_preview_runtime_installs_google_requests_transport_for_every_app():
     subprocess.run(["sh", "-n", str(path)], check=True)
     requirements = path.with_name("requirements.txt").read_text()
     assert "google-auth[requests]==" in requirements
+    assert "python-multipart" not in requirements
     standard = script.index("uv pip install --quiet -r /opt/preview/requirements.txt")
     # 生成アプリはuvプロジェクト。依存は pyproject.toml から入れる。
     generated = script.index("uv pip install --quiet -r pyproject.toml")

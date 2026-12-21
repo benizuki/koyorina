@@ -65,20 +65,24 @@ if [ "$(cat "$VAR/python.sha" 2>/dev/null || echo none)" != "$python_digest" ]; 
 
   export PATH="$VIRTUAL_ENV/bin:$PATH"
 
-  # 認証・DB・フォームなど、Koyorinaの標準構成に必要な実行依存は必ず入れる。
+  # 認証・DBなど、Koyorinaの標準構成に必要な実行依存は必ず入れる。
   # 生成側がrequirements.txtへ1件書き忘れても、プレビュー自体は起動できるようにする。
-  install_dependencies uv pip install --quiet -r /opt/preview/requirements.txt
+  if ! install_dependencies uv pip install --quiet -r /opt/preview/requirements.txt; then
+    echo "[preview] プレビュー基盤の共通依存を導入できません。生成アプリの依存を読み込む前に停止しました。管理者は配布元と /opt/preview/requirements.txt の指定を確認してください。" >&2
+    exit 1
+  fi
 
   # 生成アプリはuvプロジェクト。依存の宣言は pyproject.toml の [project].dependencies
   # ひとつだけにする。-r に pyproject.toml を渡すと、uv はそこから依存だけを読む
   # （アプリ自体をパッケージとしてビルドしない。生成物にビルドバックエンドは無い）。
   if [ -f pyproject.toml ]; then
     install_dependencies uv pip install --quiet -r pyproject.toml
-  elif [ -f backend/requirements.txt ]; then
-    # pyproject.toml を持たない、以前の規約で作られたアプリ。
-    install_dependencies uv pip install --quiet -r backend/requirements.txt
   else
-    echo "[preview] pyproject.toml がないため、標準構成の依存だけで起動します。"
+    # 旧規約のアプリではフォーム処理の依存を基盤が補っていた。
+    install_dependencies uv pip install --quiet "python-multipart>=0.0.36,<0.1"
+    if [ -f backend/requirements.txt ]; then
+      install_dependencies uv pip install --quiet -r backend/requirements.txt
+    fi
   fi
 
   printf '%s' "$python_digest" > "$VAR/python.sha"
