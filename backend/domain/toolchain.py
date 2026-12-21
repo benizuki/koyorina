@@ -31,6 +31,7 @@
 実際にコードを動かすので、終了コードを基盤が直接受け取る形にしておかないと、
 モデルの「通りました」を証拠として扱うことになってしまう。
 """
+import ast
 import functools
 import glob
 import hashlib
@@ -39,6 +40,7 @@ import platform
 import re
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 from typing import NamedTuple
 
@@ -62,6 +64,69 @@ class Step(NamedTuple):
     subject: str = ""  # 結果を伝えるときの名前（「〜が完了しました」「〜に失敗しました」）。
 
 
+# 試験用の依存を書く欄の名前。検査のためだけに入れる（プレビューと本番には入らない）。
+TEST_SETS = ("dev", "test", "tests")
+
+
+def _python_declaration(workspace: Path) -> dict:
+    """読めない宣言は空として扱う。書き方の誤りは導入の出力がそのまま伝える。"""
+    try:
+        return tomllib.loads((workspace / "pyproject.toml").read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
+        return {}
+
+
+def _test_sets(workspace: Path) -> list[tuple[str, list]]:
+    """(uvの指定, 書かれた依存)。[dependency-groups] と [project.optional-dependencies] の両方を見る。"""
+    declaration = _python_declaration(workspace)
+    project = declaration.get("project")
+    tables = (("--group", declaration.get("dependency-groups")),
+              ("--extra", project.get("optional-dependencies") if isinstance(project, dict) else None))
+    return [((option, name), table[name]) for option, table in tables if isinstance(table, dict)
+            for name in TEST_SETS if isinstance(table.get(name), list)]
+
+
+def test_dependency_options(workspace: Path) -> list[str]:
+    return [item for option, _ in _test_sets(workspace) for item in option]
+
+
+test_dependency_options.__test__ = False  # 名前が test_ で始まるが、試験ではない。
+
+
+def _package_names(requirements) -> set[str]:
+    names = (re.match(r"[A-Za-z0-9][\w.-]*", item) for item in requirements or [] if isinstance(item, str))
+    return {re.sub(r"[-_.]+", "_", name[0]).lower() for name in names if name}
+
+
+def test_only_imports(workspace: Path) -> list[str]:
+    """アプリ本体が使っているのに、試験用の欄にしか書かれていない部品。
+
+    検査では動くが、試験用の部品が入らないプレビューと本番では起動しない。
+    """
+    project = _python_declaration(workspace).get("project")
+    runtime = _package_names(project.get("dependencies") if isinstance(project, dict) else None)
+    candidates = set().union(*(_package_names(items) for _, items in _test_sets(workspace))) - runtime
+    if not candidates:
+        return []
+    used = set()
+    for path in (workspace / "backend").rglob("*.py"):
+        if "tests" in path.relative_to(workspace).parts or path.name.startswith("test_") or path.name == "conftest.py":
+            continue
+        try:
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, SyntaxError, ValueError):
+            continue
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                used.update(alias.name.split(".")[0].lower() for alias in node.names)
+            elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
+                used.add(node.module.split(".")[0].lower())
+    return sorted(candidates & used)
+
+
+test_only_imports.__test__ = False
+
+
 def install_steps(workspace: Path) -> list[Step]:
     """宣言があるものだけ入れる。無い側は飛ばす（片方だけのアプリもある）。"""
     steps = []
@@ -73,7 +138,8 @@ def install_steps(workspace: Path) -> list[Step]:
         steps.append(Step("Pythonの部品を取得しています。",
                           ["uv", "pip", "install", "--quiet", "--python", f"{VENV}/bin/python",
                            # ソース配布物のビルドは setup.py の実行になる。入れない。
-                           "--only-binary", ":all:", "-r", "pyproject.toml"], "", True, True,
+                           "--only-binary", ":all:", "-r", "pyproject.toml",
+                           *test_dependency_options(workspace)], "", True, True,
                           subject="Pythonの部品の取得"))
     if (workspace / FRONTEND / "package.json").is_file():
         steps.append(Step("画面の部品を取得しています。",
@@ -146,8 +212,14 @@ def missing_tooling(workspace: Path) -> list[str]:
     走らせられなかったことは、通ったことと違う。
     """
     problems = []
-    if (workspace / SCHEMA_TEST).is_file() and not (workspace / VENV / "bin" / "pytest").exists():
-        problems.append("DB初期化を検査できません。pyproject.toml の dependencies に pytest を追加してください。")
+    if not (workspace / VENV / "bin" / "pytest").exists() and (
+            (workspace / SCHEMA_TEST).is_file()
+            or ((workspace / "pyproject.toml").is_file() and _has_tests(workspace))):
+        problems.append("試験のファイルがあるのに pytest が入っていないため、試験を実行できません。pyproject.toml の "
+                        "[dependency-groups] の dev に pytest を追加してください（Koyorina が導入し直します）。")
+    if misplaced := test_only_imports(workspace):
+        problems.append(f"アプリ本体が使う部品が試験用の欄にしかありません: {', '.join(misplaced)}。プレビューと本番には"
+                        "入らないため、pyproject.toml の [project] の dependencies へ移してください。")
     frontend = workspace / FRONTEND
     if (frontend / "package.json").is_file():
         binaries = frontend / "node_modules" / ".bin"

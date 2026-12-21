@@ -42,7 +42,10 @@ def test_checks_wait_for_an_explicit_install(tool):
         assert coordinator.attempts == state["verified"] == 0
         await coordinator.install()
         before = dict(progress.checks or {})
-        assert await run() == {"status": "passed", "problems": []}
+        result = await run()
+        assert result["status"] == "passed" and result["executed"] == ["アプリの試験（pytest）"]
+        # 動かしていない検査まで「通った」と受け取らせない。
+        assert result["skipped"] == ["画面の型検査", "画面のビルド"] and "実行していません" in result["note"]
         assert dict(progress.checks or {}) == before
         (coordinator.workspace / "pyproject.toml").write_text("[project]\nname = 'app'\ndependencies = ['x']\n")
         assert (await run())["status"] == "not_ready"

@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from backend.domain.preview import dependency_digest
-from backend.domain.toolchain import STALE_INSTALLS, platform_stamp
+from backend.domain.toolchain import STALE_INSTALLS, platform_stamp, test_dependency_options
 from backend.worker import toolchain_runner
 
 
@@ -20,6 +20,14 @@ def wipe_installed(workspace: Path) -> None:
             path.unlink()
         elif path.is_dir():
             shutil.rmtree(path, ignore_errors=True)
+
+
+def declared_state(workspace: Path) -> str:
+    """導入の記録に使う、宣言の中身。試験用の依存も入れた導入かどうかを区別する。
+
+    以前は試験用の依存を入れていなかった。宣言が同じでも、その記録のままでは使えない。
+    """
+    return dependency_digest(workspace) + ("+tests" if test_dependency_options(workspace) else "")
 
 
 @dataclass
@@ -42,10 +50,10 @@ class DependencyCoordinator:
     def ready(self) -> bool:
         """今の宣言どおりの部品が、この環境向けに入っているか。導入はしない。"""
         return (self.marker.is_file() and self.marker.read_text(encoding="utf-8").strip()
-                == f"{dependency_digest(self.workspace)} {platform_stamp()}")
+                == f"{declared_state(self.workspace)} {platform_stamp()}")
 
     async def install(self) -> dict:
-        digest = dependency_digest(self.workspace)
+        digest = declared_state(self.workspace)
         # 記録は「宣言の中身 + 入れた環境」。宣言が同じでも、環境が変わったら使えない。
         stamp = f"{digest} {platform_stamp()}"
         installed = self.marker.read_text(encoding="utf-8").strip() if self.marker.is_file() else ""

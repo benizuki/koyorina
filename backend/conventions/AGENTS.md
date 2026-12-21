@@ -17,6 +17,10 @@
   2. Koyorina がその宣言どおりに `.venv` と `frontend/node_modules` へ導入する。
   3. 次のターンから、それらを使ってコードを書き、検査を実行できる。
 
+  試験だけで使う部品（`pytest`、`httpx` など）は `[dependency-groups]` の `dev` に書く。
+  `dev` は検査のときだけ入り、プレビューと本番には入らない。アプリ本体が import する部品は、
+  試験でも使うものを含めて `[project]` の `dependencies` に書く。
+
   **宣言だけを書くターンでは、まだ何も入っていません。** そのターンで
   `vue-tsc` や `pytest` を動かそうとしても、道具がまだ無いので落ちます。
 - **ターンのあと、Koyorina が本物の検査を走らせる** — `vue-tsc --noEmit`、`vite build`、

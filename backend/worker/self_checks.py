@@ -15,6 +15,7 @@ from backend.worker.dependency_coordinator import DependencyCoordinator
 MAX_RUNS = 6
 MAX_SECONDS = 300
 KEY = "self-checks"
+CHECKS = {"types": "画面の型検査", "build": "画面のビルド", "tests": "アプリの試験（pytest）"}
 STOP = "これ以上 run_checks を呼ばずに作業を終えてください。Koyorina が最後に検査します。"
 
 
@@ -22,7 +23,11 @@ def check_tool(workspace: Path, cache: Path, coordinator: DependencyCoordinator,
                clock=time.monotonic):
     runs, spent, unavailable = 0, 0.0, False
 
+    executed = []
+
     def report(message, failed=False, check=None):
+        if check:
+            executed.append(check)
         # 最後の自動検査の結果（progress.checks）には書かない。
         progress.record("command", f"作成途中の確認: {message}", key=KEY,
                         state="failed" if failed else "done" if check else "running")
@@ -37,6 +42,7 @@ def check_tool(workspace: Path, cache: Path, coordinator: DependencyCoordinator,
                     "reason": "依存が未導入か、宣言が変わっています。app_forge_install_dependencies を先に呼んでください。"
                               "導入が stopped を返した場合は、run_checks を使わずに作業を終えてください。"}
         runs += 1
+        executed.clear()
         started = clock()
         try:
             if await toolchain_runner.sandbox_problem(workspace, cache):
@@ -51,6 +57,12 @@ def check_tool(workspace: Path, cache: Path, coordinator: DependencyCoordinator,
             unavailable = True
             if not problems:
                 return {"status": "unavailable", "reason": STOP}
-        return {"status": "failed" if problems else "passed", "problems": problems}
+        # 飛ばした検査を黙っていると、モデルは「試験も通った」と報告する（実際に起きた）。
+        skipped = [name for key, name in CHECKS.items() if key not in executed]
+        result = {"status": "failed" if problems else "passed", "problems": problems,
+                  "executed": [name for key, name in CHECKS.items() if key in executed], "skipped": skipped}
+        if skipped:
+            result["note"] = "skipped の検査は実行していません。通ったと報告しないでください。"
+        return result
 
     return run

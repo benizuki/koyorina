@@ -164,3 +164,26 @@ def test_the_platform_fingerprint_names_cpu_and_libc():
     from backend.domain.toolchain import platform_fingerprint, platform_stamp
     parts = platform_fingerprint().split("|")
     assert parts[1] in {"musl", "glibc"} and parts[0] and len(platform_stamp()) == 16
+
+
+def test_installs_made_before_test_dependencies_were_included_are_refreshed(tmp_path, monkeypatch):
+    """宣言が同じでも、試験用の部品を入れていない頃の記録は使わない。消して作り直しはしない。"""
+    from backend.domain.toolchain import platform_stamp
+    item = coordinator(tmp_path)
+    (item.workspace / "pyproject.toml").write_text(
+        "[project]\nname = 'app'\n[dependency-groups]\ndev = ['pytest']\n", encoding="utf-8")
+    kept = item.workspace / ".venv/keep"
+    kept.parent.mkdir()
+    kept.touch()
+    item.marker.write_text(f"{dependency_digest(item.workspace)} {platform_stamp()}", encoding="utf-8")
+    calls = []
+
+    async def install(*args, **kwargs):
+        calls.append(1)
+        return []
+
+    monkeypatch.setattr("backend.worker.dependency_coordinator.toolchain_runner.install", install)
+    assert not item.ready()
+    assert asyncio.run(item.install())["status"] == "installed"
+    assert item.ready() and kept.exists()
+    assert asyncio.run(item.install())["status"] == "unchanged" and calls == [1]

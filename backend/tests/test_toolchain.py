@@ -323,3 +323,51 @@ def test_step_results_read_as_sentences(tmp_path):
     assert len(steps) == 5 and all(step.subject for step in steps)
     assert failure_summary(steps[2]) == "画面の部品の取得に失敗しました。"
     assert success_summary(steps[4]) == "画面のビルドが完了しました。"
+
+
+def python_app(tmp_path, declaration, source="import fastapi\n"):
+    (tmp_path / "backend/tests").mkdir(parents=True)
+    (tmp_path / "pyproject.toml").write_text(declaration, encoding="utf-8")
+    (tmp_path / "backend/main.py").write_text(source, encoding="utf-8")
+    (tmp_path / "backend/tests/test_app.py").write_text("import httpx, pytest\n", encoding="utf-8")
+    return tmp_path
+
+
+DEV_GROUP = """[project]
+name = "app"
+dependencies = ["fastapi>=0.115"]
+[dependency-groups]
+dev = ["pytest>=8", "httpx>=0.28", {include-group = "lint"}]
+lint = ["ruff"]
+"""
+
+
+def test_test_dependencies_are_installed_for_the_checks(tmp_path):
+    workspace = python_app(tmp_path, DEV_GROUP + "[project.optional-dependencies]\ntest = ['pytest']\n")
+    install = install_steps(workspace)[1].argv
+    assert install[-6:] == ["-r", "pyproject.toml", "--group", "dev", "--extra", "test"]
+    (workspace / "pyproject.toml").write_text("[project\n")  # 壊れた宣言は導入の出力で伝わる。
+    assert install_steps(workspace)[1].argv[-2:] == ["-r", "pyproject.toml"]
+
+
+def test_tests_are_never_skipped_silently(tmp_path):
+    from backend.domain.toolchain import missing_tooling
+
+    workspace = python_app(tmp_path, "[project]\nname = 'app'\ndependencies = ['fastapi']\n")
+    assert any("pytest" in item for item in missing_tooling(workspace))
+    (workspace / ".venv/bin").mkdir(parents=True)
+    (workspace / ".venv/bin/pytest").touch()
+    assert missing_tooling(workspace) == []
+
+
+def test_runtime_imports_must_not_rely_on_test_dependencies(tmp_path):
+    """検査では動くのに、試験用の部品が入らないプレビューで落ちるのを防ぐ。"""
+    from backend.domain.toolchain import missing_tooling
+
+    workspace = python_app(tmp_path, DEV_GROUP, "import fastapi\nfrom httpx import Client\n")
+    (workspace / ".venv/bin").mkdir(parents=True)
+    (workspace / ".venv/bin/pytest").touch()
+    problems = missing_tooling(workspace)
+    assert len(problems) == 1 and ": httpx。" in problems[0]
+    (workspace / "pyproject.toml").write_text(DEV_GROUP.replace('"fastapi>=0.115"', '"fastapi", "HTTPX>=0.28"'))
+    assert missing_tooling(workspace) == []
