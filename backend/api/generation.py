@@ -38,7 +38,7 @@ IMPORTED_ARCHIVE = "imported_archive"
 STORED_SOURCE_TYPES = {"local_codex", IMPORTED_ARCHIVE}
 
 MANAGED_SOURCE_TYPES = {
-    "managed_codex", "managed_gemini", "managed_antigravity",
+    "managed_codex", "managed_gemini",
     "managed_openai_compatible", "managed_claude",
 }
 
@@ -188,7 +188,7 @@ class ModelChoice(BaseModel):
     model: str = Field(default="", max_length=100)
     effort: str = Field(default="", max_length=20)
     # codex=本人のChatGPT枠 / gemini=設定済みGemini API（運営者の契約）
-    provider: Literal["codex", "gemini", "antigravity", "openai_compatible", "claude", ""] = ""
+    provider: Literal["codex", "gemini", "openai_compatible", "claude", ""] = ""
     chat_id: UUID | None = None
     manual_coder: multi_model.TextModel | None = None
     roles: multi_model.Roles | None = None
@@ -337,7 +337,7 @@ async def dispatch(request, db, user, project, spec, instruction=None, choice=No
         if selected.model not in {option["id"] for option in gemini_options(layered.gemini_models)}:
             raise HTTPException(422, "選択肢に無い Gemini のモデルです。画面を開き直して選び直してください。")
 
-    chosen = (gemini_settings(selected.model, selected.effort) if provider in {"gemini", "antigravity"}
+    chosen = (gemini_settings(selected.model, selected.effort) if provider == "gemini"
               else {"model": selected.model if selected.roles else selected.model.removeprefix("openai-compatible-")}
               if provider == "openai_compatible"
               else model_settings(selected.model, selected.effort))
@@ -443,7 +443,9 @@ async def send_instruction(project_id: UUID, payload: Instruction, request: Requ
         ).order_by(GenerationJob.created_at.desc()))
 
         if previous and previous.provider:
-            payload = payload.model_copy(update={"provider": previous.provider})
+            # 旧ジョブの実行元は履歴に残し、変更依頼だけを現在のGeminiへ送る。
+            provider = "gemini" if previous.provider == "antigravity" else previous.provider
+            payload = payload.model_copy(update={"provider": provider})
 
     return await dispatch(request, db, user, project, spec, instruction=payload.text, choice=payload,
                           source_bundle=source_bundle)

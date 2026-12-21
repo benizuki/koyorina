@@ -1,7 +1,7 @@
-"""システム設定の Antigravity・OpenAI 互換 API・Claude・Codexの共通APIキー。画面で指定した値が、環境の設定より優先される。
+"""システム設定の OpenAI 互換 API・Claude・Codexの共通APIキー。画面で指定した値が、環境の設定より優先される。
 
 Gemini（domain/system_gemini）と同じ考え方にする。
-  - まだ保存していなければ、環境の設定（ANTIGRAVITY_ENABLED・OPENAI_COMPATIBLE_* など）のまま。
+  - まだ保存していなければ、環境の設定（OPENAI_COMPATIBLE_* など）のまま。
   - 保存したら、その値で有効／無効を含めて上書きする。
   - APIキーは暗号化して保存し、画面には「設定済みか」だけを返す。
 使う場所は2つ。本体は選べるモデルの一覧に、生成エージェントは codex-controller 経由で
@@ -18,14 +18,12 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr, model_validator
 from backend.core import secret_box
 from backend.domain import tenant_ai
 
-ANTIGRAVITY = "antigravity"
 OPENAI_COMPATIBLE = "openai_compatible"
 CLAUDE = "claude"
 # Codexの共通APIキー。本人がChatGPTで接続していない人は、このキーでCodexを使う。
 CODEX = "codex"
-KEYS = (ANTIGRAVITY, OPENAI_COMPATIBLE, CLAUDE, CODEX)
+KEYS = (OPENAI_COMPATIBLE, CLAUDE, CODEX)
 OPENAI_KEY_PATTERN = r"^sk-[A-Za-z0-9_-]{16,500}$"
-AGENT_PATTERN = r"^[a-z0-9][a-z0-9.-]{0,99}$"
 
 
 def _check_key(api_key: str | None):
@@ -38,27 +36,6 @@ def valid_base_url(value: str) -> bool:
     endpoint = urlparse(value)
     return (endpoint.scheme in {"http", "https"} and bool(endpoint.hostname)
             and not (endpoint.username or endpoint.password or endpoint.query or endpoint.fragment))
-
-
-class AntigravityInput(BaseModel):
-    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
-    enabled: bool
-    model: str = Field(default="", max_length=100)
-    agent: str = Field(default="", max_length=100)
-    max_total_tokens: int = Field(default=50000, ge=1000, le=200000)
-    # None は「変えない」。Antigravity は Gemini API（Developer API）のキーで動く。
-    api_key: str | None = Field(default=None, max_length=200)
-
-    @model_validator(mode="after")
-    def complete(self):
-        _check_key(self.api_key)
-        if not self.enabled:
-            return self
-        if not re.fullmatch(tenant_ai.MODEL_PATTERN, self.model):
-            raise tenant_ai.TenantAiError("モデル名を入力してください（例：gemini-3.8-flash）。")
-        if not re.fullmatch(AGENT_PATTERN, self.agent):
-            raise tenant_ai.TenantAiError("Antigravity のエージェント名を入力してください。")
-        return self
 
 
 class OpenAICompatibleInput(BaseModel):
@@ -125,11 +102,11 @@ class CodexInput(BaseModel):
         return self
 
 
-INPUTS = {ANTIGRAVITY: AntigravityInput, OPENAI_COMPATIBLE: OpenAICompatibleInput, CLAUDE: ClaudeInput,
+INPUTS = {OPENAI_COMPATIBLE: OpenAICompatibleInput, CLAUDE: ClaudeInput,
           CODEX: CodexInput}
 
 
-def apply(stored: dict | None, payload: AntigravityInput | OpenAICompatibleInput, secret_key: str,
+def apply(stored: dict | None, payload: OpenAICompatibleInput | ClaudeInput | CodexInput, secret_key: str,
           *, key_required: bool) -> dict:
     """保存する値を作る。APIキーは暗号化し、送られてこなければ前の値を残す。"""
     value = {**payload.model_dump(exclude={"api_key"}), "saved": True}
@@ -158,9 +135,6 @@ def _open(secret_key: str, sealed: str | None) -> str:
 
 def environment(kind: str, settings) -> dict:
     """保存前に使っている環境の設定。画面で「いまはこれ」と示すため。秘密は含めない。"""
-    if kind == ANTIGRAVITY:
-        return {"enabled": bool(getattr(settings, "antigravity_enabled", False)),
-                "model": getattr(settings, "antigravity_model", "")}
     if kind == CODEX:
         # 環境の設定では共通キーを持たない（使うなら画面で入れる）。
         return {"enabled": False, "model": ""}
@@ -185,9 +159,6 @@ def visible(kind: str, value: dict | None, settings, secret_key: str) -> dict:
 def overrides(values: dict, secret_key: str) -> dict:
     """環境の設定（Settings）へ重ねる値。保存していない種類は何も変えない。"""
     update = {}
-    if antigravity := values.get(ANTIGRAVITY):
-        update.update(antigravity_enabled=bool(antigravity.get("enabled")),
-                      antigravity_model=antigravity.get("model") or "")
     if claude := values.get(CLAUDE):
         update.update(claude_enabled=bool(claude.get("enabled")), claude_model=claude.get("model") or "",
                       claude_backend=claude.get("backend") or "api_key")

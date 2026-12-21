@@ -14,9 +14,9 @@ watch(() => props.tenant?.state.value?.default_provider, value => { preferred.va
 const providers = [
   { title: '用途ごとの既定を使う', value: null }, { title: 'Codex', value: 'codex' },
   { title: 'Gemini', value: 'gemini' }, { title: 'Claude', value: 'claude' },
-  { title: 'Antigravity', value: 'antigravity' }, { title: 'OpenAI互換API', value: 'openai_compatible' },
+  { title: 'OpenAI互換API', value: 'openai_compatible' },
 ]
-const tab = ref<'gemini' | 'antigravity' | 'openai-compatible' | 'claude' | 'codex' | 'roles'>('gemini')
+const tab = ref<'gemini' | 'openai-compatible' | 'claude' | 'codex' | 'roles'>('gemini')
 </script>
 
 <template>
@@ -30,7 +30,6 @@ const tab = ref<'gemini' | 'antigravity' | 'openai-compatible' | 'claude' | 'cod
     </div>
     <v-tabs v-model="tab" color="primary" density="comfortable" class="my-3 llm-tabs">
       <v-tab value="gemini" prepend-icon="mdi-google">Gemini</v-tab>
-      <v-tab value="antigravity" prepend-icon="mdi-rocket-launch-outline">Antigravity</v-tab>
       <v-tab value="openai-compatible" prepend-icon="mdi-api">OpenAI互換API</v-tab>
       <v-tab value="claude" prepend-icon="mdi-asterisk">Claude</v-tab>
       <v-tab value="codex" prepend-icon="mdi-key-outline">Codex</v-tab>

@@ -4,7 +4,7 @@ import { api } from './useApi'
 
 /** 選べるモデル。本人のCodex接続から取得する。 */
 export interface GeneratorModel {
-  id: string; label: string; description: string; provider: 'codex' | 'gemini' | 'antigravity' | 'openai_compatible' | 'claude'
+  id: string; label: string; description: string; provider: 'codex' | 'gemini' | 'openai_compatible' | 'claude'
   efforts: string[]; default_effort: string; is_default: boolean
 }
 
@@ -12,8 +12,7 @@ export interface GeneratorModel {
 export type CodexStatus = 'ready' | 'preparing' | 'disconnected' | 'unavailable' | null
 
 export function modelRole(m: GeneratorModel): ModelRole {
-  const model = m.provider === 'antigravity' ? m.id.replace(/^antigravity-/, '')
-    : m.provider === 'openai_compatible' ? m.id.replace(/^openai-compatible-/, '') : m.id
+  const model = m.provider === 'openai_compatible' ? m.id.replace(/^openai-compatible-/, '') : m.id
   return { provider: m.provider, model }
 }
 

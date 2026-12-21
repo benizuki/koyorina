@@ -65,7 +65,7 @@ const matches = (a: ModelRole, b?: ModelRole | null) => a.provider === b?.provid
 function seedCandidates(value: boolean | null) {
   if (!value || pool.value.length) return
   const existing = [coder.value, reviewer.value, planner.value, tester.value, security.value, fast.value, quality.value]
-  pool.value = existing.filter((m): m is ModelRole => !!m && m.provider !== 'antigravity')
+  pool.value = existing.filter((m): m is ModelRole => !!m)
     .filter((m, i, list) => list.findIndex(c => matches(m, c)) === i)
   providers.value = [...new Set(pool.value.map(m => m.provider))]
   selector.value = planner.value ?? reviewer.value

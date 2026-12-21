@@ -1,6 +1,5 @@
 """google-genaiでGeminiを使う部分。要件のヒアリングと、生成で渡す道具。
 
-コードの生成そのものは antigravity_sdk_agent（google-antigravity SDK）が回す。
 ここにあるのは、1回の問い合わせで済むヒアリングと、生成で SDK に渡す Koyorina の道具
 （作業場所の中の読み書き・一覧・自己点検）。CLI、シェル、ネットワークの道具は渡さない。
 """
@@ -77,15 +76,9 @@ def server_error(exc: BaseException) -> bool:
     return exc.__class__.__name__ == "ServerError" and code in {500, 502, 503, 504}
 
 
-def sdk_tools(workspace: Path, progress, installer=None, *, absolute_paths=False):
-    # Gemini checks absolute paths before calling us. Strip only the exact workspace
-    # prefix, leaving traversal, invalid suffixes and symlinks for the usual checks.
-    prefix = workspace.as_posix() + "/" if absolute_paths else ""
-
-
+def sdk_tools(workspace: Path, progress, installer=None):
     def write_file(path: str, text: str) -> dict:
         """Create or replace one source file in the project."""
-        path = path.removeprefix(prefix)
         result = write_source(workspace, path, text)
         if result.get("status") == "written":
             # path は書き込めた時点で artifact_path_is_allowed を通っている（英数字と ._/- だけ）。
@@ -96,7 +89,7 @@ def sdk_tools(workspace: Path, progress, installer=None, *, absolute_paths=False
 
     def read_file(path: str) -> dict:
         """Read one existing source file of the project."""
-        return read_source(workspace, path.removeprefix(prefix))
+        return read_source(workspace, path)
 
     def list_files() -> dict:
         """List source files that currently exist in the project."""

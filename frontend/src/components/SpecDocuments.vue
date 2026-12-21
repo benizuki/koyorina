@@ -27,7 +27,7 @@ const open = ref(false), tab = ref('view'), draft = ref(''), editing = ref(false
 const editingDocument = computed(() => editing.value && tab.value === 'view')
 const error = ref(''), progress = ref(''), notice = ref('')
 const review = ref<Review | null>(null), versions = ref<Version[]>([])
-const providerNames = { codex: 'Codex', gemini: 'Gemini', antigravity: 'Antigravity', claude: 'Claude', openai_compatible: 'OpenAI互換API' }
+const providerNames = { codex: 'Codex', gemini: 'Gemini', claude: 'Claude', openai_compatible: 'OpenAI互換API' }
 const providers = ref<AIProvider[]>([])
 const preferred = ref<AIProvider>()
 const provider = ref<AIProvider>()

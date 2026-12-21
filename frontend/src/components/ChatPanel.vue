@@ -193,7 +193,7 @@ const effortChoices = computed(() => {
 })
 watch(effortChoices, list => { if (!list.includes(requestedEffort.value)) requestedEffort.value = '' })
 const assignment = computed(() => automatic.value || multi.value ? roles.value : undefined)
-const providerLabels = { codex: 'Codex', gemini: 'Gemini', claude: 'Anthropic', openai_compatible: 'OpenAI互換API', antigravity: 'Antigravity' }
+const providerLabels = { codex: 'Codex', gemini: 'Gemini', claude: 'Anthropic', openai_compatible: 'OpenAI互換API' }
 const manualChoices = computed(() => (roles.value?.automatic?.candidates ?? []).map(m => ({
   title: m.model + '（' + providerLabels[m.provider] + '）', value: m,
 })))
@@ -242,9 +242,7 @@ function submitKey(event: KeyboardEvent) {
 }
 async function send() {
   if (props.active || props.loading || files.loading.value || !ready.value) return
-  const requestModel = chosen.value?.provider === 'antigravity'
-    ? chosen.value.id.replace(/^antigravity-/, '') : model.value
-  const choice: Choice = { model: requestModel, effort: efforts.value.length ? effort.value : '',
+  const choice: Choice = { model: model.value, effort: efforts.value.length ? effort.value : '',
                            provider: chosen.value?.provider ?? '', chat_id: currentChat.value || newChatId() }
   if (automatic.value) {
     Object.assign(choice, { provider: '', model: '', effort: requestedEffort.value, roles: assignment.value, mode: useAuto.value ? 'auto' : 'standard' })

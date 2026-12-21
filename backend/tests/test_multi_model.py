@@ -96,7 +96,7 @@ def test_role_settings_and_dispatch(context, controller_mock, planning, testing)
 
 def test_same_model_even_across_routes_is_rejected():
     with pytest.raises(ValidationError):
-        Roles(coder={**REVIEWER, "provider": "antigravity"}, reviewer=REVIEWER)
+        Roles(coder={**REVIEWER, "provider": "openai_compatible"}, reviewer=REVIEWER)
 
 
 @pytest.mark.parametrize("mode", ["success", "timeout", "off"])

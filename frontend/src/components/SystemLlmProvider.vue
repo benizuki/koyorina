@@ -4,7 +4,7 @@ import { useSystemLlm, type SystemLlmKind } from '@/composables/useSystemLlm'
 import { tenantProvider, type TenantLlm } from '@/composables/useTenantLlm'
 import type { TenantLlmMode } from '@/types'
 
-// 生成に使う Antigravity／OpenAI互換API／Claude。保存するまでは環境の設定のまま動く。
+// 生成に使う OpenAI互換API／Claude。保存するまでは環境の設定のまま動く。
 // tenant を渡すと、そのテナントの設定にする（無ければシステムの既定を使う）。
 const props = defineProps<{ kind: SystemLlmKind; tenant?: TenantLlm }>()
 const llm = props.tenant ? tenantProvider(props.tenant, props.kind) : useSystemLlm(props.kind)
@@ -19,48 +19,40 @@ const systemSummary = computed(() => {
   if (!value) return ''
   if (!value.enabled) return value.saved ? '無効' : `環境の設定（${environmentSummary.value}）`
   if (claude.value) return `有効（${value.backend === 'vertex' ? 'Vertex AI' : 'APIキー'}／モデル：${value.model}）`
-  return antigravity.value ? `有効（モデル：${value.model}）` : `有効（${value.label}／${value.base_url}／モデル：${value.model}）`
+  return `有効（${value.label}／${value.base_url}／モデル：${value.model}）`
 })
-const antigravity = computed(() => props.kind === 'antigravity')
 const claude = computed(() => props.kind === 'claude')
-const kindName = computed(() => claude.value ? 'Claude' : antigravity.value ? 'Antigravity' : 'OpenAI互換API')
+const kindName = computed(() => claude.value ? 'Claude' : 'OpenAI互換API')
 const backend = ref<'api_key' | 'vertex'>('api_key'), project = ref(''), location = ref('global')
 const claudeModels = ['claude-sonnet-5', 'claude-opus-5-5']
-const enabled = ref(false), model = ref(''), agent = ref(''), maxTokens = ref(50000)
+const enabled = ref(false), model = ref('')
 const label = ref(''), baseUrl = ref(''), apiKey = ref('')
-const antigravityModels = ['gemini-3.8-flash', 'gemini-3.5-flash']
 
 watch(llm.current, value => {
   if (!value) return
   // 保存前は、いま使っている環境の設定を初期値にする。
-  const source = value.saved ? value : { ...value.environment, agent: '', max_total_tokens: 50000 }
+  const source = value.saved ? value : value.environment
   enabled.value = source.enabled
-  model.value = source.model || (antigravity.value ? 'gemini-3.8-flash' : claude.value ? 'claude-sonnet-5' : '')
+  model.value = source.model || (claude.value ? 'claude-sonnet-5' : '')
   backend.value = ('backend' in source && source.backend === 'vertex') ? 'vertex' : 'api_key'
   project.value = ('gcp_project' in source && source.gcp_project) || ''
   location.value = ('location' in source && source.location) || 'global'
-  agent.value = ('agent' in source && source.agent) || 'antigravity-preview-09-2026'
-  maxTokens.value = ('max_total_tokens' in source && source.max_total_tokens) || 50000
   label.value = source.label || 'OpenAI互換API'
   baseUrl.value = source.base_url || ''
 }, { immediate: true })
 onMounted(() => { if (!props.tenant) llm.refresh() })
 
-// OpenAI互換APIはキーが要る。Antigravity は入れなければ環境の Gemini API キーを使う。
 const keyBlocked = computed(() => !!apiKey.value && !llm.current.value?.secrets_available)
 const environmentSummary = computed(() => {
   const env = llm.current.value?.environment
   if (!env) return ''
   if (!env.enabled) return '無効'
-  return antigravity.value ? `有効（モデル：${env.model || '未設定'}）`
-    : `有効（${env.label || '表示名なし'}／${env.base_url || '接続先未設定'}／モデル：${env.model || '未設定'}）`
+  if (claude.value) return `有効（モデル：${env.model || '未設定'}）`
+  return `有効（${env.label || '表示名なし'}／${env.base_url || '接続先未設定'}／モデル：${env.model || '未設定'}）`
 })
 async function save() {
   if (props.tenant && mode.value !== 'tenant') return props.tenant.save(tenantKey, mode.value)
-  const input = antigravity.value
-    ? { enabled: enabled.value, model: model.value, agent: agent.value,
-        max_total_tokens: Number(maxTokens.value) }
-    : claude.value
+  const input = claude.value
       ? { enabled: enabled.value, backend: backend.value, model: model.value,
           gcp_project: backend.value === 'vertex' ? project.value : '',
           location: backend.value === 'vertex' ? location.value : '' }
@@ -73,9 +65,7 @@ async function save() {
 <template>
   <div>
     <p class="lead">
-      <template v-if="antigravity">Google 管理の Remote Sandbox でアプリを生成する経路です。有効にすると、
-        開発画面のモデルの選択肢に Antigravity が出ます。</template>
-      <template v-else-if="claude">Claude（Claude Agent SDK）でアプリを生成する経路です。Claude on Vertex AI か
+      <template v-if="claude">Claude（Claude Agent SDK）でアプリを生成する経路です。Claude on Vertex AI か
         Anthropic の APIキーで使います。Gemini と同じく、ファイルの読み書きだけを任せ、コマンドは実行させません。</template>
       <template v-else>OpenAI の API と同じ形で呼べる LLM（社内のLLMサーバーなど）でアプリを生成する経路です。
         有効にすると、開発画面のモデルの選択肢に表示名で出ます。</template>
@@ -99,13 +89,7 @@ async function save() {
       <v-switch v-model="enabled" color="primary" hide-details inset class="my-2"
         :label="`${kindName} を使えるようにする`" />
       <template v-if="enabled">
-        <div v-if="antigravity" class="form">
-          <v-combobox v-model="model" :items="antigravityModels" label="モデル" />
-          <v-text-field v-model="agent" label="エージェント名" />
-          <v-text-field v-model.number="maxTokens" type="number" min="1000" max="200000"
-            label="1回の生成で使う上限（トークン）" />
-        </div>
-        <template v-else-if="claude">
+        <template v-if="claude">
           <v-radio-group v-model="backend" inline hide-details class="my-2" aria-label="Claude の接続先">
             <v-radio label="Anthropic の APIキー" value="api_key" />
             <v-radio label="Claude on Vertex AI" value="vertex" />
@@ -133,11 +117,11 @@ async function save() {
           <span>APIキーを暗号化する鍵（TENANT_SECRET_KEY）が設定されていないため、キーを保存できません。
             運用担当者に設定を依頼してください。</span></p>
         <v-text-field v-if="!(claude && backend === 'vertex')" v-model="apiKey" type="password" autocomplete="off"
-          class="my-3" :label="antigravity ? 'Gemini API のAPIキー（任意）' : claude ? 'Anthropic の APIキー' : 'APIキー'"
+          class="my-3" :label="claude ? 'Anthropic の APIキー' : 'APIキー'"
           :placeholder="llm.current.value.api_key_configured ? '設定済み（入れ替えるときだけ入力）'
-            : antigravity ? '入れなければ、環境に設定された Gemini API のキーを使います' : ''"
+            : ''"
           persistent-placeholder />
-        <p v-if="!antigravity && !claude" class="meta">生成エージェントの実行環境から接続先へ届く必要があります。
+        <p v-if="!claude" class="meta">生成エージェントの実行環境から接続先へ届く必要があります。
           社内のサーバーを使う場合は、ネットワークの通り道（NetworkPolicy）を運用担当者に確認してください。</p>
       </template>
       </template>

@@ -1271,18 +1271,6 @@ def test_shared_worker_reads_developer_api_key_only_from_secret():
     assert "GEMINI_API_KEY" not in auth_env and "GEMINI_API_BACKEND" not in auth_env
 
 
-def test_antigravity_can_share_a_vertex_worker_with_a_developer_api_key():
-    image = "registry.example.com/koyorina-agent@sha256:" + "d" * 64
-    settings = ControllerSettings(token="t" * 40, agent_image=image,
-                                  gemini_api_backend="vertex", vertex_project="test-project",
-                                  antigravity_enabled=True)
-    pod = resources(uuid4(), settings, "gemini", tenant=str(uuid4()))["pods"]["spec"]
-    env = {item["name"]: item for item in pod["containers"][0]["env"]}
-    assert env["GEMINI_API_BACKEND"]["value"] == "vertex"
-    assert env["GEMINI_API_KEY"]["valueFrom"]["secretKeyRef"]["name"] == "koyorina-gemini-api"
-    assert env["AGENT_ANTIGRAVITY_ENABLED"]["value"] == "true"
-
-
 def test_scaffold_is_placed_once_and_kept_in_the_artifact(tmp_path):
     """社内共通の部品は初回だけ置く。上書きするとモデルの変更を巻き戻す。"""
     files = scaffold_files()
@@ -2184,23 +2172,6 @@ def test_verification_is_skipped_rather_than_blamed_on_the_application(tmp_path,
     asyncio.run(run())
 
 
-def test_antigravity_prompt_asks_for_the_whole_application_not_only_manifests():
-    from uuid import uuid4
-    from backend.worker.agent import GenerationInput, antigravity_prompt
-    spec = ProjectInput(**INPUT)
-    first = antigravity_prompt(GenerationInput(job_id=uuid4(), project_id=uuid4(), specification=spec))
-    # 宣言ターン用の文面を渡すと、アプリのコードを書かずに終わる。
-    assert "write ONLY the two dependency manifests" not in first
-    assert "Build the application" in first
-    assert "frontend/src/App.vue" in first and ".agents/AGENTS.md" in first
-
-    change = antigravity_prompt(GenerationInput(job_id=uuid4(), project_id=uuid4(), specification=spec,
-                                                instruction="一覧に検索欄を付けてください。"),
-                                notes="\n添付資料")
-    assert "write ONLY the two dependency manifests" not in change
-    assert "一覧に検索欄を付けてください。" in change and change.endswith("\n添付資料")
-
-
 @pytest.mark.parametrize("route", [
     '@app.get("/")',
     '@app.get("/{path:path}")',
@@ -2237,7 +2208,7 @@ def _revalidation_setup(tmp_path, files, *, failure_code="validation_contract"):
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(item["content"], encoding="utf-8")
     agent.write_status(job_id, "failed", "検査で止まりました。", failure_code=failure_code,
-                       usage={"total_tokens": 42}, generator="antigravity")
+                       usage={"total_tokens": 42}, generator="gemini")
     Progress(agent.job_path(job_id), str(job_id)).record("status", "最初の生成の記録")
     return agent, job_id
 
@@ -2254,7 +2225,7 @@ def test_revalidation_completes_a_job_without_regenerating(tmp_path):
     result = _revalidate(agent, job_id)
     assert result["status"] == "generated" and result["failure_code"] is None
     # 使った枠と生成元は、元の生成のものを引き継ぐ。
-    assert result["usage"] == {"total_tokens": 42} and result["generator"] == "antigravity"
+    assert result["usage"] == {"total_tokens": 42} and result["generator"] == "gemini"
     assert (agent.job_path(job_id) / "bundle.json").is_file()
     messages = [event["message"] for event in Progress.read(agent.job_path(job_id))["events"]]
     assert messages[0] == "最初の生成の記録"  # それまでの経過を消さない
@@ -2282,7 +2253,7 @@ def test_any_failed_job_can_be_revalidated(tmp_path, failure_code):
 
 def test_a_finished_job_is_not_revalidated(tmp_path):
     agent, job_id = _revalidation_setup(tmp_path, BUNDLE["files"])
-    agent.write_status(job_id, "generated", generator="antigravity")
+    agent.write_status(job_id, "generated", generator="gemini")
     with pytest.raises(HTTPException) as error:
         _revalidate(agent, job_id)
     assert error.value.status_code == 409

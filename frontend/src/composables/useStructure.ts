@@ -4,7 +4,7 @@ import type { AIProvider, AnalysisChoice } from '@/types'
 import { api } from './useApi'
 
 export const providerNames: Record<AIProvider, string> = {
-  codex: 'Codex', gemini: 'Gemini', claude: 'Claude', antigravity: 'Antigravity', openai_compatible: 'OpenAI互換API',
+  codex: 'Codex', gemini: 'Gemini', claude: 'Claude', openai_compatible: 'OpenAI互換API',
 }
 type Job = { feature?: number | null; status: 'running' | 'failed' | 'done'; id: string; completed: number; total: number
   provider: AIProvider; model: string; error?: string }

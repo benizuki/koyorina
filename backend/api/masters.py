@@ -652,11 +652,11 @@ def ai_usage(request: Request, days: int = 30, start: date | None = None,
     projects = {project.id: project for project in db.scalars(select(Project))}
     if scope is not None:
         jobs = [job for job in jobs if job.project_id in projects and projects[job.project_id].tenant_id in scope]
-    provider_names = ("codex", "gemini", "antigravity", "openai_compatible", "claude")
+    provider_names = ("codex", "gemini", "openai_compatible", "claude")
     rows = {user.id: {"user_id": user.id, "email": user.email,
             "display_name": user.display_name, "codex_enabled": user.codex_enabled,
             "requests": 0, "succeeded": 0, "failed": 0, "codex_requests": 0,
-            "gemini_requests": 0, "antigravity_requests": 0, "openai_compatible_requests": 0,
+            "gemini_requests": 0, "openai_compatible_requests": 0,
             "claude_requests": 0, "input_tokens": 0, "output_tokens": 0,
             "cached_tokens": 0, "total_tokens": 0, "tokenized_requests": 0,
             "duration_seconds": 0.0}
@@ -762,7 +762,7 @@ def ai_usage(request: Request, days: int = 30, start: date | None = None,
         # 他のテナントでしか使っていない利用者は出さない。
         result = [row for row in result if row["requests"]]
     totals = {key: sum(row[key] for row in result) for key in
-              ("requests", "succeeded", "failed", "codex_requests", "gemini_requests", "antigravity_requests",
+              ("requests", "succeeded", "failed", "codex_requests", "gemini_requests",
                "openai_compatible_requests", "claude_requests",
                "input_tokens", "output_tokens", "cached_tokens", "total_tokens",
                "tokenized_requests", "duration_seconds")}

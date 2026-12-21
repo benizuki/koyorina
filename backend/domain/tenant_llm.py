@@ -17,7 +17,7 @@ from backend.domain import system_gemini, system_llm, tenant_ai
 from backend.domain.generation import Provider
 from backend.domain.tenant_storage import canonical_tenant_id, tenant_hash
 
-KINDS = ("gemini", system_llm.ANTIGRAVITY, system_llm.OPENAI_COMPATIBLE, system_llm.CLAUDE, system_llm.CODEX)
+KINDS = ("gemini", system_llm.OPENAI_COMPATIBLE, system_llm.CLAUDE, system_llm.CODEX)
 DEFAULT_KIND = "default_provider"
 
 
@@ -103,7 +103,7 @@ def overrides(rows: dict[str, dict], secret_key: str) -> dict:
         update.update(gemini_api_backend="vertex", vertex_project="", gemini_api_key=SecretStr(""))
     elif gemini is not None:
         update.update(system_gemini.overrides(gemini, secret_key))
-    for kind in (system_llm.ANTIGRAVITY, system_llm.OPENAI_COMPATIBLE, system_llm.CLAUDE):
+    for kind in (system_llm.OPENAI_COMPATIBLE, system_llm.CLAUDE):
         value = rows.get(kind)
         if value == DISABLED:
             update[f"{kind}_enabled"] = False

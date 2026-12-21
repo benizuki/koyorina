@@ -42,10 +42,17 @@ def main():
                 "input": [{"type": "text", "text": "Offline protocol test. No application generation."}],
                 "cwd": str(workspace), "approvalPolicy": "never"})
             assert turn["turn"]["id"]
+            # オフラインの再接続待ちが残ったまま終了させない。
+            call(5, "turn/interrupt", {"threadId": thread["thread"]["id"], "turnId": turn["turn"]["id"]})
             print("Codex: restricted turn and no-argument Dynamic Tool accepted; no account; offline")
         finally:
-            process.terminate()
-            process.wait(timeout=5)
+            process.stdin.close()
+            try:
+                process.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait()
+                raise
 
 
 if __name__ == "__main__":

@@ -21,7 +21,7 @@ APIキー、サービスアカウント鍵、DB接続URL、セッション鍵な
 
 ## 生成AIのAPIキー
 
-Gemini、Antigravity、OpenAI互換API、Claudeの設定はGUIから登録する。APIキーは
+Gemini、OpenAI互換API、Claudeの設定はGUIから登録する。APIキーは
 `TENANT_SECRET_KEY`で暗号化してPostgreSQLへ保存し、APIの応答や監査ログには値を
 返さない。生成エージェントで必要なキーはcontrollerが専用のKubernetes Secretへ
 同期し、PodへSecret参照として渡す。

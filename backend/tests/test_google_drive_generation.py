@@ -65,7 +65,7 @@ def test_a_change_request_is_told_whether_drive_can_be_used():
     other = instruction_prompt("ボタンの色を変えてください。", spec(DRIVE, GoogleDriveAvailability()))
     assert "Google Drive" not in other and other.endswith("ボタンの色を変えてください。")
     # どの生成AIの経路も、仕様を添えて呼ぶ。
-    for name in ("agent", "antigravity_sdk_agent", "claude_agent", "openai_compatible_agent"):
+    for name in ("agent", "gemini_generation", "claude_agent", "openai_compatible_agent"):
         text = (ROOT / f"backend/worker/{name}.py").read_text(encoding="utf-8")
         assert not re.search(r"instruction_prompt\((?:payload\.)?instruction\)", text), name
 

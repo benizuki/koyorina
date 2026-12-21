@@ -162,7 +162,7 @@ watch(tab, value => {
 const number = (value: number) => value.toLocaleString('ja-JP')
 const compact = (value: number) => new Intl.NumberFormat('ja-JP', { notation: 'compact', maximumFractionDigits: 1 }).format(value)
 const duration = (seconds: number) => seconds >= 60 ? `${(seconds / 60).toFixed(1)}分` : `${seconds.toFixed(1)}秒`
-const providerLabel = (provider: string) => ({ codex: 'Codex', gemini: 'Gemini', antigravity: 'Antigravity', openai_compatible: 'OpenAI互換API', claude: 'Claude' }[provider] ?? provider)
+const providerLabel = (provider: string) => ({ codex: 'Codex', gemini: 'Gemini', openai_compatible: 'OpenAI互換API', claude: 'Claude' }[provider] ?? provider)
 const activeDays = computed(() => usage.value?.daily.filter(day => day.requests > 0) ?? [])
 const dailyMax = computed(() => Math.max(1, ...activeDays.value.map(day => day.requests)))
 const shortDate = (value: string) => value.slice(5).replace('-', '/')

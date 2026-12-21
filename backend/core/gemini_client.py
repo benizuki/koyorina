@@ -5,7 +5,7 @@ Vertex AIはADC、Gemini Developer APIはGoogle AI StudioのAPIキーを使う�
 設定が分かれるため、可用性判定とClient生成をここへ集約する。
 
 画面（システム設定）で指定した値は、環境の設定より優先する（domain/system_gemini、
-Antigravity と OpenAI 互換 API は domain/system_llm）。
+OpenAI 互換 API は domain/system_llm）。
 main.py が DB を読む関数を渡し、ここで30秒だけ覚えておく。Vertex AI で Workload Identity
 連携を選んでいれば、資格情報もここで作り、audience が変わらない限り使い回す。
 """
@@ -22,7 +22,7 @@ REFRESH_SECONDS = 30
 
 
 def use_system_settings(loader) -> None:
-    """loader() は保存済みのシステム設定を {"gemini": …, "antigravity": …, "openai_compatible": …}
+    """loader() は保存済みのシステム設定を {"gemini": …, "openai_compatible": …}
     の形で返す（保存していない種類は None）。"""
     global _loader
     _loader = loader

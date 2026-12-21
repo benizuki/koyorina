@@ -55,7 +55,7 @@ from backend.domain.generation_progress import (Progress, command_exit, command_
 from backend.domain import attachments
 from backend.domain.preview import dependency_digest, materialize, package_source
 from backend.domain.workspace_tools import check_sources, collect_sources, list_sources, read_source
-from backend.worker.antigravity_sdk_agent import gemini_turn
+from backend.worker.gemini_generation import gemini_turn
 from backend.worker.claude_agent import claude_turn
 from backend.worker.gemini_agent import ProviderUnavailable, QuotaExceeded, source_specification, structured_interview
 from backend.worker.openai_compatible_agent import run as openai_compatible_turn
@@ -123,12 +123,8 @@ class AgentSettings(BaseSettings):
     # 渡されていれば全員がこのキーでCodexを使い、無ければ各自のChatGPTで使う。
     codex_api_key: SecretStr = SecretStr("")
     # codex: 本人のChatGPT枠（または共通APIキー） / gemini: google-genai経由の設定済みGemini API
-    generator: Literal["codex", "gemini", "antigravity", "openai_compatible", "claude"] = "codex"
+    generator: Provider = "codex"
     gemini_model: str = "gemini-2.5-pro"
-    antigravity_enabled: bool = False
-    antigravity_agent: str = "antigravity-preview-09-2026"
-    antigravity_model: str = "gemini-3.8-flash"
-    antigravity_max_total_tokens: int = Field(default=50000, ge=1000, le=200000)
     openai_compatible_enabled: bool = False
     # Claude（Claude Agent SDK）。接続先は AGENT_CLAUDE_BACKEND などの環境変数で claude_agent が読む。
     claude_enabled: bool = False
@@ -207,7 +203,7 @@ class GenerationInput(BaseModel):
     # 指定が無ければ環境変数の既定を使う。
     model: str | None = Field(default=None, max_length=100)
     effort: str | None = Field(default=None, max_length=20)
-    generator: Literal["codex", "gemini", "antigravity", "openai_compatible", "claude"] | None = None
+    generator: Provider | None = None
     # 履歴の作成者として残す名前。誰の依頼で何が変わったかを後から辿るため。
     requested_by: str | None = Field(default=None, max_length=120)
 
@@ -246,23 +242,6 @@ def rejection_problems(workspace: Path, exc: BaseException) -> list[str]:
         problems = validation_problems(exc) or ([str(exc)[:300]] if plain else [])
     return problems
 
-
-def antigravity_prompt(payload, notes: str = "") -> str:
-    """Antigravityは1回のInteractionで実装まで終える。
-
-    Codexのように「依存の宣言だけ」のターンを分けないので、宣言ターン用の
-    manifest_promptを渡してはいけない。「宣言だけ書け、アプリのコードは書くな」と
-    読み、frontend/src/App.vue などを書かずに終わる（実際に起きた）。
-    """
-    task = (instruction_prompt(payload.instruction, payload.specification) if payload.instruction
-            else generation_prompt(payload.specification))
-    return ("Koyorinaで承認済みの仕様に従って、現在渡されたworkspaceのアプリを実装してください。\n"
-            "生成物だけをworkspaceへ書き込み、説明や秘密情報は出力しないでください。\n"
-            "必ず次の4つを正確な相対パスで作成してください: "
-            "backend/main.py、pyproject.toml、frontend/package.json、frontend/src/App.vue。\n"
-            # Remote Sandboxへは規約を .agents/AGENTS.md として渡している。
-            "開発ルールは .agents/AGENTS.md にあります。最初に読んでください。\n\n"
-            + task + notes)
 
 class InterviewAnswer(BaseModel):
     answers: dict[str, list[str]]
@@ -1024,8 +1003,6 @@ class Agent:
                     thread_id = None  # 保存していたスレッドが失われている。作り直す。
         raise RuntimeError("unreachable")
 
-    GEMINI_ROUTES = ("gemini",)
-
     def gemini_model_for(self, payload) -> str:
         """依頼で選ばれたモデル。Gemini以外の名前が来たら運用側の既定に戻す。
 
@@ -1042,12 +1019,10 @@ class Agent:
 
     def route_for(self, payload) -> str:
         requested = payload.generator or self.settings.generator
-        if requested not in {"codex", "gemini", "antigravity", "openai_compatible", "claude"}:
+        if requested not in get_args(Provider):
             raise HTTPException(422, "生成元が不正です。")
         if requested == "claude" and not self.settings.claude_enabled:
             raise HTTPException(503, "Claudeの実行環境が未設定です。")
-        if requested == "antigravity" and not self.settings.antigravity_enabled:
-            raise HTTPException(503, "Antigravityの実行環境が未設定です。")
         if requested == "openai_compatible" and not self.settings.openai_compatible_enabled:
             raise HTTPException(503, "OpenAI互換APIの実行環境が未設定です。")
         return requested
@@ -1150,13 +1125,10 @@ class Agent:
         efforts = {}
         for role, model in team.items():
             supported = payload.effort_options.get(multi_model.model_key(model), [])
-            level = getattr(decision, role + "_effort") if reason else None
-            if role == "coder" and payload.effort:
-                level = payload.effort
-            if level in supported:
+            if role == "coder" and payload.effort in supported:
+                efforts[role] = payload.effort
+            elif level := multi_model.automatic_effort(role, supported, decision if reason else None):
                 efforts[role] = level
-            elif role == "coder" and model.provider == "codex" and self.settings.codex_effort in supported:
-                efforts[role] = self.settings.codex_effort
         report = multi_model.SelectionReport(**selector.model_dump(), **team, usage=usage, reason=reason, efforts=efforts)
         coder = team.pop("coder")
         message = multi_model.REASONS[reason] if reason else "選定できなかったため既定の担当を使用"
@@ -1273,7 +1245,7 @@ class Agent:
                 notes += plan.notes()
             if payload.mode == "quality":
                 notes += "\n仕様ごとの境界値・入力エラー・権限と回帰を確認し、対応するテストを充実させてください。\n"
-            implement = {"gemini": self.gemini_phased, "antigravity": self.antigravity_phased,
+            implement = {"gemini": self.gemini_phased,
                          "openai_compatible": self.openai_compatible_phased, "claude": self.claude_phased,
                          "codex": self.codex_phased}[route]
             if payload.tester:
@@ -1596,8 +1568,6 @@ class Agent:
     async def gemini_phased(self, payload, workspace, progress, notes="", testing=None):
         """Geminiはコマンドを実行できないので、段階の分け方がCodexと違う。
 
-        中身は google-antigravity SDK（antigravity_sdk_agent）。コマンドは渡していない。
-
         宣言だけ先に書かせても、そのあと自分で確かめる手段が無い。だから
         1回で書かせてから基盤が導入し、基盤が検査して、落ちた内容を戻して直させる。
         確かめるのは常に基盤で、モデルの自己申告は通らない。
@@ -1624,33 +1594,6 @@ class Agent:
         await self.prepare_dependencies(payload, workspace, progress)
         usages.append(await self.verify_and_repair(payload, workspace, progress, testing=testing, repair=turn))
         return self.merged_usage(*usages)
-
-    async def antigravity_phased(self, payload, workspace, progress, notes="", testing=None):
-        """Google管理Remote Sandboxで実装し、成果物を通常の検査へ戻す。"""
-        from backend.worker.antigravity_agent import run as run_antigravity
-        model = payload.model if payload.model and payload.model.startswith("gemini-") \
-            else self.settings.antigravity_model
-        prompt = antigravity_prompt(payload, notes)
-        # 画面（システム設定）で Antigravity 専用のキーを入れていれば、そちらを使う。
-        antigravity_key = os.getenv("AGENT_ANTIGRAVITY_API_KEY") or os.getenv("GEMINI_API_KEY", "")
-
-        async def repair(instruction):
-            """Antigravity選択時の検査修正も同じRemote Sandbox経路で行う。"""
-            repair_prompt = (prompt + "\n\nKoyorinaのローカル検査で以下が未解決でした。"
-                             "現在のworkspaceを維持したまま、問題だけを修正してください。\n"
-                             + instruction)
-            return await run_antigravity(
-                workspace, prompt=repair_prompt, model=model, agent=self.settings.antigravity_agent,
-                api_key=antigravity_key,
-                max_total_tokens=self.settings.antigravity_max_total_tokens, progress=progress)
-
-        usage = await run_antigravity(
-            workspace, prompt=prompt, model=model, agent=self.settings.antigravity_agent,
-            api_key=antigravity_key,
-            max_total_tokens=self.settings.antigravity_max_total_tokens, progress=progress)
-        await self.prepare_dependencies(payload, workspace, progress)
-        repaired = await self.verify_and_repair(payload, workspace, progress, testing=testing, repair=repair)
-        return self.merged_usage(usage, repaired)
 
     async def claude_phased(self, payload, workspace, progress, notes="", testing=None):
         """Claude（Claude Agent SDK）。進め方は Gemini と同じ。コマンドは渡していない。
@@ -1765,7 +1708,7 @@ class Agent:
                         problems = await toolchain_runner.acceptance_checks(workspace, suite, result, progress)
             # 最後の受け取り検査も、ここで先に見せる。ビルドとテストだけを返していると、
             # 動くのに受け取れないもの（ファイル名・画面の入口・上限など）に気付く機会が無く、
-            # 最後の検査で初めて落ちて、直せないまま失敗になる（Antigravityで実際に起きた）。
+            # 最後の検査で初めて落ちて、直せないまま失敗になる。
             with suppress(Exception):
                 if accepted := check_sources(workspace)["problems"]:
                     progress.checks["sources"] = "failed"
@@ -1854,7 +1797,7 @@ class Agent:
             (instruction_prompt(payload.instruction, payload.specification) if payload.instruction
              else generation_prompt(payload.specification, shell=True)) + notes)
         self.stage = "turn_start"
-        # Automatic selection has already checked the worker default against the chosen model.
+        # Keep the automatic policy independent of the worker default.
         default_effort = "" if payload.automatic else self.settings.codex_effort
         chosen = model_settings(payload.model or self.settings.codex_model, payload.effort or default_effort)
         thread_id, turn_id = await self.start_turn(bridge, payload.project_id, workspace, text, chosen,

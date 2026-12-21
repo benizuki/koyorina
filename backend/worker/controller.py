@@ -11,7 +11,7 @@ from pathlib import Path
 import secrets
 import ssl
 from urllib.parse import quote, urlparse
-from typing import Annotated, Literal
+from typing import Annotated, Literal, get_args
 from uuid import UUID
 import httpx
 from fastapi import FastAPI, HTTPException
@@ -43,10 +43,7 @@ from backend.core.codex_bridge import valid_api_key
 from backend.worker.agent import GenerationFromSourceInput, GenerationInput
 from backend.domain.system_gemini import AGENT_CONFIG, AGENT_DIR, AGENT_TOKEN
 
-ROUTES = ("codex", "gemini", "antigravity", "openai_compatible", "claude")
-# Provider-specific workers existed before Codex/Gemini were consolidated into
-# one tenant worker.  Antigravity was introduced after that migration and has
-# never had a legacy worker name.
+ROUTES = get_args(Provider)
 LEGACY_ROUTES = ("codex", "gemini")
 
 
@@ -156,15 +153,11 @@ class ControllerSettings(BaseSettings):
     codex_model: str = ""
     codex_effort: str = ""
     # codex: 本人のChatGPT枠 / gemini: google-genai経由のGemini API
-    generator: Literal["codex", "gemini", "antigravity", "openai_compatible", "claude"] = "codex"
+    generator: Provider = "codex"
     gemini_model: str = "gemini-3.8-flash"
     gemini_api_backend: Literal["vertex", "developer"] = "vertex"
     gemini_api_key_secret: str = Field(default="koyorina-gemini-api",
                                        pattern=r"^[a-z0-9.-]+$", max_length=253)
-    antigravity_enabled: bool = False
-    antigravity_agent: str = "antigravity-preview-09-2026"
-    antigravity_model: str = "gemini-3.8-flash"
-    antigravity_max_total_tokens: int = Field(default=50000, ge=1000, le=200000)
     # Claude（Claude Agent SDK）。画面（システム設定・テナント設定）で有効にする。
     claude_enabled: bool = False
     claude_backend: Literal["api_key", "vertex"] = "api_key"
@@ -185,14 +178,12 @@ class ControllerSettings(BaseSettings):
     # ConfigMapではなくPVCなのは、scaffold/ が入れ子のディレクトリだから。
     conventions_claim: str = ""
     # 画面（システム設定）で Gemini API を選んだときのキーの置き場。controller が作る。
-    # 空なら環境の gemini_api_key_secret を使う（Antigravity はいつもそちら）。
+    # 空なら環境の gemini_api_key_secret を使う。
     system_gemini_secret: str = Field(default="", pattern=r"^[a-z0-9.-]*$", max_length=253)
     # WIF で名乗る身元と、資格情報設定を置く ConfigMap。空ならシステム設定のもの。
     # テナントで Vertex AI（WIF）を設定すると、そのテナント専用のものに差し替わる。
     workload_service_account: str = Field(default="", pattern=r"^[a-z0-9.-]*$", max_length=253)
     workload_config_map: str = Field(default="", pattern=r"^[a-z0-9.-]*$", max_length=253)
-    # 画面（システム設定）で Antigravity のキーを入れたときの置き場。空なら gemini_api_key_secret。
-    antigravity_api_key_secret: str = Field(default="", pattern=r"^[a-z0-9.-]*$", max_length=253)
     # 画面（システム設定）で入れたCodexの共通APIキーの置き場。空なら共通キーは使わない。
     # 本人がChatGPTで接続していない人は、このキーでCodexを使う。
     codex_disabled: bool = False
@@ -254,33 +245,8 @@ def gemini_configured(settings: ControllerSettings) -> bool:
     return settings.gemini_api_backend == "developer" or bool(settings.vertex_project)
 
 
-def antigravity_configured(settings: ControllerSettings) -> bool:
-    # The management app shares this helper but does not need Antigravity's
-    # controller-only settings.  Treat absent fields as disabled instead of
-    # breaking /api/codex/runtimes with an AttributeError.
-    return bool(getattr(settings, "antigravity_enabled", False))
-
-
 def gemini_environment(settings: ControllerSettings, wif: dict | None = None):
     """共有生成Podだけへ、選択したGemini APIの認証を渡す。"""
-    antigravity = ([
-        {"name": "AGENT_ANTIGRAVITY_ENABLED", "value": "true"},
-        {"name": "AGENT_ANTIGRAVITY_AGENT", "value": settings.antigravity_agent},
-        {"name": "AGENT_ANTIGRAVITY_MODEL", "value": settings.antigravity_model},
-        {"name": "AGENT_ANTIGRAVITY_MAX_TOTAL_TOKENS", "value": str(settings.antigravity_max_total_tokens)},
-    ] if settings.antigravity_enabled else [])
-    # AntigravityはVertex経路と独立したDeveloper APIを使う。画面で専用のキーを入れていれば
-    # 別の変数で渡す（GEMINI_API_KEY に載せると Gemini API 経路のキーと取り合いになる）。
-    # 入れていなければ、環境の Gemini API キーの Secret を共有する。
-    if settings.antigravity_enabled and settings.antigravity_api_key_secret:
-        antigravity_key = [{"name": "AGENT_ANTIGRAVITY_API_KEY", "valueFrom": {"secretKeyRef": {
-            "name": settings.antigravity_api_key_secret, "key": "GEMINI_API_KEY"}}}]
-    elif settings.antigravity_enabled:
-        # 環境のキーは配備時に作っていないことがある（画面で入れる運用）。無くても Pod は起動させる。
-        antigravity_key = [{"name": "GEMINI_API_KEY", "valueFrom": {"secretKeyRef": {
-            "name": settings.gemini_api_key_secret, "key": "GEMINI_API_KEY", "optional": True}}}]
-    else:
-        antigravity_key = []
     compatible = ([
         {"name": "AGENT_OPENAI_COMPATIBLE_ENABLED", "value": "true"},
         {"name": "AGENT_OPENAI_COMPATIBLE_BASE_URL", "value": settings.openai_compatible_base_url},
@@ -306,12 +272,9 @@ def gemini_environment(settings: ControllerSettings, wif: dict | None = None):
                 "name": settings.system_gemini_secret or settings.gemini_api_key_secret,
                 "key": "GEMINI_API_KEY", "optional": not settings.system_gemini_secret}}},
         ]
-        # GEMINI_API_KEY は Gemini API 経路のものを渡している。重ねて渡さない。
-        return base + [item for item in antigravity_key if item["name"] != "GEMINI_API_KEY"] \
-            + antigravity + compatible
-    antigravity = antigravity_key + antigravity
+        return base + compatible
     if not settings.vertex_project:
-        return antigravity + compatible
+        return compatible
     # 画面（システム設定）で WIF を有効にしていれば、鍵ファイルは使わない。
     # 認証は鍵ファイルか WIF のどちらか（トークンファイル方式は廃止。生成の SDK が読めない）。
     credential = {"name": "GOOGLE_APPLICATION_CREDENTIALS",
@@ -320,7 +283,7 @@ def gemini_environment(settings: ControllerSettings, wif: dict | None = None):
             {"name": "GOOGLE_GENAI_USE_VERTEXAI", "value": "1"},
             {"name": "GOOGLE_CLOUD_PROJECT", "value": settings.vertex_project},
             {"name": "GOOGLE_CLOUD_LOCATION", "value": settings.vertex_location},
-            credential] + antigravity + compatible
+            credential] + compatible
 
 
 def codex_environment(settings: ControllerSettings):
@@ -382,10 +345,6 @@ def worker_route(settings: ControllerSettings, requested=None):
         if settings.codex_disabled:
             raise HTTPException(403, "このテナントではCodexを利用できません。")
         return "codex"
-    if requested == "antigravity":
-        if not antigravity_configured(settings):
-            raise HTTPException(503, "Antigravityの実行環境が未設定です。")
-        return "antigravity"
     if requested == "claude":
         if not settings.claude_enabled:
             raise HTTPException(503, "Claudeの実行環境が未設定です。")
@@ -450,21 +409,6 @@ class SystemGeminiInput(BaseModel):
         return self
 
 
-class SystemAntigravityInput(BaseModel):
-    """画面（システム設定）の Antigravity。enabled が None なら消す（環境の設定へ戻る）。"""
-    enabled: bool | None = None
-    model: str = Field(default="", pattern=r"^[A-Za-z0-9._/-]{0,100}$")
-    agent: str = Field(default="", pattern=r"^([a-z0-9][a-z0-9.-]{0,99})?$")
-    max_total_tokens: int = Field(default=50000, ge=1000, le=200000)
-    api_key: SecretStr = SecretStr("")
-
-    @model_validator(mode="after")
-    def trusted_shape(self):
-        if self.enabled and not (self.model and self.agent):
-            raise ValueError("Antigravity のモデルとエージェント名が必要です。")
-        return self
-
-
 class SystemOpenAICompatibleInput(BaseModel):
     """画面（システム設定）の OpenAI 互換 API。enabled が None なら消す（環境の設定へ戻る）。"""
     enabled: bool | None = None
@@ -525,16 +469,14 @@ class TenantLlmInput(BaseModel):
     disabled に入れた種類は、そのテナントでは使わせない。
     """
     gemini: SystemGeminiInput | None = None
-    antigravity: SystemAntigravityInput | None = None
     openai_compatible: SystemOpenAICompatibleInput | None = None
     claude: SystemClaudeInput | None = None
     codex: SystemCodexInput | None = None
-    disabled: list[Literal["gemini", "antigravity", "openai_compatible", "claude", "codex"]] = Field(default_factory=list)
+    disabled: list[Provider] = Field(default_factory=list)
 
 
 # 画面で保存した生成AIの設定を置く ConfigMap／Secret の名前の後ろ半分と、Secret の鍵名。
-SYSTEM_LLM = {"antigravity": ("system-antigravity", "GEMINI_API_KEY"),
-              "openai-compatible": ("system-openai-compatible", "OPENAI_COMPATIBLE_API_KEY"),
+SYSTEM_LLM = {"openai-compatible": ("system-openai-compatible", "OPENAI_COMPATIBLE_API_KEY"),
               "claude": ("system-claude", "ANTHROPIC_API_KEY"),
               "codex": ("system-codex", "OPENAI_API_KEY")}
 
@@ -579,17 +521,6 @@ def llm_overlay(values: dict, names: dict) -> tuple[dict, dict | None, bool]:
     戻り値は (重ねる値, WIF, Gemini を決めたか)。
     """
     update = {}
-    antigravity = values.get("antigravity") or {}
-    if antigravity.get("enabled") in {"true", "false"}:
-        update["antigravity_enabled"] = antigravity["enabled"] == "true"
-        if antigravity.get("model"):
-            update["antigravity_model"] = antigravity["model"]
-        if antigravity.get("agent"):
-            update["antigravity_agent"] = antigravity["agent"]
-        if (antigravity.get("max_total_tokens") or "").isdigit():
-            update["antigravity_max_total_tokens"] = int(antigravity["max_total_tokens"])
-        if antigravity.get("has_key") == "true":
-            update["antigravity_api_key_secret"] = names["antigravity"]
     compatible = values.get("openai-compatible") or {}
     if compatible.get("enabled") in {"true", "false"}:
         update["openai_compatible_enabled"] = compatible["enabled"] == "true"
@@ -1089,7 +1020,7 @@ class Provisioner:
                 data["credential-config.json"] = gemini.config
             if gemini.backend == "developer":
                 keys["gemini"] = ("GEMINI_API_KEY", gemini.api_key.get_secret_value())
-        for kind, field in (("antigravity", "antigravity"), ("openai-compatible", "openai_compatible"),
+        for kind, field in (("openai-compatible", "openai_compatible"),
                             ("claude", "claude"), ("codex", "codex")):
             part = getattr(payload, field)
             if field in payload.disabled:
@@ -1119,7 +1050,7 @@ class Provisioner:
         return {"tenant": tenant, "kinds": sorted({name.partition(".")[0] for name in data})}
 
     async def set_system_llm(self, kind: str, payload):
-        """画面で保存した Antigravity／OpenAI 互換 API を置く。enabled が None なら消す。"""
+        """画面で保存した OpenAI 互換 API を置く。enabled が None なら消す。"""
         name = system_llm_name(self.settings, kind)
         await self.kube("DELETE", "configmaps", name)
         await self.kube("DELETE", "secrets", name)
@@ -1456,7 +1387,7 @@ class Provisioner:
                     message = "AIの回答が仕様書の形式に合いませんでした。解析に使うAIを確認して、もう一度解析してください。"
                 if reason == "timeout":
                     labels = {"codex": "Codex", "gemini": "Gemini", "claude": "Claude",
-                              "openai_compatible": "OpenAI互換API", "antigravity": "Antigravity"}
+                              "openai_compatible": "OpenAI互換API"}
                     provider = (body or {}).get("provider", "gemini")
                     message = f"AppGenエージェントは{labels.get(provider, 'AI')}の分析結果を時間内に受け取れませんでした。"
                 raise HTTPException(503, message)
@@ -1751,11 +1682,6 @@ def create_controller(settings=None):
     async def tenant_llm(tenant_id: UUID, payload: TenantLlmInput):
         async with mutation_lock:
             return await provisioner.set_tenant_llm(tenant_id, payload)
-
-    @app.put("/settings/antigravity")
-    async def system_antigravity(payload: SystemAntigravityInput):
-        async with mutation_lock:
-            return await provisioner.set_system_llm("antigravity", payload)
 
     @app.put("/settings/claude")
     async def system_claude(payload: SystemClaudeInput):

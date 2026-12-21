@@ -1,7 +1,5 @@
 """テナントの生成ワーカーで、仕様作成用の構造化された回答を取得する。"""
 import json
-import os
-from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from backend.worker.usage_meter import token_counts
@@ -57,7 +55,7 @@ async def structured_reply(agent, provider, schema, instruction, contents, *, mo
                                                     thinking_config=types.ThinkingConfig(thinking_level=effort.upper()) if effort else None,
                                                     response_schema=gemini_response_schema(schema)))
         if usage is not None:
-            from backend.worker.antigravity_sdk_agent import usage_of
+            from backend.worker.gemini_generation import usage_of
             usage.update(usage_of(getattr(response, "usage_metadata", None)))
         if schema is ReviewResult:
             from backend.worker.gemini_agent import SOURCE_ANALYSIS_BLOCKED, source_analysis_finish_reason
@@ -96,18 +94,6 @@ async def structured_reply(agent, provider, schema, instruction, contents, *, mo
                         from backend.worker.claude_agent import usage_of
                         usage.update(usage_of(getattr(message, "usage", None)))
                     text = message.result
-    elif provider == "antigravity":
-        from backend.worker.antigravity_agent import run
-        class Progress:
-            def record(self, *_):
-                pass
-        with TemporaryDirectory() as directory:
-            workspace = Path(directory)
-            await run(workspace, prompt=instruction + "\n回答は frontend/src/answer.json に保存してください。\n" + contents,
-                      model=model or settings.antigravity_model, agent=settings.antigravity_agent,
-                      api_key=os.getenv("AGENT_ANTIGRAVITY_API_KEY") or os.getenv("GEMINI_API_KEY", ""),
-                      max_total_tokens=settings.antigravity_max_total_tokens, progress=Progress())
-            text = (workspace / "frontend/src/answer.json").read_text()
     else:
         raise ValueError("未対応の生成AIです。")
     if schema is ReviewResult:

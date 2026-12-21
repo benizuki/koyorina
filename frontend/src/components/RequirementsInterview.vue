@@ -6,7 +6,7 @@ import type { AIProvider, Project, TableSpec } from '@/types'
 const props = defineProps<{ project: Project; canUseCodex: boolean; geminiAvailable: boolean }>()
 const emit = defineEmits<{ applied: [project: Project] }>()
 const provider = ref<AIProvider>(props.project.default_provider ?? (props.canUseCodex ? 'codex' : 'gemini'))
-const providerNames = { codex: 'Codex', gemini: 'Gemini', antigravity: 'Antigravity', claude: 'Claude', openai_compatible: 'OpenAI互換API' }
+const providerNames = { codex: 'Codex', gemini: 'Gemini', claude: 'Claude', openai_compatible: 'OpenAI互換API' }
 watch(() => props.project.default_provider, value => { provider.value = value ?? (props.canUseCodex ? 'codex' : 'gemini') })
 const interview = useRequirementsInterview(props.project.id, provider)
 const appliedOnce = ref(false)

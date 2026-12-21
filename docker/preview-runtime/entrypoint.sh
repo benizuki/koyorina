@@ -53,9 +53,9 @@ export UV_CACHE_DIR="$VAR/cache/uv" VIRTUAL_ENV="$VAR/venv"
 
 # Python/Nodeの版が同じでもglibc向けの依存はmusl上では使えない。
 libc_digest="$(ldd --version 2>&1 | sha256sum | cut -d' ' -f1)"
-python_digest="$( { echo preview-python-v4; echo "$libc_digest"; uname -m; python -V; uv --version; cat pyproject.toml backend/requirements.txt 2>/dev/null; } | sha256sum | cut -d' ' -f1)"
+python_digest="$( { cat /opt/preview/requirements.txt; echo "$libc_digest"; uname -m; python -V; uv --version; cat pyproject.toml backend/requirements.txt 2>/dev/null; } | sha256sum | cut -d' ' -f1)"
 
-node_digest="$( { echo "$libc_digest"; uname -m; node -v; cat frontend/package.json 2>/dev/null; } | sha256sum | cut -d' ' -f1)"
+node_digest="$( { echo "$libc_digest"; uname -m; node -v; npm --version; cat frontend/package.json 2>/dev/null; } | sha256sum | cut -d' ' -f1)"
 
 if [ "$(cat "$VAR/python.sha" 2>/dev/null || echo none)" != "$python_digest" ]; then
   echo "[preview] Pythonの依存関係を導入しています。"
@@ -67,8 +67,7 @@ if [ "$(cat "$VAR/python.sha" 2>/dev/null || echo none)" != "$python_digest" ]; 
 
   # 認証・DB・フォームなど、Koyorinaの標準構成に必要な実行依存は必ず入れる。
   # 生成側がrequirements.txtへ1件書き忘れても、プレビュー自体は起動できるようにする。
-  install_dependencies uv pip install --quiet fastapi sqlalchemy pydantic "psycopg[binary]" "google-auth[requests]" \
-    itsdangerous httpx python-multipart email-validator "uvicorn[standard]"
+  install_dependencies uv pip install --quiet -r /opt/preview/requirements.txt
 
   # 生成アプリはuvプロジェクト。依存の宣言は pyproject.toml の [project].dependencies
   # ひとつだけにする。-r に pyproject.toml を渡すと、uv はそこから依存だけを読む

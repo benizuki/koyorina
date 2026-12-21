@@ -23,7 +23,7 @@ RUN VITE_APP_NAME="$VITE_APP_NAME" npm run build
 
 # ---
 # uv の版は固定する。上げるときはここだけ変える。
-FROM ghcr.io/astral-sh/uv:0.13.13 AS uv
+FROM ghcr.io/astral-sh/uv:0.14.0 AS uv
 
 # ---
 # Python の依存は uv.lock のとおりに venv へ入れる。uv 自体は実行用の段に残さない。

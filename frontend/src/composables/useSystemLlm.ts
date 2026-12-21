@@ -2,11 +2,11 @@ import { ref } from 'vue'
 import { api } from './useApi'
 import type { SystemLlm } from '@/types'
 
-export type SystemLlmKind = 'antigravity' | 'openai-compatible' | 'claude'
-export type SystemLlmForm = Pick<SystemLlm, 'enabled' | 'model' | 'agent' | 'max_total_tokens' | 'label' | 'base_url'
+export type SystemLlmKind = 'openai-compatible' | 'claude'
+export type SystemLlmForm = Pick<SystemLlm, 'enabled' | 'model' | 'label' | 'base_url'
   | 'backend' | 'gcp_project' | 'location'>
 
-/** システム設定の Antigravity／OpenAI互換API。管理者だけ。
+/** システム設定の OpenAI互換API。管理者だけ。
  *  APIキーはサーバーから返らない。入れ替えるときだけ api_key を送る。 */
 // codex は Codex の共通APIキー（システムだけ。テナントでは変えない）。
 export function useSystemLlm(kind: SystemLlmKind | 'codex') {

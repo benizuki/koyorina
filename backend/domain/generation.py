@@ -16,7 +16,7 @@ from pathlib import Path, PurePosixPath
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 from backend.domain.projects import ProjectInput
 
-Provider = Literal["codex", "gemini", "antigravity", "openai_compatible", "claude"]
+Provider = Literal["codex", "gemini", "openai_compatible", "claude"]
 
 
 GENERATION_ERRORS = {

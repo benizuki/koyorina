@@ -64,6 +64,10 @@ def test_code_review(context, monkeypatch):
     assert client.post(base+"/apply", json=apply).status_code == 409
     entries.pop()
     assert client.post(base+"/apply", json={**apply, "selected":[2]}).status_code == 422
+    rejected = client.post(base+"/apply", json={**apply, "selected": [0, 1, 2]})
+    assert rejected.status_code == 422
+    assert "Value error" not in rejected.json()["error"]
+    assert "削除" in rejected.json()["error"]
     result = client.post(base+"/apply", json=apply).json()
     assert result["status"] == "draft" and result["spec_revision"] == 2
     assert result["spec_markdown"] == "## 注文仕様" and len(result["tables"]) == 2
@@ -271,3 +275,38 @@ def test_codex_analysis_progress_and_failure(context, monkeypatch):
     login(client, "other@example.com")
     assert client.get(url).status_code == 404
     assert client.post(url, json=payload).status_code == 404
+
+
+def test_prompt_review_applies_master_only_spec(context, monkeypatch):
+    from uuid import uuid4
+    from backend.domain.spec_review import fingerprint
+
+    client, (pid, _, _, _) = context
+    login(client, "owner@example.com")
+    entries = [("backend/app.py", "class Product: pass")]
+
+    async def current(*args):
+        return entries
+
+    monkeypatch.setattr("backend.api.spec_review.current_code", current)
+    review_id = str(uuid4())
+    master = {"kind": "master", "name": "商品", "fields": [{"name": "名称"}]}
+    with client.app.state.sessions.begin() as db:
+        project = db.get(Project, pid)
+        project.creation_profile = {"mode": "prompt", "app_pattern": "data_management"}
+        project.generation_prompt = "商品マスターを管理する"
+        project.spec_review = {
+            "id": review_id, "tenant": project.tenant_id, "revision": 1, "status": "pending",
+            "hash": fingerprint(entries), "changes": [
+                {"kind": "spec_markdown", "before": None, "after": "## 商品仕様"},
+                {"kind": "table", "before": None, "after": master},
+            ],
+        }
+    result = client.post(f"/api/projects/{pid}/spec/apply",
+                         json={"revision": 1, "review_id": review_id, "selected": [0, 1]})
+    assert result.status_code == 200, result.text
+    with client.app.state.sessions() as db:
+        project = db.get(Project, pid)
+        assert project.spec_markdown == "## 商品仕様"
+        assert project.fields == []
+        assert [(t["kind"], t["name"]) for t in project.tables] == [("master", "商品")]

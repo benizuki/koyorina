@@ -48,7 +48,7 @@ def test_tenant_values_are_saved_sent_and_never_returned(context, monkeypatch):
     client.put(f"/api/tenants/{first}/llm/gemini", json={"mode": "disabled"})
     assert sent[-1][1]["disabled"] == ["gemini"]
     listed = client.get(f"/api/tenants/{first}/llm").json()
-    assert listed["gemini"]["mode"] == "disabled" and listed["antigravity"]["mode"] == "system"
+    assert listed["gemini"]["mode"] == "disabled" and listed["claude"]["mode"] == "system"
     client.put(f"/api/tenants/{first}/llm/gemini", json={"mode": "system"})
     assert client.get(f"/api/tenants/{first}/llm").json()["gemini"]["mode"] == "system"
     with sessions() as db:

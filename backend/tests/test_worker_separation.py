@@ -66,11 +66,8 @@ def test_one_worker_supports_both_providers_and_shared_history():
     assert any(v["name"] == "vertex" for v in gemini["pods"]["spec"]["volumes"])
 
 
-def test_antigravity_never_uses_a_pre_shared_legacy_worker_name():
-    """The remote provider only has the shared tenant worker; cleanup must not
-    ask the legacy naming helper to construct an unsupported provider name."""
+def test_only_original_routes_have_legacy_worker_names():
     assert LEGACY_ROUTES == ("codex", "gemini")
-    assert "antigravity" not in LEGACY_ROUTES
 
 
 def test_tenants_get_different_claims_and_a_pod_mounts_only_its_tenant():

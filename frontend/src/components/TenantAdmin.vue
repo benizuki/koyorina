@@ -32,7 +32,7 @@ async function saveRoles(member: TenantMember) {
 // 管理しているテナントの分だけの利用状況（直近30日）。サーバーが権限で絞って返す。
 const usage = ref<AiUsageSummary>()
 const number = (value: number) => value.toLocaleString('ja-JP')
-const providerLabel = (provider: string) => ({ codex: 'Codex', gemini: 'Gemini', antigravity: 'Antigravity',
+const providerLabel = (provider: string) => ({ codex: 'Codex', gemini: 'Gemini',
   openai_compatible: 'OpenAI互換API', claude: 'Claude' }[provider] ?? provider)
 const mine = computed(() => tenants.value.filter(t => props.adminTenantIds.includes(t.id)))
 onMounted(async () => {

@@ -66,11 +66,11 @@ imageTag: ""
 # make pin / pin.py が書き換える、digestで固定した3イメージ。
 images:
   app:
-    digest: "sha256:2010d9fff007667251c4e4aabd16b6ea44ee3707c9aea67ef69559440fdd3d4e"
+    digest: "sha256:8a266fa7a74e60c29880fb575933404affb81f4c11e24a1c6f78b39acf3f7a5d"
   agent:
-    digest: "sha256:31c67cf7e7da053fdd9d7f2d3b31bbd5564310ba5532a305c79c02c79992fc9e"
+    digest: "sha256:c2590545a98c4ecf09a8b8dbe25d273fb027b280044097fcda03142907941007"
   previewRuntime:
-    digest: "sha256:ea785734fa74809d8ef7379c1bd96b25da7cf59449a4c4a77a99cf06ec921e38"
+    digest: "sha256:0a8db0378d624267a3f59a58430f8f9cfd0e901aa897569bbaa9eb5ce805db44"
 
 # 生成・プレビューPodをどこへ置くか。ノード固定型ストレージ(既定)では
 # {kubernetes.io/hostname: <ノード名>} を指定する。RWX(Filestore/NFS/Ceph)へ
@@ -115,7 +115,7 @@ appRegistryKind: private
 # privateでは、Podと全ノードの両方から名前解決できる名前にする（クラスタのService名は不可）。
 appRegistryHost: ""
 
-# Antigravity と OpenAI 互換 API は画面（システム設定 → 生成AIの設定）で有効にする。
+# OpenAI 互換 API は画面（システム設定 → 生成AIの設定）で有効にする。
 
 environment: dev
 networkPolicyMode: legacy

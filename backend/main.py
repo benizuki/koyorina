@@ -240,13 +240,12 @@ def create_app(settings: Settings | None = None):
 
     @app.get("/api/config")
     def config():
-        # Antigravity と OpenAI 互換 API は、システム設定で有効・無効を変えられる。
+        # OpenAI 互換 API は、システム設定で有効・無効を変えられる。
         current = gemini_client.effective(settings)
         return {"app_display_name": settings.app_display_name.strip(),
                 "auth_mode": "dev-bypass" if settings.app_env == "local" else "google",
                 "google_client_id": settings.google_oauth_client_id, "generation_ready": bool(settings.codex_controller_url),
                 "gemini_available": bool(settings.codex_controller_url and gemini_available(settings)),
-                "antigravity_available": bool(settings.codex_controller_url and current.antigravity_enabled),
                 "codex_available": settings.codex_enabled,
                 "openai_compatible_available": bool(settings.codex_controller_url and current.openai_compatible_enabled),
                 "openai_compatible_label": current.openai_compatible_label,

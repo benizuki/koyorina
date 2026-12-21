@@ -1,4 +1,4 @@
-"""システム設定の Antigravity と OpenAI 互換 API。環境の設定より優先し、キーは暗号化して持つ。"""
+"""システム設定の OpenAI 互換 API。環境の設定より優先し、キーは暗号化して持つ。"""
 import asyncio
 import json
 from uuid import UUID
@@ -11,8 +11,6 @@ from backend.domain import system_llm
 from backend.tests.test_system_gemini import Env, controller_settings
 from backend.tests.test_tenant_ai import KEY
 
-ANTIGRAVITY = {"enabled": True, "model": "gemini-3.8-flash", "agent": "antigravity-preview-09-2026",
-               "max_total_tokens": 60000, "api_key": "AIza-antigravity-only"}
 COMPATIBLE = {"enabled": True, "label": "社内LLM", "base_url": "https://llm.example.com/v1",
               "model": "qwen-coder", "api_key": "sk-compatible-only"}
 
@@ -33,7 +31,6 @@ def test_the_openai_compatible_endpoint_is_checked(change):
 
 def test_disabling_needs_nothing_else():
     assert system_llm.OpenAICompatibleInput(enabled=False).enabled is False
-    assert system_llm.AntigravityInput(enabled=False).enabled is False
 
 
 def test_keys_are_sealed_kept_and_required_where_needed():
@@ -44,23 +41,19 @@ def test_keys_are_sealed_kept_and_required_where_needed():
     assert kept["api_key_encrypted"] == value["api_key_encrypted"]
     with pytest.raises(Exception, match="APIキー"):
         saved(system_llm.OPENAI_COMPATIBLE, {**COMPATIBLE, "api_key": None})
-    # Antigravity はキーを入れなくてもよい（環境のキーを使う）。
-    assert saved(system_llm.ANTIGRAVITY, {**ANTIGRAVITY, "api_key": None})["api_key_encrypted"] is None
 
 
 def test_the_main_app_sees_the_saved_choices_over_the_environment():
-    state = {"antigravity": None, "openai_compatible": None}
+    state = {"openai_compatible": None}
     gemini_client.use_system_settings(lambda: dict(state))
     try:
-        env = Env(antigravity_enabled=False, antigravity_model="env-model", openai_compatible_enabled=True,
+        env = Env(openai_compatible_enabled=True,
                   openai_compatible_label="環境のLLM", openai_compatible_base_url="https://env.example.com",
                   openai_compatible_model="env", openai_compatible_api_key=SecretStr("env-key"))
         assert gemini_client.effective(env).openai_compatible_label == "環境のLLM"
-        state["antigravity"] = saved(system_llm.ANTIGRAVITY, ANTIGRAVITY)
         state["openai_compatible"] = saved(system_llm.OPENAI_COMPATIBLE, {"enabled": False})
         gemini_client.refresh_system_settings()
         current = gemini_client.effective(env)
-        assert current.antigravity_enabled is True and current.antigravity_model == "gemini-3.8-flash"
         assert current.openai_compatible_enabled is False
     finally:
         gemini_client.use_system_settings(None)
@@ -79,27 +72,20 @@ def run_effective(values):
     return asyncio.run(provisioner.effective())
 
 
-def test_agents_get_the_saved_antigravity_and_openai_compatible():
-    from backend.worker.controller import SystemAntigravityInput, SystemOpenAICompatibleInput, resources
-    antigravity = SystemAntigravityInput(**system_llm.agent_payload(
-        system_llm.ANTIGRAVITY, saved(system_llm.ANTIGRAVITY, ANTIGRAVITY), KEY))
+def test_agents_get_the_saved_openai_compatible():
+    from backend.worker.controller import SystemOpenAICompatibleInput, resources
     compatible = SystemOpenAICompatibleInput(**system_llm.agent_payload(
         system_llm.OPENAI_COMPATIBLE, saved(system_llm.OPENAI_COMPATIBLE, COMPATIBLE), KEY))
-    assert antigravity.api_key.get_secret_value() == "AIza-antigravity-only"
     assert compatible.api_key.get_secret_value() == "sk-compatible-only"
 
     def stored(payload):
         data = {k: str(v).lower() if isinstance(v, bool) else str(v)
                 for k, v in payload.model_dump(exclude={"api_key"}).items()}
         return {**data, "has_key": "true"}
-    settings, _ = run_effective({"system-antigravity": stored(antigravity),
-                                 "system-openai-compatible": stored(compatible)})
-    assert settings.antigravity_enabled and settings.antigravity_max_total_tokens == 60000
+    settings, _ = run_effective({"system-openai-compatible": stored(compatible)})
     assert settings.openai_compatible_enabled and settings.openai_compatible_model == "qwen-coder"
     pod = resources(UUID(int=1), settings, "shared")["pods"]["spec"]
     env = {item["name"]: item for item in pod["containers"][0]["env"]}
-    # Antigravity 専用のキーは別の変数で渡す。Gemini の経路のキーと取り合わない。
-    assert env["AGENT_ANTIGRAVITY_API_KEY"]["valueFrom"]["secretKeyRef"]["name"] == "koyorina-system-antigravity"
     assert env["AGENT_OPENAI_COMPATIBLE_API_KEY"]["valueFrom"]["secretKeyRef"]["name"] == \
         "koyorina-system-openai-compatible"
     assert env["AGENT_OPENAI_COMPATIBLE_BASE_URL"]["value"] == "https://llm.example.com/v1"
@@ -139,8 +125,8 @@ def test_only_administrators_change_them(context):
     from backend.tests.test_api import login
     client, _ = context
     login(client, "bob@example.com")
-    assert client.get("/api/system/llm/antigravity").status_code == 403
-    assert client.put("/api/system/llm/antigravity", json={"enabled": False}).status_code == 403
+    assert client.get("/api/system/llm/openai-compatible").status_code == 403
+    assert client.put("/api/system/llm/openai-compatible", json={"enabled": False}).status_code == 403
 
 
 from backend.tests.test_api import context  # noqa: E402,F401

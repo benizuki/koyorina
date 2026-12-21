@@ -41,7 +41,7 @@ class Settings(BaseSettings):
     codex_enabled: bool = True
     # モデル選択肢の初期選択。無効・未接続のprovider（例: Codex未接続時にcodexのまま）
     # を指定した場合は、選択肢の並び順（Codexが先頭）へ黙って戻る。
-    default_generator: Literal["codex", "gemini", "antigravity", "openai_compatible", "claude"] = "codex"
+    default_generator: Literal["codex", "gemini", "openai_compatible", "claude"] = "codex"
     pdf_extraction_enabled: bool = False
     # 公開サービスで開けておくと危ない口。既定は閉じ、使う環境でだけ明示して開ける。
     # プレビューの中で任意のコマンドを実行する調査用の口（実行管理のコマンド）。
@@ -95,9 +95,6 @@ class Settings(BaseSettings):
     tenant_secret_key: SecretStr = SecretStr("")
     # 選択肢に出すGeminiのモデル。公開一覧APIは最新版を含まないため設定で持つ。
     gemini_models: str = "gemini-3.8-flash,gemini-3.5-flash"
-    # AntigravityはGeminiのVertex/Developer選択とは独立したRemote Sandbox経路。
-    antigravity_enabled: bool = False
-    antigravity_model: str = "gemini-3.8-flash"
     openai_compatible_enabled: bool = False
     openai_compatible_model: str = ""
     openai_compatible_base_url: str = ""

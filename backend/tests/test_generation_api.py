@@ -453,7 +453,7 @@ def test_codex_auth_routes_require_invitation_and_csrf(context):
     assert client.post("/api/codex/login", json={}, headers={"Origin": "https://evil.test"}).status_code == 403
 
 
-PROVIDERS = ("codex", "gemini", "antigravity", "openai_compatible", "claude")
+PROVIDERS = ("codex", "gemini", "openai_compatible", "claude")
 
 
 def test_runtime_bar_requires_login_and_returns_every_provider(context, monkeypatch):
@@ -639,21 +639,10 @@ def test_default_generator_falls_back_when_the_provider_is_unavailable(context, 
     """設定した既定providerが使えない(未接続・未設定)なら、並び順どおりに戻る。"""
     client, _ = context
     approved(client)
-    client.app.state.settings.antigravity_enabled = False
-    client.app.state.settings.default_generator = "antigravity"
+    client.app.state.settings.claude_enabled = False
+    client.app.state.settings.default_generator = "claude"
     models = client.get("/api/codex/models").json()["models"]
-    assert not any(model["provider"] == "antigravity" for model in models)
-
-
-def test_antigravity_model_choice_has_a_unique_id_and_dispatches_remote_provider(context, controller_mock):
-    client, _ = context
-    path = approved(client)
-    client.app.state.settings.antigravity_enabled = True
-    client.app.state.settings.antigravity_model = "gemini-3.8-flash"
-    models = client.get("/api/codex/models").json()["models"]
-    option = next(model for model in models if model["provider"] == "antigravity")
-    assert option["id"] == "antigravity-gemini-3.8-flash"
-    assert option["label"] == "gemini-3.8-flash（Antigravity）"
+    assert not any(model["provider"] == "claude" for model in models)
 
 
 def test_running_generation_can_be_stopped(context, controller_mock, monkeypatch):
@@ -992,3 +981,46 @@ def test_invalid_inline_attachments_never_start_a_job(offline_context, controlle
         assert client.post(path + "/generate", json={"attachments": uploads}).status_code == 422
     assert not any(route == "/jobs/start" for _, _, route, _ in controller_mock["calls"])
     assert client.get(path + "/jobs").json() == []
+
+
+def test_legacy_google_settings_and_history_use_gemini_for_followups(offline_context, controller_mock):
+    from importlib import import_module
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+    from backend.core.db import Project, SystemSetting, TenantLlmSetting
+
+    client, _ = offline_context
+    path = approved(client, "owner@example.com")
+    controller_mock["job_status"] = "generated"
+    first = client.post(path + "/generate", json={"provider": "gemini"}).json()
+    sessions = client.app.state.sessions
+    old = "antigravity"
+    with sessions.begin() as db:
+        job = db.get(GenerationJob, first["id"])
+        job.provider, job.source_type, job.status = old, "managed_" + old, "generated"
+        tenant = db.get(Project, job.project_id).tenant_id
+        db.add(SystemSetting(key=old, value={"enabled": True}))
+        db.add(SystemSetting(key="generation_roles", value={"roles": {
+            "coder": {"provider": old, "model": "gemini-3.8-flash"},
+            "reviewer": {"provider": "claude", "model": "claude-sonnet-5"},
+            "pricing": {"rates": {old + ":gemini-3.8-flash": 1}}}}))
+        db.add(TenantLlmSetting(tenant_id=tenant, kind=old, value={"enabled": True}))
+        db.add(TenantLlmSetting(tenant_id=tenant, kind="default_provider", value={"provider": old}))
+        db.add(TenantLlmSetting(tenant_id=tenant, kind="gemini", value={"disabled": True}))
+    with sessions.begin() as db:
+        with Operations.context(MigrationContext.configure(db.connection())):
+            import_module("backend.migrations.versions.0019_gemini_generation").upgrade()
+    with sessions.begin() as db:
+        assert db.get(SystemSetting, old) is None and db.get(TenantLlmSetting, (tenant, old)) is None
+        roles = db.get(SystemSetting, "generation_roles").value["roles"]
+        assert roles["coder"]["provider"] == "gemini" and roles["reviewer"]["provider"] == "claude"
+        assert roles["pricing"]["rates"] == {"gemini:gemini-3.8-flash": 1}
+        assert db.get(GenerationJob, first["id"]).provider == old
+        for kind, value in [("default_provider", {"provider": "gemini"}), ("gemini", {"disabled": True})]:
+            row = db.get(TenantLlmSetting, (tenant, kind))
+            assert row.value == value
+            db.delete(row)
+    assert client.post(path + "/generate", json={"provider": old}).status_code == 422
+    response = client.post(path + "/messages", json={"text": "続きを作成"})
+    assert response.status_code == 202, response.text
+    assert response.json()["provider"] == "gemini"

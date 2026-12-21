@@ -214,7 +214,7 @@ def test_gemini_is_not_told_about_skills_in_its_system_instruction():
     """
     from pathlib import Path as FilePath
     source = (FilePath(__file__).resolve().parents[1]
-              / "worker" / "antigravity_sdk_agent.py").read_text(encoding="utf-8")
+              / "worker" / "gemini_generation.py").read_text(encoding="utf-8")
     assert "conventions(with_skills=False)" in source
     assert "system_instruction=conventions()" not in source
 

@@ -50,7 +50,7 @@ async def controller_system(settings, method, path, body=None, timeout=420):
     tenant_settings = re.fullmatch(r"/settings/tenants/[0-9a-f-]{36}/llm", path)
     if not settings.codex_controller_url or (not tenant_settings and path not in {
             "/migrations", "/migrations/cleanup", "/migrations/legacy-claim",
-            "/support/revoke", "/settings/gemini", "/settings/antigravity",
+            "/support/revoke", "/settings/gemini",
             "/settings/openai-compatible", "/settings/claude", "/settings/codex"}):
         raise HTTPException(503, "AppGenの実行環境が未設定です。")
     try:

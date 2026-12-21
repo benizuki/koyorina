@@ -49,7 +49,6 @@ def review_providers(settings, user):
         "codex": settings.codex_enabled and user.codex_enabled,
         "claude": settings.claude_enabled,
         "openai_compatible": settings.openai_compatible_enabled,
-        "antigravity": settings.antigravity_enabled,
     }
     return [name for name, available in enabled.items() if available]
 
@@ -151,7 +150,7 @@ async def model_choices(settings, uid, tenant, provider):
         efforts = {item["id"]: item["efforts"] for item in claude_options(default, settings.claude_backend)}
         choices = list(efforts)
     else:
-        default = settings.antigravity_model if provider == "antigravity" else settings.openai_compatible_model
+        default = settings.openai_compatible_model
         choices = []
     names = list(dict.fromkeys(name for name in [default, *choices] if name))
     if provider == "gemini":
@@ -375,7 +374,14 @@ async def apply(project_id: UUID, payload: Selection, request: Request, db: Sess
     try:
         spec = spec_review.revised_spec(project, [changes[i] for i in indices])
     except ValidationError as exc:
-        raise HTTPException(422, "選択した変更を反映できません。" + exc.errors()[0]["msg"]) from None
+        error = exc.errors()[0]
+        message = error["msg"].removeprefix("Value error, ")
+        if not error["loc"] and (project.creation_profile or {}).get("mode") != "prompt" and any(
+            changes[i]["kind"] == "table" and (changes[i]["before"] or {}).get("kind") == "record"
+            and (changes[i]["after"] or {}).get("kind") != "record" for i in indices
+        ):
+            message += "帳票・業務テーブルの削除や種別変更を選択から外して再度お試しください。"
+        raise HTTPException(422, "選択した変更を反映できません。" + message) from None
     archive_spec(db, project)
     keys = {changes[i]["kind"] for i in indices}
     updates = spec.model_dump()

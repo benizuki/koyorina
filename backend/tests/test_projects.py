@@ -232,3 +232,13 @@ def test_disabled_drive_manual_fallback_and_legacy_source():
         ProjectInput(**INPUT, creation_profile=profile | {"file_source": "invalid"})
     other = ProjectInput(**INPUT, creation_profile={"app_pattern": "data_management", "file_source": "smb"})
     assert other.creation_profile.file_source is None
+
+
+def test_only_prompt_mode_accepts_master_only_tables():
+    master = {"kind": "master", "name": "商品", "fields": [{"name": "名称"}]}
+    for profile in (None, {"mode": "guided", "app_pattern": "data_management"}):
+        with pytest.raises(ValidationError, match="帳票・業務テーブル"):
+            ProjectInput(**INPUT, creation_profile=profile, tables=[master])
+    prompt = {"mode": "prompt", "app_pattern": "data_management"}
+    with pytest.raises(ValidationError, match="テーブル名が重複"):
+        ProjectInput(**INPUT, creation_profile=prompt, generation_prompt="商品を管理する", tables=[master, master])

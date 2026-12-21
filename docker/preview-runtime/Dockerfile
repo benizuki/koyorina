@@ -6,7 +6,7 @@ RUN npm install --global --no-audit --no-fund npm@12.2.3 && npm cache clean --fo
 
 
 # uv の版は固定する。本体の Dockerfile と揃える。
-FROM ghcr.io/astral-sh/uv:0.13.13 AS uv
+FROM ghcr.io/astral-sh/uv:0.14.0 AS uv
 FROM python:3.14-alpine
 
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
@@ -25,9 +25,11 @@ COPY --from=node /usr/local/lib/node_modules /usr/local/lib/node_modules
 RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
  && ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx
 
- # 前段（画面の配信とアプリへの転送）はイメージ側に持つ。生成コードの実装に依存させない。
+COPY requirements.txt /opt/preview/requirements.txt
+
+# 前段（画面の配信とアプリへの転送）はイメージ側に持つ。生成コードの実装に依存させない。
 RUN uv venv --quiet /opt/preview/venv \
- && uv pip install --quiet --no-cache --compile-bytecode --python /opt/preview/venv/bin/python "uvicorn[standard]" httpx
+ && uv pip install --quiet --no-cache --compile-bytecode --python /opt/preview/venv/bin/python -c /opt/preview/requirements.txt "uvicorn[standard]" httpx
 
 COPY front.py /opt/preview/front.py
 COPY entrypoint.sh /usr/local/bin/preview-entrypoint

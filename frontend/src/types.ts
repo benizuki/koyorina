@@ -41,7 +41,7 @@ export interface AiUsageProject {
   input_tokens: number; output_tokens: number; total_tokens: number; tokenized_requests: number; duration_seconds: number
 }
 export interface AiUsageProviderRow {
-  provider: 'codex' | 'gemini' | 'antigravity' | 'openai_compatible' | 'claude'; requests: number; succeeded: number; failed: number
+  provider: 'codex' | 'gemini' | 'openai_compatible' | 'claude'; requests: number; succeeded: number; failed: number
   input_tokens: number; output_tokens: number; cached_tokens: number; total_tokens: number
   tokenized_requests: number; duration_seconds: number
 }
@@ -143,10 +143,10 @@ export interface GeminiModelCandidate {
   // 選べる思考レベル。対応表に無いモデルは空（思考レベルを選ばせない）。
   thinking_levels: string[]
 }
-/** システム設定の Antigravity／OpenAI互換API。saved=false はまだ保存しておらず、環境の設定を使っている。 */
+/** システム設定の OpenAI互換API。saved=false はまだ保存しておらず、環境の設定を使っている。 */
 export interface SystemLlm {
   enabled: boolean; saved: boolean; api_key_configured: boolean; secrets_available: boolean
-  model?: string; agent?: string; max_total_tokens?: number; label?: string; base_url?: string
+  model?: string; label?: string; base_url?: string
   // Claude だけ。api_key=Anthropic の APIキー / vertex=Claude on Vertex AI。
   backend?: 'api_key' | 'vertex'; gcp_project?: string; location?: string
   environment: { enabled: boolean; model: string; label?: string; base_url?: string; backend?: string }
@@ -156,9 +156,9 @@ export interface SystemLlm {
 export type TenantLlmMode = 'system' | 'tenant' | 'disabled'
 export interface TenantLlmState<T> { kind: string; mode: TenantLlmMode; settings: T | null; system: T
   agents_synced?: boolean | null }
-export type AIProvider = 'codex' | 'gemini' | 'antigravity' | 'openai_compatible' | 'claude'
+export type AIProvider = 'codex' | 'gemini' | 'openai_compatible' | 'claude'
 export interface TenantLlmSettings { default_provider: AIProvider | null; gemini: TenantLlmState<SystemGemini>
-  antigravity: TenantLlmState<SystemLlm>; openai_compatible: TenantLlmState<SystemLlm>
+  openai_compatible: TenantLlmState<SystemLlm>
   claude: TenantLlmState<SystemLlm>; codex: TenantLlmState<SystemLlm> }
 export interface SystemWorkloadIdentity { app_subject: string; agent_subject: string; issuer: string; jwks: unknown }
 /** GCP側で信頼を登録するための値。秘密ではない。 */
@@ -180,7 +180,7 @@ export interface Project extends ProjectInput {
   generation_prompt: string
   specification: { screens: string[]; stack: string; preview: string; production: string; storage: string; creation_profile?: CreationProfile | null }
 }
-export interface Config { app_display_name?: string; auth_mode: 'google' | 'dev-bypass'; google_client_id: string; generation_ready: boolean; codex_available: boolean; gemini_available: boolean; antigravity_available: boolean; openai_compatible_available: boolean; claude_available?: boolean; openai_compatible_label: string; pdf_extraction_enabled: boolean; preview_enabled: boolean
+export interface Config { app_display_name?: string; auth_mode: 'google' | 'dev-bypass'; google_client_id: string; generation_ready: boolean; codex_available: boolean; gemini_available: boolean; openai_compatible_available: boolean; claude_available?: boolean; openai_compatible_label: string; pdf_extraction_enabled: boolean; preview_enabled: boolean
   // 公開サービスでは閉じておく口。サーバーの設定で有効なときだけ画面に出す。
   preview_shell_enabled: boolean; local_codex_enabled: boolean }
 export interface ExtractedFields { fields: FieldSpec[]; warnings: string[] }
@@ -201,7 +201,7 @@ export type GeneratorRuntimeState = 'running' | 'starting' | 'stopped' | 'error'
 export interface GeneratorRuntime {
   state: GeneratorRuntimeState; pods: number; running: number; starting: number; errors: number
 }
-export interface GeneratorRuntimes { codex: GeneratorRuntime; gemini: GeneratorRuntime; antigravity: GeneratorRuntime; openai_compatible: GeneratorRuntime
+export interface GeneratorRuntimes { codex: GeneratorRuntime; gemini: GeneratorRuntime; openai_compatible: GeneratorRuntime
   claude: GeneratorRuntime }
 export interface InterviewQuestionOption { label: string; description: string }
 export interface InterviewQuestion { id: string; header: string; question: string; options: InterviewQuestionOption[]; is_other?: boolean }
@@ -268,7 +268,7 @@ export interface GenerationJob {
   error: string | null; created_at: string; updated_at: string; source_type: 'managed_codex' | 'local_codex' | 'imported_archive'
   // 生成AIの最後の報告（Markdown、伏せ字済み）と、今回見送った機能。
   summary?: string | null; next_steps?: string[]
-  provider: 'codex' | 'gemini' | 'antigravity' | 'openai_compatible' | 'claude' | null; model: string | null; effort: string | null
+  provider: 'codex' | 'gemini' | 'openai_compatible' | 'claude' | null; model: string | null; effort: string | null
   usage: { input_tokens: number | null; output_tokens: number | null; cached_tokens: number | null; total_tokens: number | null }
   // 実行環境へ届かず状態を確かめられなかったときだけ真。失敗ではない。
   unconfirmed?: boolean; unconfirmed_reason?: string

@@ -1,4 +1,4 @@
-"""システム設定。本体と生成エージェントが使う生成AI（Gemini・Antigravity・OpenAI互換API）を画面から変える。
+"""システム設定。本体と生成エージェントが使う生成AI（Gemini・OpenAI互換API）を画面から変える。
 
 保存すると、本体は次の呼び出しから新しい設定を使う（gemini_client のキャッシュを捨てる）。
 生成エージェントへは codex-controller へ送り、次に作る Pod から効く。
@@ -244,8 +244,8 @@ async def gemini_identity(request: Request):
     return await run_in_threadpool(read)
 
 
-# Antigravity と OpenAI 互換 API。URL の綴りと、保存する鍵・controller の送り先を対応させる。
-LLM_PATHS = {"antigravity": system_llm.ANTIGRAVITY, "openai-compatible": system_llm.OPENAI_COMPATIBLE,
+# OpenAI 互換 API。URL の綴りと、保存する鍵・controller の送り先を対応させる。
+LLM_PATHS = {"openai-compatible": system_llm.OPENAI_COMPATIBLE,
              "claude": system_llm.CLAUDE, "codex": system_llm.CODEX}
 
 
@@ -288,7 +288,6 @@ async def llm_update(name: str, payload: dict, request: Request):
 
             try:
                 # OpenAI 互換 API はキーが要る（Claude は APIキーの方式のとき）。
-                # Antigravity は未入力なら環境のキーを使う。
                 row.value = system_llm.apply(row.value, parsed, secret_key(settings),
                                              key_required=tenant_llm.key_required(kind, parsed))
             except tenant_ai.TenantAiError as exc:

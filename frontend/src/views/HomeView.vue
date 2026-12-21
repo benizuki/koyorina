@@ -212,16 +212,15 @@ function scheduleWorkspaceRetry() {
   clearTimeout(workspaceRetryTimer)
   workspaceRetryTimer = setTimeout(() => { if (user.value && error.value) void retryWorkspace() }, 5000)
 }
-type Provider = 'codex' | 'gemini' | 'antigravity' | 'openai_compatible' | 'claude'
+type Provider = 'codex' | 'gemini' | 'openai_compatible' | 'claude'
 const runtimeLabel = (name: Provider) =>
-  name === 'codex' ? 'Codex' : name === 'gemini' ? 'Gemini' : name === 'antigravity' ? 'Antigravity'
+  name === 'codex' ? 'Codex' : name === 'gemini' ? 'Gemini'
     : name === 'claude' ? 'Claude' : (config.value?.openai_compatible_label || 'OpenAI互換API')
-const runtimeProviders = computed(() => (['codex', 'gemini', 'antigravity', 'openai_compatible', 'claude'] as const)
+const runtimeProviders = computed(() => (['codex', 'gemini', 'openai_compatible', 'claude'] as const)
   .filter(provider => {
     if (runtimes.value?.[provider]) return runtimes.value[provider].state !== 'unavailable'
     if (provider === 'codex') return config.value?.codex_available !== false && user.value?.can_use_codex === true
     if (provider === 'gemini') return config.value?.gemini_available === true
-    if (provider === 'antigravity') return config.value?.antigravity_available === true
     if (provider === 'claude') return config.value?.claude_available === true
     return config.value?.openai_compatible_available === true
   }))

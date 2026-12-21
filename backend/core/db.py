@@ -49,7 +49,7 @@ class SystemSetting(Base):
 
 
 class TenantLlmSetting(Base):
-    """テナントの生成AI（生成に使う Gemini・Antigravity・OpenAI互換・Claude）。
+    """テナントの生成AI（生成に使う Gemini・OpenAI互換・Claude）。
 
     値の形はシステム設定（SystemSetting）と同じ。キーは暗号化して入る。
     行が無い種類はシステムの既定を使う。{"disabled": true} はそのテナントでは使わせない。

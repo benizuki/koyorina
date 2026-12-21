@@ -98,7 +98,7 @@ def serve():
 
 
 def browser(tmp, env):
-    binary = shutil.which("chromium") or shutil.which("chromium-browser")
+    binary = shutil.which("chromium-headless-shell") or shutil.which("chromium") or shutil.which("chromium-browser")
     if not binary:
         return UNAVAILABLE
     result = subprocess.run([binary, "--headless", "--disable-gpu", "--disable-dev-shm-usage",

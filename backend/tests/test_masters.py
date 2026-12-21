@@ -77,7 +77,6 @@ def test_administrator_can_control_codex_and_view_ai_usage(context):
     assert row["total_tokens"] == 120 and row["codex_enabled"] is False
     provider = next(item for item in usage["providers"] if item["provider"] == "gemini")
     assert provider["requests"] == 1 and provider["total_tokens"] == 120
-    assert next(item for item in usage["providers"] if item["provider"] == "antigravity")["requests"] == 0
     assert usage["totals"]["duration_seconds"] == 75
     assert usage["projects"] == [{"project_id": project.id, "project_name": "利用量確認",
         "requests": 1, "failed": 0, "input_tokens": 100, "output_tokens": 20,

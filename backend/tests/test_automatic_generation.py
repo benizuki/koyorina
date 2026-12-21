@@ -5,7 +5,7 @@ from uuid import uuid4
 
 import pytest
 
-from backend.domain.multi_model import Findings, Roles, Selection
+from backend.domain.multi_model import Findings, Roles, Selection, automatic_effort
 from backend.tests.test_admin_project_view import context, login
 from backend.tests.test_codex_generation import BUNDLE, INPUT, settings
 from backend.tests.test_generation_api import controller_mock
@@ -76,7 +76,7 @@ def test_automatic_generation(tmp_path, monkeypatch, case):
         source_bundle=BUNDLE, instruction="検索を追加", generator="claude", model=CODER["model"],
         mode="auto", automatic=AUTO, reviewer=REVIEWER, pricing=pricing,
         effort="high" if case == "pinned" else "",
-        effort_options={"gemini:gemini-helium": ["low", "high"], "claude:" + CODER["model"]: ["high", "max"]})
+        effort_options={"gemini:gemini-helium": ["low", "high"], "claude:" + CODER["model"]: ["low", "medium", "high", "max"]})
     agent.project_path(payload.project_id).mkdir(parents=True)
     calls, levels = [], []
     counts = {"input_tokens": 100, "output_tokens": 50, "total_tokens": 150}
@@ -122,10 +122,32 @@ def test_automatic_generation(tmp_path, monkeypatch, case):
         return
     assert result["status"] == "generated"
     selected = case in {"selected", "pinned", "unsupported"}
-    expected = {"selected": "low", "pinned": "high"}.get(case, "")
-    assert levels == ["", expected, "max" if selected else ""]
+    expected = "high" if case == "pinned" else "low"
+    assert levels == ["", expected, "low" if selected else ""]
     assert result["checks"]["selection"]["efforts"].get("coder", "") == expected
     coder, reviewer = (FLASH, CODER) if selected else (CODER, REVIEWER)
     assert calls == [REVIEWER["model"], coder["model"], reviewer["model"]]
     assert result["checks"]["selection"]["coder"] == coder
     assert result["checks"]["selection"]["reason"] == ("ui" if selected else None)
+
+
+def test_automatic_effort_is_independent_per_role():
+    decision = Selection(coder=0, reviewer=1, reason="security", coder_effort="high",
+                         reviewer_effort="high", planner_effort="medium", security_effort="ultra",
+                         high_exceptions=[{"role": "coder", "reason": "access_control"}])
+    supported = ["minimal", "low", "medium", "high", "ultra"]
+    assert automatic_effort("coder", supported, decision) == "high"
+    assert automatic_effort("planner", supported, decision) == "medium"
+    for role in ("reviewer", "security", "tester"):
+        assert automatic_effort(role, supported, decision) == "low"
+
+
+@pytest.mark.parametrize(("supported", "expected"), [
+    (["high", "medium", "minimal", "low"], "low"),
+    (["minimal", "medium"], "minimal"),
+    (["medium", "high"], "medium"),
+    (["high", "max"], None),
+    ([], None),
+])
+def test_automatic_effort_fallback(supported, expected):
+    assert automatic_effort("coder", supported, None) == expected

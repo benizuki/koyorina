@@ -1,6 +1,6 @@
 """Claude でのコード生成。Claude Agent SDK を生成エージェントの Pod の中で動かす。
 
-Gemini（antigravity_sdk_agent）と同じ考え方にする。
+Geminiと同じ考え方にする。
 - 組み込みの道具（Bash・Read・Write・Edit・Web など）はすべて止める（tools=[]）。
 - ファイルの読み書きは Koyorina の道具（workspace_tools。作業場所の外へは届かない）だけを、
   SDK の自前 MCP サーバーとして渡す。コマンドは実行させない。

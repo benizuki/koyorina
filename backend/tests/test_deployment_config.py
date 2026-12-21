@@ -84,14 +84,17 @@ def test_preview_runtime_installs_google_requests_transport_for_every_app():
     path = ROOT / "docker/preview-runtime/entrypoint.sh"
     script = path.read_text()
     subprocess.run(["sh", "-n", str(path)], check=True)
-    standard = script.index('"google-auth[requests]"')
+    requirements = path.with_name("requirements.txt").read_text()
+    assert "google-auth[requests]==" in requirements
+    standard = script.index("uv pip install --quiet -r /opt/preview/requirements.txt")
     # 生成アプリはuvプロジェクト。依存は pyproject.toml から入れる。
     generated = script.index("uv pip install --quiet -r pyproject.toml")
     assert standard < generated
     # 以前の規約で作られたアプリ（pyproject.toml が無い）も起動できる。
     assert script.index("uv pip install --quiet -r backend/requirements.txt") > generated
     # 既存PVCの古いvenvも一度だけ作り直し、修正済み依存を確実に反映する。
-    assert "preview-python-v4" in script
+    assert "cat /opt/preview/requirements.txt" in script.split("python_digest=", 1)[1].splitlines()[0]
+    assert "npm --version" in script.split("node_digest=", 1)[1].splitlines()[0]
 
 
 def test_preview_health_check_does_not_create_a_false_root_404_log():

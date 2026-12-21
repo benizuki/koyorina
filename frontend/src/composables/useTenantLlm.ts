@@ -80,7 +80,7 @@ export function tenantGemini(tenant: TenantLlm) {
   }
 }
 
-/** Antigravity／OpenAI互換の部品（SystemLlmProvider.vue）から使えるようにする。 */
+/** OpenAI互換の部品（SystemLlmProvider.vue）から使えるようにする。 */
 export function tenantProvider(tenant: TenantLlm, kind: SystemLlmKind | 'codex') {
   const key: Kind = kind === 'openai-compatible' ? 'openai_compatible' : kind
   return {

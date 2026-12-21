@@ -195,8 +195,13 @@ class ProjectInput(BaseModel):
         return {**value, "purpose": purpose[:200]}
 
     @model_validator(mode="after")
-    def fields_unless_prompt(self):
-        if not self.fields and not (self.creation_profile and self.creation_profile.mode == "prompt"):
+    def guided_inputs(self):
+        # 依頼文から作ったアプリでは、コード解析でマスターだけが見つかることもある。
+        if _prompt_mode(self.creation_profile):
+            return self
+        if self.tables and not any(table.kind == "record" for table in self.tables):
+            raise ValueError("帳票・業務テーブルを1つ以上登録してください。")
+        if not self.fields:
             raise ValueError("入力項目を1つ以上登録してください。")
         return self
 
@@ -214,8 +219,6 @@ class ProjectInput(BaseModel):
         names = [table.name.casefold() for table in tables]
         if len(names) != len(set(names)):
             raise ValueError("テーブル名が重複しています。")
-        if tables and not any(table.kind == "record" for table in tables):
-            raise ValueError("帳票・業務テーブルを1つ以上登録してください。")
         if sum(len(table.fields) for table in tables) > 100:
             raise ValueError("全テーブルの項目数は100件までです。")
         return tables
