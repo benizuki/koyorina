@@ -14,7 +14,7 @@ from urllib.parse import urlsplit
 from backend.domain.toolchain import (INSTALL_TIMEOUT, VERIFY_TIMEOUT, Step, argv_for,
                                       failure_detail, failure_summary, install_steps,
                                       SANDBOX_PROBE, SANDBOX_PROBE_TIMEOUT, inventory_steps,
-                                      missing_tooling, sandbox_unavailable, verification_steps)
+                                      missing_tooling, sandbox_unavailable, success_summary, verification_steps)
 
 logger = logging.getLogger("uvicorn.error")
 # 出力は受け取るが、際限なく溜めない。失敗の理由は末尾に出る。
@@ -31,7 +31,7 @@ def _step_report(step: Step) -> str:
         command = "vue-tsc --noEmit"
     elif command == "pytest":
         command = "pytest"
-    return f"{step.label}（{command}、最大{step.timeout}秒）"
+    return f"{step.label.rstrip('。')}（{command}、最大{step.timeout}秒）。"
 
 
 async def _run(workspace: Path, step: Step, environment: dict, timeout: int, writable=(), *, input_bytes=None):
@@ -172,9 +172,9 @@ async def verify(workspace: Path, report=None, cache: Path | None = None) -> lis
         if code:
             problems.append(failure_detail(step, code, output))
             if report:
-                report(f"{failure_summary(step)}（経過 {elapsed:.1f}秒）", failed=True, check=key)
+                report(f"{failure_summary(step).rstrip('。')}（経過 {elapsed:.1f}秒）。", failed=True, check=key)
         elif report:
-            report(f"{step.label}が完了しました（経過 {elapsed:.1f}秒）。", check=key)
+            report(f"{success_summary(step).rstrip('。')}（経過 {elapsed:.1f}秒）。", check=key)
     return problems
 
 

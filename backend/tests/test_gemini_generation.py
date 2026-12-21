@@ -209,6 +209,35 @@ def write(path):
 DONE = reply({"text": "作成しました。"})
 
 
+@pytest.mark.parametrize("first_limit, attempts", [(5, 1), (0.05, 2)])
+def test_first_response_has_its_own_limit(tmp_path, monkeypatch, first_limit, attempts):
+    from types import SimpleNamespace
+    from backend.worker import gemini_generation
+
+    monkeypatch.setattr(gemini_agent, "SERVER_RETRY_DELAYS", (0,))
+    monkeypatch.setattr(gemini_generation, "FIRST_RESPONSE_SECONDS", first_limit)
+    monkeypatch.setattr(gemini_generation, "IDLE_SECONDS", 0.05)
+    count = 0
+
+    async def stream(**kwargs):
+        nonlocal count
+        count += 1
+
+        async def chunks():
+            await asyncio.sleep(0.2)
+            yield types.GenerateContentResponse.model_validate(DONE)
+        return chunks()
+
+    client = SimpleNamespace(models=SimpleNamespace(generate_content_stream=stream))
+    turn = gemini_generation.generate(client, "model", [], None, Progress(tmp_path, "job"), 1, {})
+    if attempts == 1:
+        assert asyncio.run(turn).parts[0].text == "作成しました。"
+    else:
+        with pytest.raises(TimeoutError, match="0.05秒間"):
+            asyncio.run(turn)
+    assert count == attempts
+
+
 def test_temporary_failures_do_not_discard_the_turn(tmp_path, monkeypatch):
     import httpx
     from google.genai.errors import ClientError, ServerError

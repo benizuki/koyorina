@@ -201,7 +201,15 @@
   （画面側は導入の一覧だけが頼りで、足りないぶんを基盤が補うことはしない）。
   プレビューはこの初回ビルドの完了を待って「準備完了」と表示する。
   `frontend/dist` は作らない・含めない。基盤がソースからビルドする。
-- フロントエンド依存は Vue 3、Vuetify 4、vue-router 5、vue-tsc 3、TypeScript 6 を初期値とする。
+- フロントエンド依存は Vue 3、Vuetify 4、vue-router 5、Vite 8、vue-tsc 3、TypeScript 6 を初期値とする。
+  新しく作るアプリの `frontend/package.json` は次の版の範囲から始める。古い版を記憶で書かない
+  （Vite 7 以前にしない。版の組み合わせが合わないと導入に失敗する）。
+  - `dependencies`: `"@mdi/font": "^7.4.47"`、`"vue": "^3.5.47"`、`"vue-router": "^5.7.1"`、
+    `"vuetify": "^4.4.0"`
+  - `devDependencies`: `"@types/node": "^24.19.5"`、`"@vitejs/plugin-vue": "^6.1.1"`、
+    `"typescript": "^6.0.3"`、`"vite": "^8.4.3"`、`"vite-plugin-vuetify": "^2.1.3"`、`"vue-tsc": "^3.4.1"`
+
+  既存アプリの変更では、依頼がない限り動いている版を保つ。
   依存を変更した場合は、その指定で
   `npm run build` を実行し、実際に通ることを確かめる。Koyorinaの公開ビルドも
   `frontend/package.json` の指定で依存を導入し、ビルド結果を記録する。

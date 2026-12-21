@@ -17,11 +17,12 @@ const current = computed(() => {
 })
 const idleSeconds = computed(() => current.value
   ? Math.max(0, Math.floor((now.value - Date.parse(current.value.at)) / 1000)) : 0)
+const duration = (seconds: number) => seconds < 60 ? `${seconds}秒` : `${Math.floor(seconds / 60)}分${seconds % 60}秒`
 const elapsed = computed(() => {
   const start = progress.value.events[0]?.at
   if (!start) return ''
   const seconds = Math.max(0, Math.floor((now.value - new Date(start).getTime()) / 1000))
-  return `${Math.floor(seconds / 60)}分${seconds % 60}秒`
+  return duration(seconds)
 })
 const eventLabel = (kind: string) => kind === 'codex' ? 'AppGen' : kind === 'file' ? 'ファイル変更'
   : kind === 'command' ? 'ローカル検査' : kind === 'plan' ? '作業計画' : 'システム'
@@ -38,7 +39,7 @@ const eventIcon = (kind: string) => kind === 'codex' ? 'mdi-robot-outline' : kin
     <p class="tip my-3">生成中は約2秒ごとに更新します。AppGenの報告、作業計画、ファイル変更、ローカル検査を表示します。同じ作業は1行が状態を変えていきます。コード本文・コマンド出力・内部の思考は表示しません。</p>
     <div v-if="current" class="my-3" role="status">
       <strong>{{ current.message }}</strong>
-      <span v-if="idleSeconds >= 5"> ／ 最終更新から {{ idleSeconds }} 秒</span>
+      <span v-if="idleSeconds >= 5"> ／ 最終更新から{{ duration(idleSeconds) }}</span>
     </div>
     <p v-if="progress.last_response_at" class="my-3">
       応答受信量 {{ received }} ／ 最終受信 {{ time(progress.last_response_at) }}

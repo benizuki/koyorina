@@ -42,6 +42,8 @@ async def invoke(call, tools):
         return {"status": "rejected", "reason": f"The tool failed ({type(exc).__name__}). Try a different approach."}
 
 
+# 返答を始める前に数分考えることがある。最初の断片までは長く待ち、その後の途切れは短く見切る。
+FIRST_RESPONSE_SECONDS = 600
 IDLE_SECONDS = 180
 # 空の応答や壊れたツール呼び出しは、同じ依頼をやり直すと通ることが多い。
 RESPONSE_RETRY_DELAYS = (2, 5)
@@ -70,13 +72,16 @@ async def receive(client, model, contents, config, progress, step, totals):
     received = progress.data["response_bytes"]
     loop = asyncio.get_running_loop()
     next_update = 0
-    progress.record("status", f"Geminiの応答待ち（{step}回目）", key="gemini-stream", state="running")
+    progress.record("status", f"Geminiの応答を待っています（{step}回目）。数分かかることがあります。",
+                    key="gemini-stream", state="running")
+    limit = FIRST_RESPONSE_SECONDS
     try:
-        async with asyncio.timeout(IDLE_SECONDS) as idle:
+        async with asyncio.timeout(limit) as idle:
             stream = await client.models.generate_content_stream(model=model, contents=contents, config=config)
             async for chunk in stream:
                 now = loop.time()
-                idle.reschedule(now + IDLE_SECONDS)
+                limit = IDLE_SECONDS
+                idle.reschedule(now + limit)
                 usage.update(usage_of(chunk.usage_metadata))
                 received += len(chunk.model_dump_json(exclude_none=True, exclude={"sdk_http_response"}).encode())
                 if chunk.prompt_feedback and chunk.prompt_feedback.block_reason:
@@ -90,6 +95,8 @@ async def receive(client, model, contents, config, progress, step, totals):
                     progress.record("status", f"Geminiの応答を受信中（{step}回目）", key="gemini-stream",
                                     state="running", response=True, response_bytes=received)
                     next_update = now + 2
+    except TimeoutError as exc:
+        raise TimeoutError(f"Geminiから{limit}秒間応答がありません") from exc
     finally:
         # ストリームの使用量は累積値。再試行があっても各リクエストで一度だけ加算する。
         usage_meter.charge(usage)
@@ -124,7 +131,7 @@ async def generate(client, model, contents, config, progress, step, totals):
             kind, reason, failure = "response", str(exc), exc
         except (TimeoutError, ConnectionError, httpx.TransportError) as exc:
             kind = "transport"
-            reason = (f"Geminiから{IDLE_SECONDS}秒間応答がありません" if isinstance(exc, TimeoutError)
+            reason = (str(exc) if isinstance(exc, TimeoutError)
                       else "Geminiとの通信が途切れました")
             failure = (TimeoutError(reason) if isinstance(exc, (TimeoutError, httpx.TimeoutException))
                        else gemini_agent.ProviderUnavailable(reason))

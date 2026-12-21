@@ -308,3 +308,18 @@ def test_a_pod_that_cannot_sandbox_is_named_as_such(tmp_path):
     assert "Operation not permitted" in message and "seccomp" in message
     # 手掛かりが無くても、環境の問題だとは言い切る。
     assert "検査を実行できません" in sandbox_unavailable(127, "")
+
+
+def test_step_results_read_as_sentences(tmp_path):
+    from backend.domain.toolchain import failure_summary, install_steps, success_summary, verification_steps
+
+    (tmp_path / "pyproject.toml").write_text("")
+    binaries = tmp_path / "frontend/node_modules/.bin"
+    binaries.mkdir(parents=True)
+    for path in (tmp_path / "frontend/package.json", tmp_path / "frontend/tsconfig.json",
+                 binaries / "vue-tsc", binaries / "vite"):
+        path.write_text("{}")
+    steps = install_steps(tmp_path) + verification_steps(tmp_path)
+    assert len(steps) == 5 and all(step.subject for step in steps)
+    assert failure_summary(steps[2]) == "画面の部品の取得に失敗しました。"
+    assert success_summary(steps[4]) == "画面のビルドが完了しました。"

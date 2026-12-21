@@ -59,6 +59,7 @@ class Step(NamedTuple):
     network: bool = False  # 通信を許すのは取得のときだけ。
     timeout: int = VERIFY_TIMEOUT
     probe: bool = False
+    subject: str = ""  # 結果を伝えるときの名前（「〜が完了しました」「〜に失敗しました」）。
 
 
 def install_steps(workspace: Path) -> list[Step]:
@@ -68,16 +69,18 @@ def install_steps(workspace: Path) -> list[Step]:
         steps.append(Step("Pythonの部品をそろえています。",
                           # 既にあるときは作り直さない。--allow-existing が無いと、
                           # 2回目の導入（依存を足したとき）が必ずここで落ちる。
-                          ["uv", "venv", "--quiet", "--allow-existing", VENV], "", True))
+                          ["uv", "venv", "--quiet", "--allow-existing", VENV], "", True, subject="Python環境の準備"))
         steps.append(Step("Pythonの部品を取得しています。",
                           ["uv", "pip", "install", "--quiet", "--python", f"{VENV}/bin/python",
                            # ソース配布物のビルドは setup.py の実行になる。入れない。
-                           "--only-binary", ":all:", "-r", "pyproject.toml"], "", True, True))
+                           "--only-binary", ":all:", "-r", "pyproject.toml"], "", True, True,
+                          subject="Pythonの部品の取得"))
     if (workspace / FRONTEND / "package.json").is_file():
         steps.append(Step("画面の部品を取得しています。",
                           ["npm", "install", "--ignore-scripts", "--no-package-lock",
                            # package-lock.json は成果物として受け取らない決まりなので作らせない。
-                           "--no-audit", "--no-fund", "--loglevel", "error"], FRONTEND, True, True))
+                           "--no-audit", "--no-fund", "--loglevel", "error"], FRONTEND, True, True,
+                          subject="画面の部品の取得"))
     return steps
 
 
@@ -95,16 +98,16 @@ def verification_steps(workspace: Path) -> list[Step]:
             and ((frontend / "tsconfig.json").is_file()
                  or (frontend / "tsconfig.app.json").is_file())):
         steps.append(Step("画面の型を検査しています。",
-                          ["node_modules/.bin/vue-tsc", "--noEmit"], FRONTEND, True))
+                          ["node_modules/.bin/vue-tsc", "--noEmit"], FRONTEND, True, subject="画面の型検査"))
     if (binaries / "vite").exists():
         steps.append(Step("画面を組み立てて確かめています。",
-                          ["node_modules/.bin/vite", "build"], FRONTEND, True))
+                          ["node_modules/.bin/vite", "build"], FRONTEND, True, subject="画面のビルド"))
     if (workspace / VENV / "bin" / "pytest").exists() and _has_tests(workspace):
         options = ["-o", "pythonpath=."] if (workspace / SCHEMA_TEST).is_file() else []
         steps.append(Step("アプリの試験を実行しています。",
                           [f"{VENV}/bin/pytest", "-q", "-x", "--no-header",
                            "-p", "no:cacheprovider", *options],
-                          "", True, False, PYTEST_TIMEOUT))
+                          "", True, False, PYTEST_TIMEOUT, subject="アプリの試験"))
     return steps
 
 
@@ -259,7 +262,11 @@ def failure_detail(step: Step, returncode: int, output: str) -> str:
 
 def failure_summary(step: Step) -> str:
     """画面へ出す形。利用者はコマンドも英語のログも読まない。"""
-    return step.label.rstrip("。") + "が通りませんでした。"
+    return f"{step.subject or step.label.rstrip('。')}に失敗しました。"
+
+
+def success_summary(step: Step) -> str:
+    return f"{step.subject or step.label.rstrip('。')}が完了しました。"
 
 
 # ---- 実行環境が変わったときの扱い ----------------------------------------------------------

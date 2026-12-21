@@ -975,7 +975,7 @@ code, tests or README yet.
 2. `frontend/package.json` with every npm package the screens will need, and a `build`
    script that runs `vite build`. Start from the version ranges in
    `.agents/skills/vue-vuetify-frontend/assets/package.json` (Vuetify 4, vue-router 5,
-   vue-tsc 3, TypeScript 6); do not fall back to Vuetify 3.
+   Vite 8, vue-tsc 3, TypeScript 6); do not fall back to Vuetify 3 or Vite 7.
 3. `frontend/tsconfig.json` for the TypeScript project. If the build script runs
    `vue-tsc --noEmit`, this file is mandatory; use a valid JSONC TypeScript configuration.
 

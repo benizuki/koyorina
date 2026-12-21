@@ -209,3 +209,16 @@ def test_generated_apps_can_switch_palette_like_app_forge():
     toggle = files["frontend/src/components/ThemeToggle.vue"]
     assert "grid-template-columns: 1fr 1fr" in toggle
     assert "PALETTES" in toggle
+
+
+def test_frontend_versions_match_the_skill_template():
+    """スキルを読めない生成元（Geminiなど）にも、雛形と同じ版を規約で伝える。"""
+    import json
+    from pathlib import Path
+
+    template = Path(__file__).resolve().parents[2] / "Skills/vue-vuetify-frontend/assets/package.json"
+    package = json.loads(template.read_text(encoding="utf-8"))
+    text = conventions(with_skills=False)
+    for section in ("dependencies", "devDependencies"):
+        for name, version in package[section].items():
+            assert f'"{name}": "{version}"' in text, name
