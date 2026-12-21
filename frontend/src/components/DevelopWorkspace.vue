@@ -17,7 +17,7 @@ import { useDoneNotice } from '@/composables/useDoneNotice'
 import { useGeneration } from '@/composables/useGeneration'
 import { usePreview } from '@/composables/usePreview'
 import { stored } from '@/composables/useStored'
-import type { GenerationChoice as Choice, Project } from '@/types'
+import type { Project } from '@/types'
 const props = defineProps<{ project: Project; enabled: boolean; previewEnabled: boolean
   shellEnabled?: boolean; localCodexEnabled?: boolean; canOperatePublication?: boolean }>()
 const emit = defineEmits<{ connect: []; editSpec: []; openPublicationOperations: [];
@@ -111,8 +111,6 @@ const goalLabels: Record<string, string> = {
   approval: '申請・承認', inquiry: '問い合わせ・タスク管理', inventory: '在庫・貸出管理', schedule: '予定・進捗管理',
   performance_comparison: '実績の比較', reporting: '集計・レポート', pareto: 'パレート図', records: 'データ管理', ai_processing: 'AI処理', other: 'その他',
 }
-async function run(choice: Choice) { await generate(choice) }
-async function instruct(text: string, choice: Choice) { await sendInstruction(text, choice) }
 // 接続状態は生成が終わってから取り直す。実行中に聞いても実行環境は直前の値を返すだけで、
 // 依頼直後に聞くと、作業用の接続を用意している最中に割り込むことになる。
 watch(active, (now, before) => {
@@ -186,7 +184,7 @@ onMounted(async () => { await Promise.all([refresh(), refreshAccount(), beat()])
           :import-chat-id="importChatId"
           :import-can-save-code="importCanSaveCode && !!localFile && !readOnly && !requirementsChanged && !promptEditing"
           @save-import-code="uploadLocal('code')"
-          @generate="run" @instruct="instruct" @approve-plan="approvePlan" @cancel="cancel" @revalidate="revalidate"
+          :generate="generate" :instruct="sendInstruction" @approve-plan="approvePlan" @cancel="cancel" @revalidate="revalidate"
           @connect="emit('connect')" />
       </v-card>
       <div class="grip" role="separator" tabindex="0" aria-label="左右の幅を調整"

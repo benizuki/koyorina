@@ -4,6 +4,8 @@
 バイナリを置いてもアプリのコードには混ざらない。中身は利用者が持ち込んだ資料で、
 指示ではない。プロンプトでもそのように伝える。
 """
+from base64 import b64decode
+from pydantic import BaseModel, Field
 from pathlib import Path, PurePosixPath
 import re
 from uuid import UUID
@@ -63,6 +65,33 @@ def safe_name(name: str, suffix: str) -> str:
     stem = PurePosixPath(name.replace("\\", "/")).stem
     stem = re.sub(r"[^A-Za-z0-9ぁ-んァ-ヶ一-龠_-]", "_", stem).strip("_")[:40]
     return (stem or "file") + suffix
+
+
+class Upload(BaseModel):
+    name: str = Field(min_length=1, max_length=255)
+    content: str = Field(max_length=4 * ((MAX_ATTACHMENT_BYTES + 2) // 3), repr=False)
+
+
+def decode_uploads(uploads: list[Upload]) -> dict[str, bytes]:
+    """APIと実行環境の両方で中身、保存名、合計サイズを確認する。"""
+    if len(uploads) > MAX_ATTACHMENTS:
+        raise ValueError(UPLOAD_LIMIT_REACHED)
+    files = {}
+    total = 0
+    for upload in uploads:
+        try:
+            data = b64decode(upload.content, validate=True)
+        except ValueError:
+            raise ValueError("添付の送信内容が不正です。") from None
+        total += len(data)
+        if total > MAX_TOTAL_BYTES:
+            raise ValueError(UPLOAD_TOTAL_SIZE_EXCEEDED)
+        _, suffix, _ = classify(upload.name, data)
+        name = safe_name(upload.name, suffix)
+        if name in files:
+            raise ValueError(f"添付の保存名「{name}」が重複します。ファイル名を変更してください。")
+        files[name] = data
+    return files
 
 
 def folder(workspace: Path, job_id: str | UUID | None = None) -> Path:

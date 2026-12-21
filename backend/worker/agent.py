@@ -27,6 +27,7 @@ from backend.domain import generation_policy as policy
 from backend.domain import acceptance, multi_model, commit_message, next_steps, generation_checks, generation_review
 from backend.core.codex_bridge import (codex_home_path, CodexBridge, CodexTransportClosed, CodexTurnFailed,
                                        redacted, usage_limited, usages_resume_at)
+from backend.domain.attachments import Upload as AttachmentUpload
 from backend.domain.generation import (CodeBundle, artifact_bytes, artifact_path_is_allowed, code_bundle_from_workspace,
                                        conventions, generation_prompt, instruction_prompt,
                                        generation_skills_root,
@@ -182,6 +183,7 @@ class RevalidateInput(BaseModel):
 
 
 class GenerationInput(BaseModel):
+    attachments: list[AttachmentUpload] | None = Field(default=None, max_length=attachments.MAX_ATTACHMENTS)
     effort_options: dict[str, list[multi_model.Effort]] = Field(default_factory=dict, max_length=16)
     role_efforts: dict[multi_model.RoleName, multi_model.Effort] = Field(default_factory=dict)
 
@@ -926,8 +928,21 @@ class Agent:
                     except (Exception, asyncio.CancelledError):
                         self.write_status(payload.job_id, "failed", "Codex認証を確認できませんでした。再接続してください。")
                         raise
+                workspace = self.workspace_path(payload.project_id)
+                try:
+                    if payload.attachments is None:
+                        attachments.consume(workspace, payload.job_id)
+                    elif payload.attachments:
+                        files = attachments.decode_uploads(payload.attachments)
+                        target = attachments.folder(workspace, payload.job_id)
+                        target.mkdir(mode=0o700, parents=True, exist_ok=False)
+                        for name, data in files.items():
+                            (target / name).write_bytes(data)
+                        payload.attachments = []
+                except (ValueError, OSError):
+                    self.write_status(payload.job_id, "failed", "依頼の添付を保存できませんでした。", generator=provider)
+                    raise HTTPException(409, "依頼の添付を保存できませんでした。") from None
                 self.write_status(payload.job_id, "generating")
-                attachments.consume(self.workspace_path(payload.project_id), payload.job_id)
                 self.task = asyncio.create_task(self.generate(payload))
                 return self.job_status(payload.job_id)
             except (Exception, asyncio.CancelledError) as exc:

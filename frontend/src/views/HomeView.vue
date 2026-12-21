@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { useDisplay } from 'vuetify'
-import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, provide, ref, shallowRef, type ShallowRef, watch } from 'vue'
 import RuntimeStatus from '@/components/RuntimeStatus.vue'
 import ThemeToggle from '@/components/ThemeToggle.vue'
 import PublishedApps from '@/components/PublishedApps.vue'
@@ -28,7 +28,7 @@ import KoyoriLogo from '@/components/KoyoriLogo.vue'
 import { APP_NAME } from '@/branding'
 import { api } from '@/composables/useApi'
 import { useAuth } from '@/composables/useAuth'
-import { uploadAttachment } from '@/composables/useAttachments'
+import { attachmentDrafts } from '@/composables/useAttachments'
 import { useProjects } from '@/composables/useProjects'
 import { useTenantFilter } from '@/composables/useTenantFilter'
 import type { CreationProfile, FieldSpec, GeneratorRuntimes, Project, ProjectInput, PurposeDraft, TableSpec, Tenant } from '@/types'
@@ -155,6 +155,9 @@ function copyProfile(profile?: CreationProfile | null): CreationProfile {
 }
 const creationProfile = ref<CreationProfile>(blankProfile())
 const referenceImages = ref<File[]>([])
+const drafts = new Map<string, ShallowRef<File[]>>()
+provide(attachmentDrafts, drafts)
+watch(() => user.value?.id, () => drafts.clear())
 // アプリを置くテナント。選べるのは、そこでアプリを作れる（開発者・管理者の）ものだけ。
 const tenants = ref<Tenant[]>([])
 const tenantId = ref<string>()
@@ -336,14 +339,10 @@ async function persistForInterview() {
   if (project) {
     editing.value = project; purpose.value = project.purpose
     step.value = 3; consent.value = false
-    try {
-      while (referenceImages.value.length) {
-        await uploadAttachment(project.id, referenceImages.value[0])
-        referenceImages.value = referenceImages.value.slice(1)
-      }
-    } catch (e) {
-      error.value = e instanceof Error ? `参考画面を添付できませんでした。${e.message}` : '参考画面を添付できませんでした。'
-      return
+    if (referenceImages.value.length) {
+      const previous = drafts.get(project.id)?.value ?? []
+      drafts.set(project.id, shallowRef([...previous, ...referenceImages.value]))
+      referenceImages.value = []
     }
     selected.value = project
   }

@@ -213,7 +213,7 @@ export interface RequirementsInterview {
 }
 export interface ModelRole { provider: AIProvider; model: string }
 export type GenerationMode = 'standard' | 'fast' | 'quality' | 'auto'
-export interface GenerationChoice { manual_coder?: ModelRole; mode?: GenerationMode; roles?: GenerationRoles; model: string; effort: string; provider?: string; chat_id?: string }
+export interface GenerationChoice { attachments?: { name: string; content: string }[]; manual_coder?: ModelRole; mode?: GenerationMode; roles?: GenerationRoles; model: string; effort: string; provider?: string; chat_id?: string }
 export interface GenerationRoles {
   automatic?: { selector: ModelRole; candidates: ModelRole[] }
   planner?: ModelRole; tester?: ModelRole; coder: ModelRole; reviewer: ModelRole; security?: ModelRole

@@ -77,7 +77,7 @@ export function useGeneration(projectId: string) {
       const job = await api<GenerationJob>(`/api/projects/${projectId}/messages`, 'POST', { text, ...choice })
       mergeJob(job)
       await refresh()
-      return true
+      return job.status !== 'failed'
     }
     catch (e) {
       // 別タブ・別セッションで先に開始された生成を読み込み、チャット欄に
@@ -122,12 +122,14 @@ export function useGeneration(projectId: string) {
       const job = await api<GenerationJob>(`/api/projects/${projectId}/generate`, 'POST', choice)
       mergeJob(job)
       await refresh()
+      return job.status !== 'failed'
     }
     catch (e) {
       // 409 の場合は既存の実行中ジョブが有用な結果なので、エラーだけで
       // 終了せず、ジョブ一覧を再取得して進捗表示をマウントする。
       await refresh()
       error.value = e instanceof Error ? e.message : '生成を開始できません。'
+      return false
     }
     finally { loading.value = false }
   }

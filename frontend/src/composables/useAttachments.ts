@@ -1,71 +1,55 @@
-import { ref } from 'vue'
-import { api, ApiError } from './useApi'
+import { inject, ref, shallowRef, type InjectionKey, type ShallowRef } from 'vue'
 
-export type Attachment = { name: string; bytes: number; kind?: string }
+// HomeView の存続中だけ、アプリごとに未送信の File を保持する。
+export const attachmentDrafts: InjectionKey<Map<string, ShallowRef<File[]>>> = Symbol('attachmentDrafts')
 
-const uploadErrors: Partial<Record<number, string>> = {
-  403: '添付の送信が拒否されました。',
-  413: 'ファイルがアップロード可能なサイズを超えています。',
-  502: '添付先に接続できません。時間をおいて再度お試しください。',
-  503: '添付の実行環境を利用できません。時間をおいて再度お試しください。',
-  504: '添付先からの応答がタイムアウトしました。時間をおいて再度お試しください。',
-}
-
-export async function uploadAttachment(projectId: string, file: File): Promise<Attachment> {
-  if (file.size > 4 * 1024 * 1024) throw new Error('1ファイルは4MiBまでです。')
-  const content = await new Promise<string>((resolve, reject) => {
+function encode(file: File) {
+  return new Promise<{ name: string; content: string }>((resolve, reject) => {
     const reader = new FileReader()
-    reader.onerror = () => reject(new Error('ファイルを読み取れませんでした。'))
-    reader.onload = () => resolve(String(reader.result).split(',', 2)[1] ?? '')
+    reader.onerror = reader.onabort = () => reject(new Error(`${file.name} を読み取れませんでした。`))
+    reader.onload = () => resolve({ name: file.name, content: String(reader.result).split(',', 2)[1] ?? '' })
     reader.readAsDataURL(file)
   })
-  const response = await fetch(`/api/projects/${projectId}/attachments`, {
-    method: 'POST', credentials: 'same-origin',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ name: file.name, content }),
-  })
-  const data = await response.json().catch(() => null)
-  if (!response.ok) {
-    const message = typeof data?.error === 'string' && data.error
-      ? data.error
-      : uploadErrors[response.status] ?? '添付できませんでした。'
-    throw new ApiError(`${message} (HTTP ${response.status})`, response.status)
-  }
-  if (typeof data?.name !== 'string' || typeof data.bytes !== 'number') {
-    throw new ApiError(`添付結果を確認できませんでした。 (HTTP ${response.status})`, response.status)
-  }
-  return data as Attachment
 }
 
-/** 次の依頼に添える資料。送信後はその依頼の履歴へ移る。 */
 export function useAttachments(projectId: string) {
-  const items = ref<Attachment[]>([]), loading = ref(false), error = ref('')
+  const drafts = inject(attachmentDrafts)!
+  const items = drafts.get(projectId) ?? shallowRef<File[]>([])
+  drafts.set(projectId, items)
+  const loading = ref(false), error = ref('')
 
-  async function refresh() {
-    try { items.value = (await api<{ attachments: Attachment[] }>(
-      `/api/projects/${projectId}/attachments`)).attachments ?? [] }
-    catch (e) { error.value = e instanceof Error ? e.message : '添付を取得できません。' }
+  function add(file: File) {
+    error.value = ''
+    if (!file.size) error.value = '中身が空のファイルは添付できません。'
+    else if (file.size > 4 * 1024 * 1024) error.value = '1ファイルは4MiBまでです。'
+    else if (items.value.length >= 10) error.value = '添付は10件までです。'
+    else if (items.value.some(item => item.name === file.name)) error.value = '同名の添付を先に外してください。'
+    else if (items.value.reduce((sum, item) => sum + item.size, file.size) > 16 * 1024 * 1024)
+      error.value = '添付の合計は16MiBまでです。'
+    if (error.value) return false
+    items.value = [...items.value, file]
+    return true
   }
 
-  async function add(file: File): Promise<Attachment | null> {
-    loading.value = true; error.value = ''
+  function remove(name: string) {
+    items.value = items.value.filter(file => file.name !== name)
+    error.value = ''
+  }
+
+  async function submit(send: (files: { name: string; content: string }[]) => Promise<boolean>) {
+    if (loading.value) return false
+    loading.value = true
+    error.value = ''
+    const pending = items.value
     try {
-      const data = await uploadAttachment(projectId, file)
-      await refresh()
-      return data
+      if (!await send(await Promise.all(pending.map(encode)))) return false
+      items.value = items.value.filter(file => !pending.includes(file))
+      return true
     } catch (e) {
-      error.value = e instanceof Error ? e.message : '添付できませんでした。'
-      return null
-    }
-    finally { loading.value = false }
+      error.value = e instanceof Error ? e.message : '添付を送信できませんでした。'
+      return false
+    } finally { loading.value = false }
   }
 
-  async function remove(name: string) {
-    loading.value = true; error.value = ''
-    try { await api(`/api/projects/${projectId}/attachments/remove`, 'POST', { name }); await refresh() }
-    catch (e) { error.value = e instanceof Error ? e.message : '添付を外せませんでした。' }
-    finally { loading.value = false }
-  }
-
-  return { items, loading, error, refresh, add, remove }
+  return { items, loading, error, add, remove, submit }
 }

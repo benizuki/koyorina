@@ -50,8 +50,8 @@ def allow_local_codex(client):
         update={"local_codex_enabled": True})
 
 
-def approved(client):
-    login(client)
+def approved(client, email="alice@example.com"):
+    login(client, email)
     project = client.post("/api/projects", json=INPUT | {"app_slug": "test-app"}).json()
     client.post(f"/api/projects/{project['id']}/approve", json={"revision": 1})
     return "/api/projects/" + project["id"]
@@ -966,3 +966,29 @@ def test_model_list_tells_the_screen_when_codex_is_still_starting(context, monke
     from fastapi import HTTPException
     replies["value"] = HTTPException(503, "down")
     assert client.get("/api/codex/models").json()["codex_status"] == "unavailable"
+
+
+def test_inline_attachments_follow_the_job_without_worker_preflight(offline_context, controller_mock):
+    client, _ = offline_context
+    path = approved(client, "owner@example.com")
+    controller_mock["job_status"] = "generated"
+    upload = {"name": "screen shot.txt", "content": b64encode(b"\x89PNG\r\n\x1a\n").decode()}
+    for endpoint, extra in [("/generate", {}), ("/messages", {"text": "画面を更新"})]:
+        response = client.post(path + endpoint, json={**extra, "attachments": [upload]})
+        assert response.status_code == 202, response.text
+        assert response.json()["attachments"] == ["screen_shot.png"]
+        assert upload["content"] not in response.text
+    calls = controller_mock["calls"]
+    assert not any("/attachments" in route for _, _, route, _ in calls)
+    assert [body["attachments"] for _, _, route, body in calls if route == "/jobs/start"] == [[upload], [upload]]
+
+
+def test_invalid_inline_attachments_never_start_a_job(offline_context, controller_mock):
+    client, _ = offline_context
+    path = approved(client, "owner@example.com")
+    valid = {"name": "notes.txt", "content": "YWJj"}
+    for uploads in [[valid, valid], [valid, {"name": "bad.exe", "content": "YWJj"}],
+                    [{"name": "broken.txt", "content": "!"}], [valid] * 11]:
+        assert client.post(path + "/generate", json={"attachments": uploads}).status_code == 422
+    assert not any(route == "/jobs/start" for _, _, route, _ in controller_mock["calls"])
+    assert client.get(path + "/jobs").json() == []

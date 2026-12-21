@@ -11,6 +11,8 @@ import { stored } from '@/composables/useStored'
 import { useVoice } from '@/composables/useVoice'
 import type { CodexStatus, GenerationJob, GenerationChoice as Choice, GenerationMode, ModelRole, Project } from '@/types'
 const props = defineProps<{
+  generate: (choice: Choice) => Promise<boolean>
+  instruct: (text: string, choice: Choice) => Promise<boolean>
   project: Project; jobs: GenerationJob[]; loading: boolean; enabled: boolean
   status?: CodexStatus; active: boolean
   importPhase?: 'uploading' | 'analyzing' | 'saving' | 'failed'
@@ -27,7 +29,7 @@ const importMessages = {
 const aiImport = (job: GenerationJob) => job.source_type === 'local_codex' && !!job.provider
 const zipImport = (job: GenerationJob) => aiImport(job)
   || (job.source_type === 'local_codex' && job.instruction === '既存WebアプリをZIPから取り込み')
-const emit = defineEmits<{ generate: [choice: Choice]; instruct: [text: string, choice: Choice];
+const emit = defineEmits<{
   approvePlan: [jobId: string]; cancel: [jobId: string]; revalidate: [jobId: string]; connect: []; saveImportCode: [] }>()
 const text = ref('')
 const newChatId = () => crypto.randomUUID()
@@ -67,16 +69,9 @@ const imageSuffix: Record<string, string> = {
 }
 function rememberPreview(name: string, file: File) {
   if (!file.type.startsWith('image/')) return
-  const before = imagePreviews.value[name]
-  if (before) URL.revokeObjectURL(before)
   imagePreviews.value = { ...imagePreviews.value, [name]: URL.createObjectURL(file) }
 }
-async function addFile(file: File) {
-  const added = await files.add(file)
-  if (added) rememberPreview(added.name, file)
-  return !!added
-}
-async function attach(event: Event) {
+function attach(event: Event) {
   const input = event.target as HTMLInputElement
   const selected = Array.from(input.files ?? [])
   input.value = ''
@@ -85,7 +80,7 @@ async function attach(event: Event) {
   let added = 0
   const failures: string[] = []
   for (const file of selected) {
-    if (await addFile(file)) added++
+    if (files.add(file)) added++
     else failures.push(`${file.name}（${files.error.value}）`)
   }
   if (failures.length) files.error.value = failures.join('、')
@@ -98,16 +93,16 @@ function isLongText(value: string) {
   return value.length > LONG_PASTE_CHARS || value.split('\n').length > LONG_PASTE_LINES
 }
 const stamp = () => new Date().toISOString().replace(/[-:TZ.]/g, '').slice(0, 17)
-async function pasteLongText(value: string) {
+function pasteLongText(value: string) {
   const name = `貼り付けテキスト_${stamp()}_${crypto.randomUUID().slice(0, 8)}.txt`
   pasteNotice.value = '長い文章をテキストファイルとして添付しています。'
-  if (await addFile(new File([value], name, { type: 'text/plain', lastModified: Date.now() }))) {
+  if (files.add(new File([value], name, { type: 'text/plain', lastModified: Date.now() }))) {
     const lines = value.split('\n').length
     pasteNotice.value = `長い文章（${value.length.toLocaleString()}字・${lines}行）を「${name}」として添付しました。`
       + '依頼の欄には、してほしいこと（例：このエラーを直して）を書いてください。'
   } else pasteNotice.value = ''
 }
-async function pasteImages(event: ClipboardEvent) {
+function pasteImages(event: ClipboardEvent) {
   const direct = Array.from(event.clipboardData?.files ?? [])
   const fromItems = direct.length ? [] : Array.from(event.clipboardData?.items ?? [])
     .map(item => item.kind === 'file' ? item.getAsFile() : null).filter((file): file is File => !!file)
@@ -116,13 +111,13 @@ async function pasteImages(event: ClipboardEvent) {
   if (pasted && isLongText(pasted)) {
     event.preventDefault()
     if (props.active || props.loading || files.loading.value) return
-    await pasteLongText(pasted)
+    pasteLongText(pasted)
     return
   }
   if (!images.length) return
   event.preventDefault()
   if (props.active || props.loading || files.loading.value) return
-  pasteNotice.value = '画像を添付しています。生成Podの起動中は少し時間がかかります。'
+  pasteNotice.value = '画像を添付しています。'
   let added = 0
   for (const [index, image] of images.entries()) {
     const suffix = imageSuffix[image.type]
@@ -132,16 +127,13 @@ async function pasteImages(event: ClipboardEvent) {
     }
     const name = `貼り付け画像_${stamp()}_${index + 1}_${crypto.randomUUID().slice(0, 8)}${suffix}`
     const named = new File([image], name, { type: image.type, lastModified: Date.now() })
-    if (await addFile(named)) added += 1
+    if (files.add(named)) added += 1
   }
   pasteNotice.value = added ? `${added}件の画像を添付しました。この依頼と一緒に送信されます。` : ''
 }
-async function removeAttachment(name: string) {
-  await files.remove(name)
-  const url = imagePreviews.value[name]
-  if (url) URL.revokeObjectURL(url)
-  const { [name]: _, ...remaining } = imagePreviews.value
-  imagePreviews.value = remaining
+function removeAttachment(name: string) {
+  files.remove(name)
+  pasteNotice.value = ''
 }
 async function dictate() {
   if (voice.recording.value) {
@@ -248,7 +240,7 @@ function submitKey(event: KeyboardEvent) {
   event.preventDefault()
   send()
 }
-function send() {
+async function send() {
   if (props.active || props.loading || files.loading.value || !ready.value) return
   const requestModel = chosen.value?.provider === 'antigravity'
     ? chosen.value.id.replace(/^antigravity-/, '') : model.value
@@ -258,32 +250,37 @@ function send() {
     Object.assign(choice, { provider: '', model: '', effort: requestedEffort.value, roles: assignment.value, mode: useAuto.value ? 'auto' : 'standard' })
     if (manualCoder.value) choice.manual_coder = manualCoder.value
   } else if (assignment.value) Object.assign(choice, coder.value, { roles: assignment.value, mode: mode.value, effort: '' })
-  if (generated.value) {
-    if (!text.value.trim()) return
-    emit('instruct', text.value.trim(), choice)
-  } else emit('generate', choice)
-  text.value = ''
+  const followUp = generated.value
+  const instruction = text.value.trim()
+  if (followUp && !instruction) return
+  const accepted = await files.submit(attachments => {
+    if (props.active || props.loading || !ready.value) return Promise.resolve(false)
+    choice.attachments = attachments
+    return followUp ? props.instruct(instruction, choice) : props.generate(choice)
+  })
+  if (accepted) {
+    text.value = ''
+    pasteNotice.value = ''
+  }
 }
-onMounted(() => { refreshModels(props.project.tenant_id); files.refresh() })
+onMounted(() => { refreshModels(props.project.tenant_id) })
 watch(() => props.jobs, jobs => {
   const active = jobs.find(job => ['starting', 'generating'].includes(job.status))
   if (active) currentChat.value = active.chat_id
   else if (!currentChat.value) currentChat.value = jobs[0]?.chat_id ?? newChatId()
 }, { immediate: true, deep: true })
-watch(() => props.active, (now) => {
-  files.items.value = []
-  pasteNotice.value = ''
-  if (!now) files.refresh()
-})
-watch(() => files.items.value.map(file => file.name), names => {
-  const present = new Set(names)
+watch(files.items, items => {
+  const present = new Set(items.map(file => file.name))
+  for (const file of items) {
+    if (!Object.prototype.hasOwnProperty.call(imagePreviews.value, file.name)) rememberPreview(file.name, file)
+  }
   const remaining: Record<string, string> = {}
   for (const [name, url] of Object.entries(imagePreviews.value)) {
     if (present.has(name)) remaining[name] = url
     else URL.revokeObjectURL(url)
   }
   imagePreviews.value = remaining
-})
+}, { immediate: true })
 watch(() => props.importChatId, id => { if (id) currentChat.value = id })
 watch([() => props.jobs.length, () => props.importPhase, () => props.importChatId], async () => {
   await nextTick()
@@ -391,7 +388,7 @@ onUnmounted(() => Object.values(imagePreviews.value).forEach(url => URL.revokeOb
         <span>クリックして画像や資料を選択。画像は貼り付けもできます。</span>
       </button>
       <v-textarea v-if="generated" v-model="text" rows="1" max-rows="6" auto-grow variant="outlined"
-        density="comfortable" hide-details maxlength="2000" :disabled="loading || active || !ready"
+        density="comfortable" hide-details maxlength="2000" :disabled="loading || files.loading.value || active || !ready"
         placeholder="例：一覧に日付の絞り込みを足して、金額を右寄せにして"
         @keydown.enter.exact="submitKey" @keydown.enter.shift.exact.stop />
       <p v-if="generated" class="meta input-help">Enter で送信 · Shift＋Enter で改行
@@ -412,7 +409,7 @@ onUnmounted(() => Object.values(imagePreviews.value).forEach(url => URL.revokeOb
       <div v-if="!active && files.items.value.length" class="attached">
         <span v-for="file in files.items.value" :key="file.name" class="chip chip--sm">
           <v-icon v-if="/\.(png|jpe?g|gif|webp)$/i.test(file.name)" size="12" icon="mdi-image-outline" />
-          {{ file.name }}（{{ size(file.bytes) }}）
+          {{ file.name }}（{{ size(file.size) }}）
           <v-btn variant="text" size="x-small" icon="mdi-close" :disabled="files.loading.value || active || loading"
             :aria-label="`${file.name} を外す`" @click="removeAttachment(file.name)" />
         </span>

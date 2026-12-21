@@ -18,6 +18,7 @@ from backend.core.auth import actor, audit, get_db
 from backend.core import generated_app_ai
 from backend.core.db import Audit, GenerationJob, Project, SystemSetting, TenantMigration, User
 from backend.core.generation_client import controller
+from backend.domain.attachments import Upload as AttachmentUpload
 from backend.domain.generation import (CodeBundle, GENERATION_ERRORS, MAX_ARCHIVE_BYTES, artifact_bytes,
                                        artifact_is_binary, artifact_path_is_allowed,
                                        code_bundle_from_zip, conventions, gemini_settings, generation_files, generation_guidance,
@@ -125,11 +126,6 @@ class AttachmentName(BaseModel):
 MAX_ATTACHMENT_BASE64_BYTES = 4 * ((attachments.MAX_ATTACHMENT_BYTES + 2) // 3)
 
 
-class AttachmentUpload(BaseModel):
-    name: str = Field(min_length=1, max_length=255)
-    content: str = Field(max_length=MAX_ATTACHMENT_BASE64_BYTES)
-
-
 def actor_id(request):
     with request.app.state.sessions() as db:
         return actor(request, db).id
@@ -187,6 +183,7 @@ def project_owner(request, project_id, permission="repair"):
 
 
 class ModelChoice(BaseModel):
+    attachments: list[AttachmentUpload] | None = Field(default=None, max_length=attachments.MAX_ATTACHMENTS)
     # 未指定なら運用側の既定を使う。値はagentへ渡す前にここで検証する。
     model: str = Field(default="", max_length=100)
     effort: str = Field(default="", max_length=20)
@@ -233,6 +230,11 @@ async def dispatch(request, db, user, project, spec, instruction=None, choice=No
             TenantMigration.status == "copying")):
         raise HTTPException(409, "テナント移行中は生成を開始できません。完了後に再度お試しください。")
     selected = choice or ModelChoice()
+    if selected.attachments is not None:
+        try:
+            attached = await run_in_threadpool(lambda: list(attachments.decode_uploads(selected.attachments)))
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from None
 
     # 生成は依頼した人＋対象テナントのPodで、その人の枠で動く。
     runner = user
@@ -343,8 +345,9 @@ async def dispatch(request, db, user, project, spec, instruction=None, choice=No
     spec = runtime_spec(db, project, spec)
     snapshot = spec.model_dump()
 
-    # いま添えている資料を履歴に記録する。実行環境側は受付時に依頼専用の場所へ移す。
-    attached = await attachment_names(settings, runner.id, project.tenant_id, project.id)
+    # 旧クライアントだけが送信前にPodへ添付を保存する。空配列は添付なしの明示。
+    if selected.attachments is None:
+        attached = await attachment_names(settings, runner.id, project.tenant_id, project.id)
     chat_id = str(selected.chat_id or uuid4())
     job = GenerationJob(project_id=project.id, owner_id=runner.id, chat_id=chat_id,
                         revision=project.spec_revision,
@@ -358,6 +361,8 @@ async def dispatch(request, db, user, project, spec, instruction=None, choice=No
     body = {"job_id": job.id, "project_id": project.id, "specification": snapshot, "instruction": instruction,
             "model": chosen.get("model"), "effort": chosen.get("effort"), "generator": provider,
             "requested_by": user.display_name or user.email}
+    if selected.attachments is not None:
+        body["attachments"] = [upload.model_dump() for upload in selected.attachments]
     if selected.roles:
         if automatic:
             body["automatic"] = automatic.model_dump()

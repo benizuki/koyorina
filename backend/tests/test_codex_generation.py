@@ -284,7 +284,8 @@ def test_external_zip_accepts_shell_sources_and_nested_fastapi_layout():
     assert imported["pyproject.toml"] == PYPROJECT
 
 
-def test_generation_starts_with_zip_contents_and_keeps_attachments(tmp_path, monkeypatch):
+@pytest.mark.parametrize("inline", [False, True])
+def test_generation_starts_with_zip_contents_and_keeps_attachments(tmp_path, monkeypatch, inline):
     cfg = settings(tmp_path)
     agent = Agent(cfg)
     payload = GenerationFromSourceInput(job_id=uuid4(), project_id=uuid4(),
@@ -292,7 +293,12 @@ def test_generation_starts_with_zip_contents_and_keeps_attachments(tmp_path, mon
                                       instruction="備品台帳を検索できるようにする", source_bundle=BUNDLE)
     workspace = agent.workspace_path(payload.project_id)
     (workspace / "attachments").mkdir(parents=True)
-    (workspace / "attachments" / "notes.txt").write_text("reference", encoding="utf-8")
+    if inline:
+        payload = GenerationFromSourceInput.model_validate(payload.model_dump() | {
+            "attachments": [{"name": "notes.txt", "content": "cmVmZXJlbmNl"}]})
+        (workspace / "attachments" / "other.txt").write_text("unrelated")
+    else:
+        (workspace / "attachments" / "notes.txt").write_text("reference", encoding="utf-8")
     (workspace / "previous.txt").write_text("previous workspace", encoding="utf-8")
     agent.remember_thread(payload.project_id, "old-thread")
     recorded = []
@@ -306,6 +312,7 @@ def test_generation_starts_with_zip_contents_and_keeps_attachments(tmp_path, mon
         assert not agent.thread_state(payload.project_id)
         assert not (work / "previous.txt").exists()
         assert (work / "backend/main.py").is_file()
+        assert not (work / "attachments" / "sent" / str(payload.job_id) / "other.txt").exists()
         assert (work / "attachments" / "sent" / str(payload.job_id) / "notes.txt").read_text() == "reference"
         (work / "frontend/src/App.vue").write_text("<template><p>検索</p></template>", encoding="utf-8")
         return {}
