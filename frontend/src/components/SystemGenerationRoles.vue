@@ -5,7 +5,7 @@ import { useModels, modelRole } from '@/composables/useModels'
 import type { AIProvider, GenerationRoles, ModelRole } from '@/types'
 
 const path = '/api/system/generation-roles'
-const { models, refresh, codexStatus } = useModels()
+const { models, refresh, codexStatus, codexCached } = useModels()
 const loaded = ref(false), enabled = ref(false), saving = ref(false)
 const error = ref(''), saved = ref(false)
 const coder = ref<ModelRole>(), reviewer = ref<ModelRole>(), planner = ref<ModelRole | null>(null)
@@ -224,7 +224,10 @@ async function save() {
         <v-text-field v-model.number="budget" type="number" min="0" label="1依頼の概算予算（円、0で無制限）" :disabled="saving"
           persistent-hint hint="工程の区切りで予算到達・使用量不明なら追加のAI処理を止めます。進行中の呼び出しなどで超過する場合があります。" />
       </div>
-      <p v-if="codexStatus === 'preparing'">Codexのモデルを取得しています…</p>
+      <p v-if="codexCached" class="meta" role="status">
+        前回取得したCodexのモデルを表示しています。{{ codexStatus === 'preparing' ? '最新の一覧を確認中です。' : '最新の一覧は取得できませんでした。' }}
+      </p>
+      <p v-else-if="codexStatus === 'preparing'">Codexのモデルを取得しています…</p>
       <p v-else-if="codexStatus === 'disconnected'">Codexを選ぶには、接続後に設定画面を開き直してください。</p>
       <p v-else-if="codexStatus === 'unavailable'">Codexのモデル一覧を取得できませんでした。</p>
       <p v-if="!valid" class="text-warning">実装とレビューには異なるモデルを選び、利用できない担当モデルは選び直してください。</p>

@@ -15,7 +15,7 @@ from backend.api.codex import claude_options
 from backend.api.generation import current_code, latest_local_bundle
 from backend.api.projects import RevisionInput, archive_spec, mark_spec_edited, output, working, editable
 from backend.api.tenant_llm import default_provider, generation_settings, require_provider
-from backend.core import gemini_client
+from backend.core import codex_models, gemini_client
 from backend.domain.generation import GEMINI_THINKING_LEVELS, REASONING_EFFORTS, Provider, gemini_options
 from backend.core.auth import actor, get_db
 from backend.core.db import Audit, GenerationJob, Project, SpecVersion, TenantMigration
@@ -132,15 +132,16 @@ async def fingerprint(project_id: UUID, request: Request, db: Session = Depends(
     return {"hash": spec_review.fingerprint(entries)}
 
 
-async def model_choices(settings, uid, tenant, provider):
+async def model_choices(sessions, settings, uid, tenant, provider):
     # 解析では生成画面の経路識別用プレフィックスを付けず、実際のモデル名を送る。
     if provider == "codex":
-        listed = await controller(settings, uid, "GET", "/models", tenant_id=tenant)
-        options = [item for item in listed.get("models", []) if item["provider"] == "codex"]
+        listed = await codex_models.listing(sessions, uid, tenant, controller(
+            settings, uid, "GET", "/models", tenant_id=tenant))
+        options = [item for item in listed["models"] if item["provider"] == "codex"]
         return {"models": [item["id"] for item in options],
                 "efforts": {item["id"]: [e for e in item.get("efforts", []) if e in REASONING_EFFORTS]
                             for item in options},
-                "default": "", "preparing": listed.get("status") == "preparing"}
+                "default": "", "preparing": listed["status"] == "preparing" and not listed["cached"]}
     efforts = {}
     if provider == "gemini":
         default = settings.vertex_model
@@ -174,7 +175,7 @@ async def models(project_id: UUID, provider: Provider, request: Request, db: Ses
     tenant = editable(db, project_id, user, lock=False).tenant_id
     settings = check_provider(request, db, tenant, user, provider)
     db.rollback()
-    return await model_choices(settings, uid, tenant, provider)
+    return await model_choices(request.app.state.sessions, settings, uid, tenant, provider)
 
 
 class AnalyzeInput(RevisionInput):
@@ -289,7 +290,7 @@ async def perform_analysis(project_id, payload, request, db, job=None):
                     tables=project_tables(project), requirements=project.requirements)
     db.rollback()
     if payload.model or payload.effort:
-        choices = await model_choices(effective, uid, tenant, provider)
+        choices = await model_choices(request.app.state.sessions, effective, uid, tenant, provider)
         validate_analysis_choice(choices, payload.model, payload.effort)
     await progress("sources")
     entries = await sources(request, project_id, tenant)

@@ -10,7 +10,7 @@ from sqlalchemy.exc import IntegrityError
 from starlette.concurrency import run_in_threadpool
 from typing import Literal
 from backend.core import cluster as cluster_reader
-from backend.core import app_egress, google_grants
+from backend.core import app_egress, codex_models, google_grants
 from backend.domain.app_egress import EgressSettings
 from backend.core.auth import actor, get_db
 from backend.core import generated_app_ai
@@ -614,6 +614,7 @@ def user_delete(user_id: UUID, request: Request, db: Session = Depends(get_db)):
             or db.scalar(select(GenerationJob.id).where(GenerationJob.owner_id == user.id).limit(1))):
         raise HTTPException(409, "作成アプリまたは生成履歴があるため削除できません。利用を停止してください。")
     google_grants.disconnect(db, [user.id], request.app.state.settings.tenant_secret_key.get_secret_value())
+    codex_models.forget_individual(db, user.id)
     db.delete(user)
     db.add(Audit(actor_id=admin.id, action="user.deleted", resource_id=str(user_id)))
     try:

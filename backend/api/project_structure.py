@@ -106,7 +106,7 @@ async def run(request, project_id, payload, job):
                 prior = saved["analyses"]
             effective = check_provider(request, db, tenant, user, payload.provider)
         if payload.model or payload.effort:
-            choices = await model_choices(effective, uid, tenant, payload.provider)
+            choices = await model_choices(request.app.state.sessions, effective, uid, tenant, payload.provider)
             validate_analysis_choice(choices, payload.model, payload.effort)
         entries = await sources(request, project_id, tenant)
         snapshot = await run_in_threadpool(source_flow, entries)

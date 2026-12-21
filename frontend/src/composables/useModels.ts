@@ -20,6 +20,8 @@ export function useModels() {
   const automatic = ref(false)
   const roles = ref<GenerationRoles>()
   const models = ref<GeneratorModel[]>([]), loaded = ref(false), codexStatus = ref<CodexStatus>(null)
+  // Codexの一覧が、起動を待たずに出した前回のものか。
+  const codexCached = ref(false)
   // 起動を待って取り直す間隔と回数（約2分）。それでも準備中なら、次に画面を開いたときに取り直す。
   const RETRY_MS = 5000, RETRIES = 24
   let retry: ReturnType<typeof setTimeout> | undefined
@@ -32,17 +34,18 @@ export function useModels() {
     clearTimeout(retry)
     try {
       const query = tenantId ? `?tenant_id=${encodeURIComponent(tenantId)}` : ''
-      const result = await api<{ models: GeneratorModel[], roles?: GenerationRoles, automatic?: boolean, codex_status?: CodexStatus }>(`/api/codex/models${query}`)
+      const result = await api<{ models: GeneratorModel[], roles?: GenerationRoles, automatic?: boolean, codex_status?: CodexStatus, codex_cached?: boolean }>(`/api/codex/models${query}`)
       if (request !== sequence) return
       automatic.value = !!result.automatic
       roles.value = result.roles
       models.value = result.models
       codexStatus.value = result.codex_status ?? null
-    } catch { if (request !== sequence) return; models.value = []; roles.value = undefined; codexStatus.value = null }
+      codexCached.value = !!result.codex_cached
+    } catch { if (request !== sequence) return; models.value = []; roles.value = undefined; codexStatus.value = null; codexCached.value = false }
     loaded.value = true
     if (codexStatus.value === 'preparing' && attempt < RETRIES) {
       retry = setTimeout(() => refresh(tenantId, attempt + 1), RETRY_MS)
     }
   }
-  return { models, roles, automatic, loaded, codexStatus, refresh }
+  return { models, roles, automatic, loaded, codexStatus, codexCached, refresh }
 }

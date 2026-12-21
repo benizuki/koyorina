@@ -7,7 +7,7 @@ from backend.domain import multi_model
 from backend.domain.roles import can_develop_in
 from backend.core.generation_client import controller
 from backend.api.tenant_llm import generation_settings
-from backend.core import gemini_client
+from backend.core import codex_models, gemini_client
 from backend.domain.generation import gemini_options, openai_compatible_options
 
 router = APIRouter(prefix="/api/codex")
@@ -129,13 +129,14 @@ async def models(request: Request, tenant_id: UUID | None = None):
                 roles = multi_model.Configuration.model_validate(row.value).roles
     options = []
     # Codexの選択肢の状態。preparing は実行環境の起動中で、画面は少し待って取り直す。
-    codex_status = None
+    codex_status, codex_cached = None, False
 
     if preferred in (None, "codex") and allowed and settings.codex_enabled and settings.codex_controller_url:
         try:
-            listed = await controller(settings, user_id, "GET", "/models", **({"tenant_id": tenant_id} if tenant_id else {}))
-            options += listed.get("models", [])
-            codex_status = listed.get("status") or "ready"
+            listed = await codex_models.listing(request.app.state.sessions, user_id, tenant_id, controller(
+                settings, user_id, "GET", "/models", **({"tenant_id": tenant_id} if tenant_id else {})))
+            options += listed["models"]
+            codex_status, codex_cached = listed["status"], listed["cached"]
         except HTTPException:
             codex_status = "unavailable"  # Codex未接続でもGeminiは選べる。
 
@@ -168,7 +169,7 @@ async def models(request: Request, tenant_id: UUID | None = None):
 
     if preferred:
         options = [option for option in options if option["provider"] == preferred]
-    result = {"models": options, "codex_status": codex_status}
+    result = {"models": options, "codex_status": codex_status, "codex_cached": codex_cached}
     if roles:
         if roles.automatic:
             result["automatic"] = True
@@ -199,6 +200,12 @@ async def logout(request: Request, tenant_id: UUID | None = None):
     if not allowed:
         raise HTTPException(403, "この利用者はCodexを使用できません。管理者に確認してください。")
     result = await controller(request.app.state.settings, user_id, "POST", "/logout", **({"tenant_id": tenant_id} if tenant_id else {}))
+
+    def forget():
+        with request.app.state.sessions() as db:
+            codex_models.forget_individual(db, user_id)
+            db.commit()
+    await run_in_threadpool(forget)
 
     await run_in_threadpool(audit, request, user_id, "codex.disconnected")
 
