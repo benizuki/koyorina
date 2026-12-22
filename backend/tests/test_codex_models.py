@@ -7,7 +7,7 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from backend.core import codex_models
-from backend.core.db import Base, SystemSetting, TenantLlmSetting
+from backend.core.db import Base, SystemSetting, TenantLlmSetting, User
 from backend.tests.test_admin_project_view import context, login  # noqa: F401
 
 MODEL = {"id": "gpt-6.1-sol", "label": "GPT-6.1-Sol", "provider": "codex", "description": "",
@@ -111,3 +111,18 @@ def test_roles_can_be_saved_while_the_pod_is_stopped(context, monkeypatch):  # n
     assert client.post("/api/codex/logout", json={}).status_code == 200
     replies["value"] = PREPARING
     assert not client.get("/api/codex/models").json()["codex_cached"]
+
+
+def test_the_screen_is_told_when_the_user_may_not_use_codex(context):  # noqa: F811
+    """黙って外すと、取得の失敗と区別できない。"""
+    client, _ = context
+    login(client, "admin@example.com")
+    client.app.state.settings = client.app.state.settings.model_copy(update={
+        "codex_enabled": True, "codex_controller_url": "http://127.0.0.1:8091"})
+    with client.app.state.sessions() as db:
+        for user in db.query(User):
+            user.codex_enabled = False
+        db.commit()
+    assert client.get("/api/codex/models").json()["codex_status"] == "disabled"
+    client.app.state.settings = client.app.state.settings.model_copy(update={"codex_enabled": False})
+    assert client.get("/api/codex/models").json()["codex_status"] is None

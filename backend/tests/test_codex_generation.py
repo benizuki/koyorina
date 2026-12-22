@@ -2514,6 +2514,54 @@ def test_model_list_reports_preparing_instead_of_failing_while_the_pod_starts():
     assert asyncio.run(provisioner.relay(uuid4(), "GET", "/models")) == {"models": [], "status": "disconnected"}
 
 
+def test_hidden_models_do_not_use_up_the_list():
+    from backend.domain.generation import model_options
+    raw = {"data": [{"id": f"old-{n}", "hidden": True} for n in range(20)] + [{"id": "gpt-new"}, "broken"]}
+    assert [option["id"] for option in model_options(raw)] == ["gpt-new"]
+    assert len(model_options({"data": [{"id": f"gpt-{n}"} for n in range(30)]})) == 20
+
+
+def test_a_shared_key_starts_the_worker_for_someone_who_never_used_it():
+    """共通APIキーなら本人の接続は要らない。「接続してください」と返すと、何度開いても選べない。"""
+    from backend.worker.controller import Provisioner
+    settings = ControllerSettings(token="test-only-" + "x" * 40, codex_api_key_secret="shared-key",
+        agent_image="registry.example.com/koyorina-agent@sha256:" + "a" * 64)
+    provisioner, made = Provisioner(settings), []
+
+    async def kube(method, resource, name="", body=None):
+        if method == "POST":
+            made.append(resource)
+
+    provisioner.kube = kube
+    assert asyncio.run(provisioner.relay(uuid4(), "GET", "/models")) == {"models": [], "status": "preparing"}
+    assert "pods" in made and made.count("persistentvolumeclaims") == 1
+
+
+def test_a_worker_that_cannot_be_reached_yet_is_still_preparing(monkeypatch):
+    """Podの入れ替わりの直後は、準備完了と出ていても繋がらない。取得の失敗にしない。"""
+    import base64
+    import httpx
+    from fastapi import HTTPException
+    from backend.worker.controller import Provisioner
+    provisioner = Provisioner(ControllerSettings(token="test-only-" + "x" * 40,
+        agent_image="registry.example.com/koyorina-agent@sha256:" + "a" * 64))
+
+    async def kube(method, resource, name="", body=None):
+        if resource == "pods":
+            return {"metadata": {"name": name}, "status": {"phase": "Running", "podIP": "192.0.2.1",
+                    "conditions": [{"type": "Ready", "status": "True"}]}}
+        return {"data": {"token": base64.b64encode(b"test-only").decode()}}
+
+    async def refuse(*args, **kwargs):
+        raise httpx.ConnectError("refused")
+    provisioner.kube = kube
+    monkeypatch.setattr(httpx.AsyncClient, "request", refuse)
+    assert asyncio.run(provisioner.relay(uuid4(), "GET", "/models")) == {"models": [], "status": "preparing"}
+    # ほかの操作の失敗は隠さない。
+    with pytest.raises((httpx.ConnectError, HTTPException)):
+        asyncio.run(provisioner.relay(uuid4(), "GET", "/account"))
+
+
 def test_vuetify_base_styles_must_be_loaded():
     """部品のCSSだけではリセットと余白のクラスが無く、入力欄の枠が重なり部品がくっつく。"""
     from backend.domain.generation import runtime_contract_problems

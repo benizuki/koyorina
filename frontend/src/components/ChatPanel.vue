@@ -36,18 +36,18 @@ const newChatId = () => crypto.randomUUID()
 const currentChat = ref('')
 const multi = ref(false)
 const settingsOpen = ref(false)
-const { models, roles, automatic, loaded: modelsLoaded, codexStatus, refresh: refreshModels } = useModels()
+const { models, roles, automatic, loaded: modelsLoaded, codexStatus, retrying, refresh: refreshModels } = useModels()
 // 前回選んだものを覚えておく。毎回選び直すのは手間でしかない。
 const model = stored('model', ''), effort = stored('effort', 'medium')
 const chosen = computed(() => models.value.find(m => m.id === model.value))
 const efforts = computed(() => chosen.value?.efforts ?? [])
 const choices = computed(() => models.value.map(m => ({ title: m.label, value: m.id })))
 // 選択肢が届いたら1つ選んでおく。未選択の行を見せても選ぶ手間が増えるだけ。
-watch([models, modelsLoaded], ([list, loaded]) => {
+watch([models, modelsLoaded, retrying], ([list, loaded]) => {
   // 初回取得前の空配列で保存値を消さない。取得失敗時も、次回復旧に備えて残す。
   if (!loaded || !list.length) return
-  // Codexの準備中は、覚えていたCodexのモデルが一覧に無いだけ。選び直すと上書きされて戻らない。
-  if (codexStatus.value === 'preparing' && !list.some(m => m.id === model.value) && model.value) return
+  // Codexの準備中と、失敗して取り直している間は、覚えていたCodexのモデルが一覧に無いだけ。選び直すと上書きされて戻らない。
+  if ((codexStatus.value === 'preparing' || retrying.value) && !list.some(m => m.id === model.value) && model.value) return
   // 覚えていたモデルが今も選べるならそれを使う。無くなっていたときだけ選び直す。
   if (!list.some(m => m.id === model.value)) model.value = (list.find(m => m.is_default) ?? list[0])?.id ?? ''
 }, { immediate: true })

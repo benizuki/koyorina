@@ -129,6 +129,7 @@ async def models(request: Request, tenant_id: UUID | None = None):
                 roles = multi_model.Configuration.model_validate(row.value).roles
     options = []
     # Codexの選択肢の状態。preparing は実行環境の起動中で、画面は少し待って取り直す。
+    # disabled はこの利用者のCodex利用がオフ。黙って外すと、取得の失敗と区別できない。
     codex_status, codex_cached = None, False
 
     if preferred in (None, "codex") and allowed and settings.codex_enabled and settings.codex_controller_url:
@@ -139,6 +140,8 @@ async def models(request: Request, tenant_id: UUID | None = None):
             codex_status, codex_cached = listed["status"], listed["cached"]
         except HTTPException:
             codex_status = "unavailable"  # Codex未接続でもGeminiは選べる。
+    elif preferred in (None, "codex") and not allowed and settings.codex_enabled:
+        codex_status = "disabled"
 
     if gemini_client.available_in(settings):
         gemini = gemini_options(settings.gemini_models)

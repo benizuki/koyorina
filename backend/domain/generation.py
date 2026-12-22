@@ -119,9 +119,8 @@ def model_options(raw) -> list[dict]:
 
     items = raw.get("data") if isinstance(raw, dict) else raw
     options = []
-    for item in (items or [])[:20]:
-        if not isinstance(item, dict) or item.get("hidden"):
-            continue
+    # 件数は、非表示のものを除いてから数える。先に切ると、後ろにある選べるモデルが消える。
+    for item in [item for item in items or [] if isinstance(item, dict) and not item.get("hidden")][:20]:
         identifier = str(item.get("id", ""))
         if not re.fullmatch(r"[a-z][a-z0-9.\-]{0,40}", identifier):
             continue

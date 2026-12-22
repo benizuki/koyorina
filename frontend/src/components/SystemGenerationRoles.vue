@@ -6,7 +6,7 @@ import RoleEffort from './RoleEffort.vue'
 import type { AIProvider, GenerationRoles, ModelRole } from '@/types'
 
 const path = '/api/system/generation-roles'
-const { models, refresh, codexStatus, codexCached } = useModels()
+const { models, refresh, codexStatus, codexCached, loading, retrying, failed } = useModels()
 const loaded = ref(false), enabled = ref(false), saving = ref(false)
 const error = ref(''), saved = ref(false)
 const coder = ref<ModelRole>(), reviewer = ref<ModelRole>(), planner = ref<ModelRole | null>(null)
@@ -38,6 +38,21 @@ function applyPrice(key: string) {
   const price = quote.value?.prices[key]
   if (price) rates.value[key] = { input: price.input, output: price.output, cached: price.cached }
 }
+// 選択肢にCodexが無い、または古い理由。自動で取り直す間は、待てばよいことを伝える。
+const modelNotice = computed(() => {
+  if (failed.value) return 'モデルの一覧を取得できませんでした。'
+  const status = codexStatus.value
+  if (status === 'disabled') return 'この管理者はCodexの利用がオフのため、Codexのモデルは表示されません。利用者の設定でオンにできます。'
+  if (status === 'disconnected') return 'Codexのモデルを選ぶには、Codexに接続してから再取得してください。'
+  if (status !== 'preparing' && status !== 'unavailable') return ''
+  if (codexCached.value) {
+    return '前回取得したCodexのモデルを表示しています。' + (retrying.value ? '最新の一覧を確認中です。' : '最新の一覧は取得できませんでした。')
+  }
+  if (retrying.value) return status === 'preparing' ? 'Codexのモデルを取得しています…' : 'Codexのモデルを取得できませんでした。自動で取り直しています…'
+  return status === 'preparing' ? 'Codexの起動に時間がかかっています。少し待ってから再取得してください。' : 'Codexのモデルを取得できませんでした。'
+})
+const refetchable = computed(() => failed.value || (!retrying.value && !!codexStatus.value
+  && ['preparing', 'unavailable', 'disconnected'].includes(codexStatus.value)))
 const automatic = ref(false)
 const selector = ref<ModelRole>()
 const pool = ref<ModelRole[]>([])
@@ -47,6 +62,12 @@ const providerChoices = [
   { title: 'Anthropic（Claude）', value: 'claude' }, { title: 'OpenAI互換API', value: 'openai_compatible' },
 ]
 const available = computed(() => models.value.map(m => ({ title: m.label, value: modelRole(m) })))
+// 保存済みのモデルが一覧に無い間は、選択肢ではなく担当の指定がそのまま渡る。その場合もモデル名を出す。
+type ModelItem = { title: string; value: ModelRole } | ModelRole
+const modelItem = {
+  itemTitle: (item: ModelItem) => 'title' in item ? item.title : `${item.model}（一覧にありません）`,
+  itemValue: (item: ModelItem) => 'title' in item ? item.value : item,
+}
 const allowed = computed(() => available.value.filter(m => providers.value.includes(m.value.provider)))
 const coders = computed(() => automatic.value ? [coder.value] : [coder.value, fast.value, quality.value])
 const keys = computed(() => [...new Set([...(automatic.value ? pool.value : []), ...coders.value, planner.value, reviewer.value, tester.value, security.value]
@@ -84,10 +105,13 @@ const levels = computed(() => {
   }
   return result
 })
-// 一覧を読み終える前は、保存済みの指定を消さない。
+const listed = (role: ModelRole) => models.value.some(m => matches(modelRole(m), role))
+// 一覧を読み終える前と、担当のモデルが一覧に無い間（取得の失敗など）は、保存済みの指定を消さない。
 watch([levels, loaded], () => {
   if (!loaded.value || !models.value.length || codexStatus.value === 'preparing') return
   for (const role of Object.keys(efforts.value) as EffortRole[]) {
+    const target = assigned.value[role]
+    if (target && !(automatic.value && role !== 'security' ? pool.value : [target]).every(listed)) continue
     if (efforts.value[role] && !levels.value[role].includes(efforts.value[role])) efforts.value[role] = ''
   }
 })
@@ -205,16 +229,16 @@ async function save() {
         <p>開発チャットではモデル選択を省き、依頼ごとに担当を決めます。許可するAIの種類とモデルを選んでください。</p>
         <v-select v-model="providers" :items="providerChoices" multiple chips closable-chips
           label="自動で使用を許可するAI" class="my-4" :disabled="saving" />
-        <v-select v-model="pool" :items="allowed" multiple chips closable-chips
+        <v-select v-model="pool" :items="allowed" v-bind="modelItem" multiple chips closable-chips
           label="候補モデル（2〜16件）" class="mb-4" :disabled="saving"
           no-data-text="利用可能なAIを選択し、接続設定を確認してください" />
-        <v-select v-model="selector" :items="choices" label="担当を選定するモデル" :disabled="saving" class="mb-4" />
+        <v-select v-model="selector" :items="choices" v-bind="modelItem" label="担当を選定するモデル" :disabled="saving" class="mb-4" />
         <p class="meta">選定担当には仕様・変更依頼・画像枚数と設定済みの単価を渡します。下の各欄で使う工程と、選定失敗時の既定モデルを指定します。セキュリティ審査だけは選定せず、指定したモデルをそのまま使います。未指定の工程は実行しません。</p>
         <p class="meta">思考の深さを指定した工程は、選んだモデルが対応していればその深さを使います。「自動」では依頼に合わせて決めます。</p>
         <p v-if="!poolValid" class="text-warning">許可したAIごとに候補を1件以上、全体で2〜16件選び、選定担当を指定してください。</p>
       </div>
       <div class="role mb-4">
-        <v-select v-model="coder" :items="choices" :label="automatic ? '既定の実装・自動修復' : '実装・自動修復'" :disabled="saving"
+        <v-select v-model="coder" :items="choices" v-bind="modelItem" :label="automatic ? '既定の実装・自動修復' : '実装・自動修復'" :disabled="saving"
           @update:model-value="changeCoder" />
         <RoleEffort v-model="efforts.coder" role="実装" :levels="levels.coder" :automatic="automatic" :disabled="saving" />
       </div>
@@ -222,16 +246,16 @@ async function save() {
         <summary>自動選択・モード別の実装モデル（任意）</summary>
         <p class="meta mb-2">開発チャットで「マルチモデルで生成」をオンにし、「生成モード」で「自動」を選びます。要件数・テーブル数・変更内容に応じて高速・標準・高品質を切り替えます。未指定のモードでは上の実装モデルを使います。</p>
         <div class="role mb-4">
-          <v-select v-model="fast" :items="choices" clearable label="高速" :disabled="saving" />
+          <v-select v-model="fast" :items="choices" v-bind="modelItem" clearable label="高速" :disabled="saving" />
           <RoleEffort v-if="fast" v-model="efforts.fast_coder" role="高速" :levels="levels.fast_coder" :automatic="false" :disabled="saving" />
         </div>
         <div class="role mb-4">
-          <v-select v-model="quality" :items="choices" clearable label="高品質" :disabled="saving" />
+          <v-select v-model="quality" :items="choices" v-bind="modelItem" clearable label="高品質" :disabled="saving" />
           <RoleEffort v-if="quality" v-model="efforts.quality_coder" role="高品質" :levels="levels.quality_coder" :automatic="false" :disabled="saving" />
         </div>
       </details>
       <div class="role mb-3">
-        <v-select v-model="planner" :items="textModels" label="計画・設計（任意）" clearable :disabled="saving"
+        <v-select v-model="planner" :items="textModels" v-bind="modelItem" label="計画・設計（任意）" clearable :disabled="saving"
           placeholder="計画を省略" persistent-placeholder no-data-text="実装と異なる計画モデルがありません"
           hint="仕様と変更依頼から計画を作り、実装とレビューに渡します。レビューと同じモデルも選べます。"
           persistent-hint @update:model-value="saved = false" />
@@ -240,19 +264,19 @@ async function save() {
       <v-checkbox v-model="approval" label="依頼者の計画承認を必須にする（15分で期限切れ）"
         :disabled="!planner || saving" density="compact" class="mb-3" hide-details />
       <div class="role mb-3">
-        <v-select v-model="tester" :items="textModels" label="独立テスト（任意）" clearable :disabled="saving"
+        <v-select v-model="tester" :items="textModels" v-bind="modelItem" label="独立テスト（任意）" clearable :disabled="saving"
           placeholder="通常の自動検査のみ" persistent-placeholder no-data-text="実装と異なるテストモデルがありません"
           hint="実装と並行してAPIや画面のテストを作成します。計画やレビューと同じモデルも選べます。"
           persistent-hint @update:model-value="saved = false" />
         <RoleEffort v-if="tester" v-model="efforts.tester" role="独立テスト" :levels="levels.tester" :automatic="automatic" :disabled="saving" />
       </div>
       <div class="role mb-4">
-        <v-select v-model="reviewer" :items="textModels" label="独立レビュー" :disabled="saving"
+        <v-select v-model="reviewer" :items="textModels" v-bind="modelItem" label="独立レビュー" :disabled="saving"
           no-data-text="実装と異なるレビューモデルがありません" @update:model-value="saved = false" />
         <RoleEffort v-model="efforts.reviewer" role="独立レビュー" :levels="levels.reviewer" :automatic="automatic" :disabled="saving" />
       </div>
       <div class="role mb-3">
-        <v-select v-model="security" :items="textModels" label="セキュリティ審査（任意）" clearable :disabled="saving"
+        <v-select v-model="security" :items="textModels" v-bind="modelItem" label="セキュリティ審査（任意）" clearable :disabled="saving"
           :hint="(automatic ? 'AIおまかせでも、ここで選んだモデルに固定します。' : '') + '仕様とソースを分けて送り、権限の漏れや入力の扱いなどの弱点を調べます。ローカル検査は常に実施します。'"
           persistent-hint />
         <RoleEffort v-if="security" v-model="efforts.security" role="セキュリティ審査" :levels="levels.security" :automatic="automatic" :disabled="saving" />
@@ -283,12 +307,10 @@ async function save() {
         <v-text-field v-model.number="budget" type="number" min="0" label="1依頼の概算予算（円、0で無制限）" :disabled="saving"
           persistent-hint hint="工程の区切りで予算到達・使用量不明なら追加のAI処理を止めます。進行中の呼び出しなどで超過する場合があります。" />
       </div>
-      <p v-if="codexCached" class="meta" role="status">
-        前回取得したCodexのモデルを表示しています。{{ codexStatus === 'preparing' ? '最新の一覧を確認中です。' : '最新の一覧は取得できませんでした。' }}
+      <p v-if="modelNotice" class="meta" role="status">
+        {{ modelNotice }}
+        <v-btn v-if="refetchable" size="small" variant="text" :loading="loading" @click="refresh()">再取得</v-btn>
       </p>
-      <p v-else-if="codexStatus === 'preparing'">Codexのモデルを取得しています…</p>
-      <p v-else-if="codexStatus === 'disconnected'">Codexを選ぶには、接続後に設定画面を開き直してください。</p>
-      <p v-else-if="codexStatus === 'unavailable'">Codexのモデル一覧を取得できませんでした。</p>
       <p v-if="!valid" class="text-warning">実装とレビューには異なるモデルを選び、利用できない担当モデルは選び直してください。</p>
       <p v-if="!automatic" class="meta">計画・テスト・レビュー・セキュリティ審査はCodex・Gemini・Claude・OpenAI互換APIに対応します。標準・高速・高品質のいずれかで実装に指定したモデルは候補から除きます。担当AIに仕様と変更依頼を送信し、テストとレビューには計画を、レビューにはソースの抜粋を、セキュリティ審査にはソース全体を分けて渡します。追加の利用料が発生する場合があります。</p>
       <p v-if="automatic" class="meta">テナントと利用者に許可された候補だけを使います。既定の担当が使えない場合や、開発チャットでセキュリティ審査と同じモデルを実装に選んだ場合は候補順で補い、実装とレビューに異なるモデルを確保できない場合は生成を停止します。</p>

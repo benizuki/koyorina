@@ -1338,6 +1338,10 @@ class Provisioner:
             elif path == "/account":
                 return {"status": "disconnected", "email": None, "plan": None, "login": None, "error": None, "busy": False}
             elif path == "/models":
+                # 共通APIキーなら本人の接続は要らない。初めての人でも、起動すれば一覧を取れる。
+                if auth_only and (await self.effective())[0].codex_api_key_secret:
+                    await self.prepare(user_id, route, tenant, auth_only=True)
+                    return waiting
                 return {"models": [], "status": "disconnected"}
             raise HTTPException(503, "AppGenの実行環境を準備しています。少し待って再実行してください。")
         if not ready(pod):
@@ -1372,6 +1376,11 @@ class Provisioner:
                 logger.warning("source_analysis_relay_timeout pod=%s path=%s exception=%s",
                                name, path, type(exc).__name__)
                 raise HTTPException(503, SOURCE_ANALYSIS_ERRORS["relay_timeout"]) from None
+            raise
+        except httpx.ConnectError:
+            # Podの入れ替わりや起動の直後は、準備完了と出ていても繋がらないことがある。
+            if path == "/models":
+                return waiting
             raise
         if not response.is_success:
             if source_analysis:
