@@ -1,6 +1,7 @@
 """Validated code artifacts; generated text is data, never imported by Koyorina."""
 import ast
 from base64 import b64decode, b64encode
+from hashlib import sha256
 import io
 import json
 import os
@@ -15,6 +16,7 @@ import zlib
 from pathlib import Path, PurePosixPath
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 from backend.domain.projects import ProjectInput
+from backend.domain.toolchain import SCHEMA_TEST
 
 Provider = Literal["codex", "gemini", "openai_compatible", "claude"]
 
@@ -36,9 +38,9 @@ GENERATION_ERRORS = {
     "verification": "書けたコードの検査を実行できませんでした。 [verification]",
     # 時間切れは通信の中断ではない。待っても直らず、頼む範囲を狭めるしかない。
     "timeout": "1回の生成にかけられる時間を超えました。依頼を分けて、小さく頼み直してください。 [timeout]",
-    "quota": "Gemini APIの割り当て上限が続き、生成を完了できませんでした。時間を置くか、Codexのモデルを選んで再実行してください。 [quota]",
-    "provider_busy": "Gemini APIの混雑が続き、生成を開始できませんでした。少し待つか、別のGeminiモデルまたはCodexを選んで再実行してください。 [provider_busy]",
-    "blocked": "Geminiの安全フィルターにより応答が止められました。依頼文や添付の内容を見直すか、別のモデルを選んで再実行してください。 [blocked]",
+    "quota": "生成AIの利用上限が続き、生成を完了できませんでした。時間を置くか、別の生成AIのモデルを選んで再実行してください。 [quota]",
+    "provider_busy": "生成AIの混雑か通信の不調が続き、生成を完了できませんでした。少し待つか、別のモデルを選んで再実行してください。 [provider_busy]",
+    "blocked": "生成AIの安全フィルターにより応答が止められました。依頼文や添付の内容を見直すか、別のモデルを選んで再実行してください。 [blocked]",
     "usage_limit": "ChatGPTの利用枠の上限に達しました。時間を置くか、Geminiのモデルを選んで再実行してください。 [usage_limit]",
     "cancelled": "生成を中止しました。",
     "approval": "計画の承認が完了しなかったため、実装を開始しませんでした。",
@@ -873,7 +875,7 @@ def generation_modules(spec: ProjectInput, instruction: str = "") -> list[str]:
         modules.append("database-management")
     request = instruction or " ".join([spec.purpose, spec.generation_prompt, spec.spec_markdown or "", *spec.requirements])
     if spec.llm and spec.llm.available and ((not instruction and ai_processing_note(spec)) or
-            re.search(r"gemini|生成AI|OCR|AI処理|AI分析|人工知能|\bAI\b", request, re.I)):
+            re.search(r"gemini|生成AI|OCR|AI処理|AI分析|人工知能|(?a:\bAI\b)", request, re.I)):
         modules.append("gemini-integration")
     if google_drive_note(spec, instruction) == GOOGLE_DRIVE_NOTE:
         modules.append("google-drive-integration")
@@ -922,6 +924,23 @@ def generation_files(spec: ProjectInput, instruction: str = "", *, existing: boo
                 raise ValueError("共通部品のパスが不正です: " + relative)
             files[relative] = path.read_text(encoding="utf-8")
     return files
+
+
+# 以前に配った検査。モデルとマイグレーションのずれを見ないので、手を加えられていなければ入れ替える。
+SUPERSEDED_SCHEMA_TESTS = {"1f90df2c19b0bc77289ec8d4d2d107ea013bff6e621f24f59a85088f809840a7"}
+
+
+def refresh_schema_test(workspace: Path) -> bool:
+    """既存アプリに残る古いDBの検査を、今の版にする。書き換えられたものは触らない。"""
+    target = workspace / SCHEMA_TEST
+    root = generation_skills_root()
+    source = root / "database-management" / "assets" / SCHEMA_TEST if root else None
+    if (source is None or not source.is_file() or target.is_symlink() or not target.is_file()
+            or not target.resolve().is_relative_to(workspace.resolve())
+            or sha256(target.read_bytes()).hexdigest() not in SUPERSEDED_SCHEMA_TESTS):
+        return False
+    target.write_bytes(source.read_bytes())
+    return True
 
 
 def instruction_prompt(instruction: str, spec: ProjectInput | None = None) -> str:

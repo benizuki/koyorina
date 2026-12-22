@@ -10,7 +10,7 @@ import os
 from pathlib import Path
 from backend.domain.interview import (GeminiInterviewDecision, gemini_response_schema,
                                       normalize_decision, validation_problems)
-from backend.domain.generation import GEMINI_THINKING_LEVELS
+from backend.domain.generation import GEMINI_THINKING_LEVELS, PLATFORM_CHECKS_NOTE, skill_tool_section
 from backend.domain.projects import ProjectInput
 from backend.domain.source_specification import (SOURCE_ANALYSIS_TIMEOUT, SOURCE_SPECIFICATION_INSTRUCTION,
                                                   SourceAnalysisFormatError, SourceAnalysisInput, SourceSpecification,
@@ -136,6 +136,30 @@ def sdk_tools(workspace: Path, progress, installer=None, *, skills=False, editin
             return await installer()
         tools.append(app_forge_install_dependencies)
     return tools
+
+
+def generation_tools(workspace: Path, progress, installer=None, checker=None) -> list:
+    """アプリの生成で渡す道具。コマンドを渡さない生成元（Gemini・Claude・OpenAI互換）で共通。"""
+    return sdk_tools(workspace, progress, installer, skills=bool(skill_tool_section()), editing=True, checker=checker)
+
+
+RUN_CHECKS_NOTE = (
+    " After check_files is ok, install the dependencies and call run_checks, which runs the type check, the "
+    "frontend build and the tests for you. Fix the application source for every failure, never the checks, and "
+    "do not delete tests. Call it again only after fixing all reported problems: the number of runs is limited. "
+    "If it returns unavailable, stop calling it and finish. The final result is decided by the platform checks "
+    "that run afterwards, so do not report the application as verified.")
+
+
+def tool_instructions(names) -> str:
+    """渡した道具の使い方。無い道具のことは書かない。"""
+    return ((skill_tool_section() if "read_skill" in names else "")
+            + "\nUse the provided tools to create and edit files using project-relative paths. "
+              "Work in small batches of files. Do not repeat tool calls whose results you already have. "
+            + ("Use search_files to find every place a change affects. For a small change to an existing file use "
+               "edit_file instead of rewriting the whole file with write_file. " if "edit_file" in names else "")
+            + "You cannot run commands. Call check_files before finishing and fix every problem."
+            + (RUN_CHECKS_NOTE if "run_checks" in names else "") + PLATFORM_CHECKS_NOTE)
 
 
 def configured_client():

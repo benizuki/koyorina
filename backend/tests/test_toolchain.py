@@ -115,7 +115,8 @@ def test_verification_runs_inside_one_confinement_layer(tmp_path):
     assert "--unshare-net" in argv
     assert "--tmpfs" in argv
     assert pytest_step.timeout == PYTEST_TIMEOUT < VERIFY_TIMEOUT
-    assert "-x" in pytest_step.argv
+    # 1件目で止めると、少ない修復の機会を1件ずつ使ってしまう。
+    assert "-x" not in pytest_step.argv and "--maxfail=5" in pytest_step.argv
 
 
 def test_nothing_is_verified_before_the_tools_exist(tmp_path):
@@ -371,3 +372,13 @@ def test_runtime_imports_must_not_rely_on_test_dependencies(tmp_path):
     assert len(problems) == 1 and ": httpx。" in problems[0]
     (workspace / "pyproject.toml").write_text(DEV_GROUP.replace('"fastapi>=0.115"', '"fastapi", "HTTPX>=0.28"'))
     assert missing_tooling(workspace) == []
+
+
+def test_the_same_failure_is_recognized_despite_timings_and_addresses():
+    from backend.domain.toolchain import failure_fingerprint
+    first = ["E  assert <Item object at 0x10ab> == 1\n/tmp/pytest-of-app/pytest-3/x\n1 failed in 0.12s"]
+    again = ["E  assert <Item object at 0x77ff> == 1\n/tmp/pytest-of-app/pytest-4/x\n1 failed in 61.50s (0:01:01)"]
+    assert failure_fingerprint(first) == failure_fingerprint(again)
+    # 失敗の中身や件数が変わったら、進んでいるとみなす。
+    assert failure_fingerprint(first) != failure_fingerprint([first[0].replace("== 1", "== 2")])
+    assert failure_fingerprint(first) != failure_fingerprint([first[0].replace("1 failed", "2 failed")])

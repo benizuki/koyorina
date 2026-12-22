@@ -427,3 +427,8 @@ def test_search_stays_inside_the_application(tmp_path):
     (root / "backend/many.py").write_text("needle\n" * (MAX_MATCHES + 1))
     result = search_sources(root, "needle")
     assert len(result["matches"]) == MAX_MATCHES and result["truncated"]
+
+
+def test_a_failure_that_differs_only_in_duration_stops_the_repair(tmp_path, monkeypatch):
+    state = native_agent(tmp_path, monkeypatch, [[f"E assert 1\n1 failed in 0.1{n}s"] for n in range(5)])
+    assert len(state["prompts"]) == 1

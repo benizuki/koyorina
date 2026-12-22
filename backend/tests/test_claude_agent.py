@@ -113,3 +113,71 @@ def test_the_real_options_disable_builtin_tools(tmp_path, monkeypatch):
     assert sorted(options.allowed_tools) == sorted(f"mcp__koyorina__{t.__name__}" for t in tools)
     assert options.effort == "high" and options.model == "claude-sonnet-5"
     assert PLATFORM_CHECKS_NOTE in options.system_prompt
+
+
+def test_pictures_and_pdfs_are_sent_with_the_request(tmp_path):
+    import base64
+    from uuid import uuid4
+    from backend.domain import attachments
+    job, sent = uuid4(), []
+    folder = attachments.folder(tmp_path, job)
+    folder.mkdir(parents=True)
+    (folder / "a.png").write_bytes(b"png-bytes")
+    (folder / "b.pdf").write_bytes(b"pdf-bytes")
+
+    async def query(prompt, options):
+        sent.append(prompt if isinstance(prompt, str) else [message async for message in prompt])
+        yield ResultMessage()
+
+    async def turn(job_id):
+        await claude_agent.claude_turn(tmp_path, "m", None, None, Progress(tmp_path, "j"), text="作って",
+                                       job_id=job_id, query=query, options_builder=builder)
+    asyncio.run(turn(job))
+    asyncio.run(turn(uuid4()))
+    (message,), plain = sent
+    text, picture, pdf = message["message"]["content"]
+    assert text == {"type": "text", "text": "作って"} and plain == "作って"
+    assert picture["type"] == "image" and picture["source"]["media_type"] == "image/png"
+    assert pdf["type"] == "document" and base64.b64decode(pdf["source"]["data"]) == b"pdf-bytes"
+
+
+def test_claude_gets_the_same_tools_as_gemini(tmp_path, monkeypatch):
+    pytest.importorskip("claude_agent_sdk")
+    monkeypatch.setenv("AGENT_CLAUDE_API_KEY", "sk-ant-test-only")
+    monkeypatch.delenv("AGENT_CLAUDE_BACKEND", raising=False)
+    from backend.worker.gemini_agent import generation_tools
+
+    async def checker():
+        return {"status": "passed"}
+    tools = generation_tools(tmp_path, Progress(tmp_path, "j"), checker=checker)
+    names = {tool.__name__ for tool in tools}
+    assert {"edit_file", "search_files", "read_skill", "run_checks"} <= names
+    prompt = claude_agent.build_options(tmp_path, "m", tools, str(tmp_path)).system_prompt
+    assert "call run_checks" in prompt and "read_skill で読める手順書" in prompt and "edit_file instead" in prompt
+    # 大きなファイルも、SDKに別の場所へ移されずに届く。
+    from backend.domain.workspace_tools import MAX_FILE_BYTES
+    assert all(tool.annotations.maxResultSizeChars > MAX_FILE_BYTES * 2 for tool in claude_agent.mcp_tools(tools))
+
+
+def test_waiting_for_a_busy_claude_is_shown(tmp_path):
+    class SystemMessage:
+        subtype, data = "api_retry", {"retry_delay_ms": 4800, "error_status": 529}
+
+    async def query(prompt, options):
+        yield SystemMessage()
+        yield AssistantMessage("できました")
+        yield ResultMessage()
+    shown = []
+
+    class Recorder(Progress):
+        def record(self, kind, text, **options):
+            shown.append((text, options.get("state")))
+            super().record(kind, text, **options)
+    asyncio.run(claude_agent.run(tmp_path, prompt="p", model="m", progress=Recorder(tmp_path, "j"),
+                                 query=query, options_builder=builder))
+    assert ("Claudeが混雑しているか、通信が途切れました。5秒後に再試行します。", "running") in shown
+    assert ("Claudeとの通信が戻りました。", "done") in shown
+
+
+def test_a_lost_connection_is_reported_as_unavailable():
+    assert isinstance(claude_agent.classify(None, " API Error: Connection dropped (ECONNRESET)"), ProviderUnavailable)

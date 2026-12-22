@@ -32,7 +32,7 @@ from backend.domain.generation import (CodeBundle, artifact_bytes, artifact_path
                                        conventions, generation_prompt, instruction_prompt,
                                        generation_skills_root,
                                        gemini_settings, manifest_prompt, model_options, model_settings,
-                                       resumption_note, generation_files, verification_repair_prompt,
+                                       resumption_note, generation_files, refresh_schema_test, verification_repair_prompt,
                                        validation_failure_code, validation_problems, GENERATION_ERRORS)
 from backend.domain.interview import (INTERVIEW_ERRORS, MAX_ROUNDS, failure_status,
                                        interview_failure_code, interview_json, redacted_reason,
@@ -60,7 +60,7 @@ from backend.worker.gemini_generation import gemini_turn
 from backend.worker.claude_agent import claude_turn
 from backend.worker.gemini_agent import ProviderUnavailable, QuotaExceeded, ResponseBlocked, source_specification, structured_interview
 from backend.worker.openai_compatible_agent import run as openai_compatible_turn
-from backend.domain.toolchain import native_binding_report, split_native_binding
+from backend.domain.toolchain import failure_fingerprint, native_binding_report, split_native_binding
 from backend.worker import toolchain_runner
 from backend.worker import usage_meter
 from backend.worker.dependency_coordinator import DependencyCoordinator
@@ -1235,6 +1235,8 @@ class Agent:
                 with target.open("x", encoding="utf-8") as stream:
                     stream.write(content)
                 installed += 1
+            if existing and refresh_schema_test(workspace):
+                installed += 1
             if installed:
                 progress.record("status", f"共通部品を{installed}件配置しました。")
             # 共通部品だけの作業場所は「前回の続き」ではない。モデルが書いたものだけを見る。
@@ -1677,9 +1679,7 @@ class Agent:
         return self.merged_usage(*usages)
 
     async def claude_phased(self, payload, workspace, progress, notes="", testing=None):
-        """Claude（Claude Agent SDK）。進め方は Gemini と同じ。コマンドは渡していない。
-
-        1回で書かせてから基盤が依存を導入し、基盤が検査して、落ちた内容を戻して直させる。
+        """Claude（Claude Agent SDK）。進め方と道具は Gemini と同じ。コマンドは渡していない。
         """
         model = payload.model or self.settings.claude_model
         coordinator = DependencyCoordinator(
@@ -1693,10 +1693,12 @@ class Agent:
             await self.record_dependencies(payload, workspace)
             return {"status": result["status"], "problems": result.get("problems", [])[:5]}
 
+        checker = check_tool(workspace, self.dependency_cache(payload.project_id), coordinator, progress)
+
         async def turn(text=None):
             return await claude_turn(workspace, model, payload.specification, payload.instruction,
                                      progress, effort=payload.effort or "", notes=notes, text=text,
-                                     installer=install_dependencies) or {}
+                                     installer=install_dependencies, job_id=payload.job_id, checker=checker) or {}
 
         usages = [await turn()]
         await self.prepare_dependencies(payload, workspace, progress)
@@ -1704,7 +1706,7 @@ class Agent:
         return self.merged_usage(*usages)
 
     async def openai_compatible_phased(self, payload, workspace, progress, notes="", testing=None):
-        """OpenAI SDK互換APIで生成し、検査・修正は同じworkspaceへ戻す。"""
+        """OpenAI SDK互換API。進め方と道具は Gemini と同じ。"""
         coordinator = DependencyCoordinator(
             workspace, self.dependency_cache(payload.project_id),
             self.dependency_marker(payload.project_id), self.settings.package_source(), progress)
@@ -1719,12 +1721,14 @@ class Agent:
         model = payload.model or self.settings.openai_compatible_model
         api_key = self.settings.openai_compatible_api_key.get_secret_value()
 
+        checker = check_tool(workspace, self.dependency_cache(payload.project_id), coordinator, progress)
+
         async def turn(text=None):
             return await openai_compatible_turn(
                 workspace, payload.specification, payload.instruction, progress,
                 model=model, base_url=self.settings.openai_compatible_base_url,
                 api_key=api_key, installer=install_dependencies, notes=notes,
-                prompt_override=text, job_id=payload.job_id)
+                prompt_override=text, job_id=payload.job_id, checker=checker)
 
         usages = [await turn()]
         await self.prepare_dependencies(payload, workspace, progress)
@@ -1825,13 +1829,13 @@ class Agent:
             if getattr(progress, "allow_extra_turn", None) and not progress.allow_extra_turn():
                 progress.record("status", "予算判定により自動修復を見送りました。")
                 break
-            if problems == previous:
-                # 前と1文字も違わない。直せないものを投げ直しているだけで、
+            if (current := failure_fingerprint(problems)) == previous:
+                # 所要時間などを除けば、前とまったく同じ。直せないものを投げ直しているだけで、
                 # もう一度頼んでも同じものが返る（実際、基盤側の不具合で
                 # 「Koyorina側で対処が必要」という回答を繰り返していた）。
                 logger.info("repair_made_no_progress")
                 break
-            previous = problems
+            previous = current
             progress.record("status", f"通らなかった箇所を直しています（{attempt + 1}回目）。")
             attempt += 1
             text = verification_repair_prompt(problems)

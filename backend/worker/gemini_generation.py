@@ -9,8 +9,7 @@ import httpx
 from google.genai import types
 
 from backend.domain import attachments
-from backend.domain.generation import (PLATFORM_CHECKS_NOTE, conventions, generation_prompt, instruction_prompt,
-                                       skill_tool_section)
+from backend.domain.generation import conventions, generation_prompt, instruction_prompt
 from backend.domain.generation_progress import safe_report
 from backend.worker import gemini_agent, usage_meter
 
@@ -44,7 +43,7 @@ async def invoke(call, tools):
         if isinstance(exc, OSError) and exc.errno in STORAGE_ERRORS:
             raise
         # 1回の操作の失敗で、書けたファイルごと生成を捨てない。内部のパスを含みうる本文は渡さない。
-        logger.warning("gemini_tool_failed tool=%s exception=%s", call.name, type(exc).__name__)
+        logger.warning("generation_tool_failed tool=%s exception=%s", call.name, type(exc).__name__)
         return {"status": "rejected", "reason": f"The tool failed ({type(exc).__name__}). Try a different approach."}
 
 
@@ -166,14 +165,6 @@ async def generate(client, model, contents, config, progress, step, totals):
         await asyncio.sleep(delay)
 
 
-RUN_CHECKS_NOTE = (
-    " After check_files is ok, install the dependencies and call run_checks, which runs the type check, the "
-    "frontend build and the tests for you. Fix the application source for every failure, never the checks, and "
-    "do not delete tests. Call it again only after fixing all reported problems: the number of runs is limited. "
-    "If it returns unavailable, stop calling it and finish. The final result is decided by the platform checks "
-    "that run afterwards, so do not report the application as verified.")
-
-
 async def gemini_turn(workspace: Path, model: str, specification, instruction, progress,
                       thinking_level="", notes="", text=None, installer=None, *, job_id=None, checker=None) -> dict:
     workspace = workspace.resolve(strict=True)
@@ -183,17 +174,9 @@ async def gemini_turn(workspace: Path, model: str, specification, instruction, p
     for path in attachments.documents(workspace, job_id):
         parts.append(types.Part.from_bytes(data=path.read_bytes(), mime_type=attachments.media_type(path)))
     contents = [types.Content(role="user", parts=parts)]
-    skills = skill_tool_section()
-    tools = {tool.__name__: tool for tool in gemini_agent.sdk_tools(
-        workspace, progress, installer, skills=bool(skills), editing=True, checker=checker)}
+    tools = {tool.__name__: tool for tool in gemini_agent.generation_tools(workspace, progress, installer, checker)}
     config = types.GenerateContentConfig(
-        system_instruction=conventions(with_skills=False) + skills + (
-            "\nUse the provided tools to create and edit files using project-relative paths. "
-            "Work in small batches of files. Do not repeat tool calls whose results you already have. "
-            "Use search_files to find every place a change affects. For a small change to an existing file use "
-            "edit_file instead of rewriting the whole file with write_file. "
-            "You cannot run commands. Call check_files before finishing and fix every problem."
-            + (RUN_CHECKS_NOTE if checker else "")) + PLATFORM_CHECKS_NOTE,
+        system_instruction=conventions(with_skills=False) + gemini_agent.tool_instructions(tools),
         tools=list(tools.values()),
         automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
         thinking_config=types.ThinkingConfig(thinking_level=thinking_level.upper()) if thinking_level else None)

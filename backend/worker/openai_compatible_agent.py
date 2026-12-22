@@ -5,25 +5,27 @@ model receives only the same workspace tools as the Gemini provider.
 """
 import asyncio
 import base64
+import inspect
 import json
 import os
-import time
 from pathlib import Path
-from contextlib import suppress
+from types import SimpleNamespace
 from urllib.parse import urlparse
 
 from backend.domain import attachments
-from backend.domain.generation import PLATFORM_CHECKS_NOTE, conventions, generation_prompt, instruction_prompt
+from backend.domain.generation import conventions, generation_prompt, instruction_prompt
 from backend.domain.generation_progress import safe_report
-from backend.domain.workspace_tools import check_sources, list_sources, read_source, write_source
 from backend.worker import usage_meter
+from backend.worker.gemini_agent import (RETRY_DELAYS, SERVER_RETRY_DELAYS, ProviderUnavailable, QuotaExceeded,
+                                         ResponseBlocked, generation_tools, tool_instructions)
+from backend.worker.gemini_generation import invoke
 
 TURN_TIMEOUT = 1800
-MAX_TOOL_ROUNDS = 80
-
-
-class ProviderUnavailable(RuntimeError):
-    pass
+MAX_TOOL_ROUNDS = 128
+# 応答は一括で届く。手元で動かすモデルは1回に数分かかるので、Geminiの最初の応答と同じだけ待つ。
+RESPONSE_SECONDS = 600.0
+CONNECT_SECONDS = 10.0
+RETRY_KEY = "openai-compatible-retry"
 
 
 def usage_of(response) -> dict:
@@ -40,46 +42,61 @@ def usage_of(response) -> dict:
     return result
 
 
-def _tool_specs() -> list[dict]:
-    return [
-        {"type": "function", "function": {"name": "write_file",
-         "description": "Create or replace one source file in the project.",
-         "parameters": {"type": "object", "properties": {"path": {"type": "string"},
-                         "text": {"type": "string"}}, "required": ["path", "text"],
-                         "additionalProperties": False}}},
-        {"type": "function", "function": {"name": "read_file",
-         "description": "Read one existing source file of the project.",
-         "parameters": {"type": "object", "properties": {"path": {"type": "string"}},
-                         "required": ["path"], "additionalProperties": False}}},
-        {"type": "function", "function": {"name": "list_files",
-         "description": "List source files that currently exist in the project.",
-         "parameters": {"type": "object", "properties": {}, "additionalProperties": False}}},
-        {"type": "function", "function": {"name": "check_files",
-         "description": "Check required files and Python/JSON syntax.",
-         "parameters": {"type": "object", "properties": {}, "additionalProperties": False}}},
-        {"type": "function", "function": {"name": "app_forge_install_dependencies",
-         "description": "Install dependencies declared in this workspace. This function takes no arguments.",
-         "parameters": {"type": "object", "properties": {}, "additionalProperties": False}}},
-    ]
+def tool_specs(tools: list) -> list[dict]:
+    """共通の道具を、OpenAI互換APIの関数の宣言にする。引数はすべて必須の文字列。"""
+    specs = []
+    for tool in tools:
+        names = list(inspect.signature(tool).parameters)
+        specs.append({"type": "function", "function": {
+            "name": tool.__name__, "description": (tool.__doc__ or tool.__name__).strip(),
+            "parameters": {"type": "object", "properties": {name: {"type": "string"} for name in names},
+                           "required": names, "additionalProperties": False}}})
+    return specs
 
 
-def _tools(workspace: Path, progress, installer=None):
-    def write_file(path: str, text: str):
-        result = write_source(workspace, path, text)
-        if result.get("status") == "written":
-            # path は書き込めた時点で artifact_path_is_allowed を通っている（英数字と ._/- だけ）。
-            # 伏せ字にかけると、長い部品名が「識別子非表示」に化ける。
-            progress.record("file", f"ファイルを更新しました: {path}。",
-                            response=True, state="done")
-        return result
+async def complete(client, request: dict, progress):
+    """1回の応答を受け取る。混雑と通信断は待ってやり直し、依頼の誤り（400など）はそのまま返す。"""
+    from openai import APIConnectionError, APIStatusError, APITimeoutError
+    # 失敗の種類ごとに回数を数える。混雑の後に通信が切れても、通信の再試行を残す。
+    waits = {"quota": RETRY_DELAYS, "server": SERVER_RETRY_DELAYS, "transport": SERVER_RETRY_DELAYS[:1]}
+    used = dict.fromkeys(waits, 0)
+    while True:
+        try:
+            response = await client.chat.completions.create(**request)
+            if response.choices:
+                if any(used.values()):
+                    progress.record("status", "接続先との通信が戻りました。", key=RETRY_KEY, state="done")
+                return response
+            # 中継サービスは、提供元の障害を200のまま choices なしで返すことがある。
+            kind, reason = "server", "接続先から有効な応答が返りませんでした"
+            failure = ProviderUnavailable("OpenAI-compatible API returned no choices")
+        except APITimeoutError as exc:
+            kind, reason, failure = "transport", "接続先から時間内に応答がありません", TimeoutError(str(exc))
+        except APIConnectionError as exc:
+            kind, reason = "transport", "接続先との通信が途切れました"
+            failure = ProviderUnavailable(f"OpenAI-compatible API connection failed: {exc}")
+        except APIStatusError as exc:
+            if exc.status_code == 429:
+                kind, reason = "quota", "接続先の利用上限に達しました"
+                failure = QuotaExceeded("OpenAI-compatible API rate limited")
+                if exc.code == "insufficient_quota":  # 残高不足。待っても戻らない。
+                    raise failure from exc
+            elif exc.status_code == 408 or exc.status_code >= 500:
+                kind, reason = "server", "接続先が混雑しています"
+                failure = ProviderUnavailable(f"OpenAI-compatible API unavailable ({exc.status_code})")
+            else:
+                raise
+        if used[kind] == len(waits[kind]):
+            progress.record("error", reason + "。再試行を終了します。")
+            raise failure
+        delay = waits[kind][used[kind]]
+        used[kind] += 1
+        progress.record("status", f"{reason}。{delay}秒後に再試行します。", key=RETRY_KEY, state="running")
+        await asyncio.sleep(delay)
 
-    async def install():
-        return await installer() if installer else {"status": "unavailable", "problems": ["依存導入は未設定です。"]}
 
-    return {"write_file": write_file, "read_file": lambda path: read_source(workspace, path),
-            "list_files": lambda: list_sources(workspace),
-            "check_files": lambda: check_sources(workspace),
-            "app_forge_install_dependencies": install}
+def _data_url(path: Path) -> str:
+    return f"data:{attachments.media_type(path)};base64,{base64.b64encode(path.read_bytes()).decode('ascii')}"
 
 
 def _content(response) -> str:
@@ -87,11 +104,11 @@ def _content(response) -> str:
 
 
 async def run(workspace: Path, specification, instruction, progress, *, model: str,
-              base_url: str, api_key: str, installer=None, notes="", prompt_override=None, job_id=None) -> dict:
+              base_url: str, api_key: str, installer=None, notes="", prompt_override=None, job_id=None, checker=None) -> dict:
     if not base_url or not api_key or not model:
         raise ProviderUnavailable("OpenAI互換APIの接続設定が不足しています。")
     try:
-        from openai import AsyncOpenAI
+        from openai import APIStatusError, AsyncOpenAI, Timeout
     except ImportError as exc:
         raise ProviderUnavailable("OpenAI SDKが生成Podにインストールされていません。") from exc
 
@@ -101,36 +118,42 @@ async def run(workspace: Path, specification, instruction, progress, *, model: s
         headers = {"HTTP-Referer": os.getenv("OPENAI_COMPATIBLE_REFERER", "http://app-forge.local"),
                    "X-OpenRouter-Title": os.getenv("OPENAI_COMPATIBLE_TITLE", "App Forge")}
     client = AsyncOpenAI(api_key=api_key, base_url=base_url.rstrip("/"),
-                         default_headers=headers or None, timeout=120.0, max_retries=0)
-    tool_map = _tools(workspace, progress, installer)
+                         default_headers=headers or None, timeout=Timeout(RESPONSE_SECONDS, connect=CONNECT_SECONDS), max_retries=0)
+    tools = {tool.__name__: tool for tool in generation_tools(workspace, progress, installer, checker)}
+    specs = tool_specs(list(tools.values()))
     text = (prompt_override if prompt_override is not None else
             (instruction_prompt(instruction, specification) if instruction else generation_prompt(specification))) + notes
-    messages = [{"role": "system", "content": conventions(with_skills=False) +
-                 "\n\nUse the tools to create and edit files. You cannot run commands. "
-                 "Call check_files before finishing and fix every problem." + PLATFORM_CHECKS_NOTE},
+    messages = [{"role": "system", "content": conventions(with_skills=False) + tool_instructions(tools)},
                 {"role": "user", "content": text}]
     pictures = attachments.images(workspace, job_id)
-    documents = [path for path in attachments.documents(workspace, job_id)
-                 if path not in pictures]
-    for path in documents:
-        messages[1]["content"] += f"\n添付資料: {path.name}"
-    if pictures:
+    pdfs = [path for path in attachments.documents(workspace, job_id) if path not in pictures]
+    if pictures or pdfs:
         # OpenAI互換APIで共通の画像入力形式。非対応モデルは提供元側で明示的に
         # 400を返すため、生成経路のログに原因を残し、勝手な別APIへ切り替えない。
         content = [{"type": "text", "text": text}]
         for path in pictures:
-            import mimetypes
-            mime = mimetypes.guess_type(path.name)[0] or "image/png"
-            content.append({"type": "image_url", "image_url": {
-                "url": f"data:{mime};base64:{base64.b64encode(path.read_bytes()).decode('ascii')}"}})
+            content.append({"type": "image_url", "image_url": {"url": _data_url(path)}})
+        for path in pdfs:
+            content.append({"type": "file", "file": {"filename": path.name, "file_data": _data_url(path)}})
         messages[1]["content"] = content
     usage = {}
     progress.record("status", f"生成を開始しました（{model}／OpenAI互換API）。応答を待っています。")
     try:
         async with asyncio.timeout(TURN_TIMEOUT):
             for _ in range(MAX_TOOL_ROUNDS):
-                response = await client.chat.completions.create(
-                    model=model, messages=messages, tools=_tool_specs(), tool_choice="auto")
+                request = {"model": model, "messages": messages, "tools": specs, "tool_choice": "auto"}
+                try:
+                    response = await complete(client, request, progress)
+                except APIStatusError as exc:
+                    # PDFの入力に対応しない接続先は多い。PDFだけを外して続け、読めていないことを伝える。
+                    if not pdfs or len(messages) != 2 or exc.status_code not in {400, 415, 422}:
+                        raise
+                    pdfs = []
+                    messages[1]["content"] = [part for part in content if part["type"] != "file"] + [
+                        {"type": "text", "text": "添付のPDFはこのモデルでは読めません。内容を推測せず、"
+                                                 "読めなかったことを最後の報告に書いてください。"}]
+                    progress.record("status", "接続先がPDFの入力を受け付けないため、PDFを除いて続けます。")
+                    response = await complete(client, request, progress)
                 current = usage_of(response)
                 # 途中で失敗しても、届いた応答のぶんは記録に残す。
                 usage_meter.charge(current)
@@ -150,23 +173,25 @@ async def run(workspace: Path, specification, instruction, progress, *, model: s
                                                               "arguments": call.function.arguments}}
                                                for call in calls]})
                 messages.append(serialized)
+                if choice.finish_reason == "content_filter":
+                    raise ResponseBlocked("OpenAI-compatible response blocked (content_filter)")
                 if not calls:
+                    if choice.finish_reason == "length":
+                        # 途中で切れた報告を、完成として扱わない。
+                        raise RuntimeError("OpenAI互換APIの応答が長さの上限で途切れました。")
                     return usage
                 for call in calls:
-                    name = call.function.name
                     try:
                         args = json.loads(call.function.arguments or "{}")
-                        fn = tool_map.get(name)
-                        if fn is None:
-                            result = {"status": "rejected", "reason": "未対応のツールです。"}
-                        else:
-                            result = fn(**args) if name != "app_forge_install_dependencies" else await fn()
-                            if asyncio.iscoroutine(result):
-                                result = await result
-                    except Exception as exc:
-                        result = {"status": "error", "reason": str(exc)[:300]}
+                    except ValueError:
+                        args = None
+                    result = (await invoke(SimpleNamespace(name=call.function.name, args=args), tools)
+                              if isinstance(args, dict) else
+                              {"status": "rejected", "reason": "引数がJSONとして読めません。長い場合は小さく分けてください。"})
                     messages.append({"role": "tool", "tool_call_id": call.id,
-                                    "content": json.dumps(result, ensure_ascii=False)[:20000]})
+                                    # 途中で切らない。切れたまま渡すと、続きが無いものとして上書きされる。
+                                    # 大きさは道具の側（1ファイルの上限・一覧の件数）で抑えている。
+                                    "content": json.dumps(result, ensure_ascii=False)})
                 progress.record("activity", "OpenAI互換APIのツール処理を続けています。",
                                 key="openai-compatible-tools", state="running")
         raise ProviderUnavailable("OpenAI互換APIのツール処理が上限に達しました。")

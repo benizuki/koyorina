@@ -171,7 +171,8 @@ def verification_steps(workspace: Path) -> list[Step]:
     if (workspace / VENV / "bin" / "pytest").exists() and _has_tests(workspace):
         options = ["-o", "pythonpath=."] if (workspace / SCHEMA_TEST).is_file() else []
         steps.append(Step("アプリの試験を実行しています。",
-                          [f"{VENV}/bin/pytest", "-q", "-x", "--no-header",
+                          # 最初の1件で止めると、少ない修正の機会を1件ずつ使ってしまう。
+                          [f"{VENV}/bin/pytest", "-q", "--maxfail=5", "--tb=short", "--no-header",
                            "-p", "no:cacheprovider", *options],
                           "", True, False, PYTEST_TIMEOUT, subject="アプリの試験"))
     return steps
@@ -330,6 +331,15 @@ def failure_detail(step: Step, returncode: int, output: str) -> str:
     if len(text) > MAX_OUTPUT:
         text = "…（省略）\n" + text[-MAX_OUTPUT:]
     return f"$ {' '.join(step.argv)}\n(終了コード {returncode})\n{text}"
+
+
+# 同じ失敗でも実行のたびに変わる部分。所要時間、メモリ番地、pytestの一時フォルダの番号。
+VOLATILE = re.compile(r"\bin \d+(?:\.\d+)?\s?m?s\b(?: \(\d+:\d\d:\d\d\))?|\b0x[0-9a-f]+\b|\bpytest-\d+\b", re.I)
+
+
+def failure_fingerprint(problems: list[str]) -> list[str]:
+    """前回と同じ失敗かを比べるための形。モデルへ渡す文には使わない。"""
+    return [VOLATILE.sub("…", item) for item in problems]
 
 
 def failure_summary(step: Step) -> str:

@@ -14,6 +14,7 @@ Claude のサブスクリプション（claude.ai のログイン）は使わな
 from __future__ import annotations
 
 import asyncio
+import base64
 import inspect
 import json
 import os
@@ -21,17 +22,19 @@ import shutil
 import tempfile
 from pathlib import Path
 
-from backend.domain.generation import PLATFORM_CHECKS_NOTE, conventions, generation_prompt, instruction_prompt
+from backend.domain import attachments
+from backend.domain.generation import conventions, generation_prompt, instruction_prompt
 from backend.domain.generation_progress import safe_report
 from backend.worker import usage_meter
-from backend.worker.gemini_agent import ProviderUnavailable, QuotaExceeded, sdk_tools
+from backend.worker.gemini_agent import ProviderUnavailable, QuotaExceeded, generation_tools, tool_instructions
 
 TURN_TIMEOUT = 1800
 MAX_TURNS = 120
 SAY_KEY = "claude-say"
 SERVER = "koyorina"
-SYSTEM_NOTE = ("\n\nUse the koyorina tools to create and edit files. "
-               "You cannot run commands. Call check_files before finishing and fix every problem." + PLATFORM_CHECKS_NOTE)
+# これを超えた道具の結果は、SDKが別のファイルへ移して冒頭だけを見せる。移した先を読む道具は
+# 渡していないので、作業場所の1ファイル（workspace_tools の上限）が必ず収まる大きさにする。
+MAX_RESULT_CHARS = 500_000
 EFFORTS = {"low", "medium", "high", "xhigh", "max"}
 
 
@@ -60,7 +63,7 @@ def endpoint_env(config_dir: str) -> dict[str, str]:
 
 def mcp_tools(callables: list) -> list:
     """Koyorina の道具を、SDK の自前 MCP サーバーの道具にする。引数はすべて文字列。"""
-    from claude_agent_sdk import tool
+    from claude_agent_sdk import ToolAnnotations, tool
     wrapped = []
     for fn in callables:
         params = {name: str for name in inspect.signature(fn).parameters}
@@ -70,7 +73,8 @@ def mcp_tools(callables: list) -> list:
             if inspect.isawaitable(value):
                 value = await value
             return {"content": [{"type": "text", "text": json.dumps(value, ensure_ascii=False)}]}
-        wrapped.append(tool(fn.__name__, (fn.__doc__ or fn.__name__).strip(), params)(handler))
+        wrapped.append(tool(fn.__name__, (fn.__doc__ or fn.__name__).strip(), params,
+                            annotations=ToolAnnotations(maxResultSizeChars=MAX_RESULT_CHARS))(handler))
     return wrapped
 
 
@@ -80,8 +84,8 @@ def build_options(workspace: Path, model: str, tools: list, config_dir: str, eff
         # 組み込みの道具はすべて止め、Koyorina の道具だけを許す。
         tools=[], allowed_tools=[f"mcp__{SERVER}__{fn.__name__}" for fn in tools],
         mcp_servers={SERVER: create_sdk_mcp_server(SERVER, tools=mcp_tools(tools))}, strict_mcp_config=True,
-        # スキルは載せない。道具が作業場所の中しか見えないので、作業場所の外のスキルは読めない。
-        system_prompt=conventions(with_skills=False) + SYSTEM_NOTE,
+        # スキルは作業場所の外にあるので、規約の一覧ではなく read_skill の案内として載せる。
+        system_prompt=conventions(with_skills=False) + tool_instructions({fn.__name__ for fn in tools}),
         setting_sources=[], cwd=str(workspace), model=model or None,
         effort=effort if effort in EFFORTS else None, max_turns=MAX_TURNS,
         env=endpoint_env(config_dir))
@@ -90,15 +94,26 @@ def build_options(workspace: Path, model: str, tools: list, config_dir: str, eff
 def classify(status, text: str) -> BaseException:
     if status == 429 or "rate_limit" in text or "429" in text:
         return QuotaExceeded("Claude API rate limited")
-    if status in {500, 502, 503, 529} or "overloaded" in text:
+    if status in {500, 502, 503, 504, 529} or "overloaded" in text or "Connection" in text:
         return ProviderUnavailable("Claude API temporarily unavailable")
     return RuntimeError(f"Claude generation failed: {text[:300]}")
 
 
+async def with_documents(prompt: str, documents: list[Path]):
+    """画像とPDFを依頼文と一緒に渡す。道具では読めない形式なので、最初の発言に載せる。"""
+    content = [{"type": "text", "text": prompt}]
+    for path in documents:
+        mime = attachments.media_type(path)
+        content.append({"type": "document" if mime == "application/pdf" else "image",
+                        "source": {"type": "base64", "media_type": mime,
+                                   "data": base64.b64encode(path.read_bytes()).decode("ascii")}})
+    yield {"type": "user", "message": {"role": "user", "content": content}, "parent_tool_use_id": None}
+
+
 async def run(workspace: Path, *, prompt: str, model: str, progress, effort: str = "",
-              installer=None, query=None, options_builder=None) -> dict:
+              installer=None, checker=None, documents=(), query=None, options_builder=None) -> dict:
     """1ターン。書いたファイルは workspace に残る。使ったトークンを返す。"""
-    tools = sdk_tools(workspace, progress, installer)
+    tools = generation_tools(workspace, progress, installer, checker)
     config_dir = tempfile.mkdtemp(prefix="claude-sdk-", dir="/tmp" if Path("/tmp").is_dir() else None)
     detail = "／".join(filter(None, [model, effort]))
     progress.record("status", f"生成を開始しました（{detail}／Claude）。応答を待っています。")
@@ -106,9 +121,10 @@ async def run(workspace: Path, *, prompt: str, model: str, progress, effort: str
         options = (options_builder or build_options)(workspace, model, tools, config_dir, effort)
         if query is None:
             from claude_agent_sdk import query
-        pieces, usage = [], {}
+        pieces, usage, retrying = [], {}, False
         async with asyncio.timeout(TURN_TIMEOUT):
-            async for message in query(prompt=prompt, options=options):
+            async for message in query(prompt=with_documents(prompt, documents) if documents else prompt,
+                                       options=options):
                 kind = type(message).__name__
                 if kind == "AssistantMessage":
                     for block in message.content:
@@ -117,7 +133,16 @@ async def run(workspace: Path, *, prompt: str, model: str, progress, effort: str
                             # 最後の報告はこの行になる（Gemini と同じく1行を書き換えていく）。
                             if text := safe_report("\n\n".join(pieces)):
                                 progress.record("codex", text, response=True, key=SAY_KEY)
-                elif kind == "ResultMessage":
+                elif kind == "SystemMessage" and message.subtype == "api_retry":
+                    # 混雑や通信断のやり直しは SDK が間隔を延ばしながら行う。ここでは重ねず、待っていることだけ伝える。
+                    delay = max(1, round((message.data.get("retry_delay_ms") or 0) / 1000))
+                    progress.record("status", f"Claudeが混雑しているか、通信が途切れました。{delay}秒後に再試行します。",
+                                    key="claude-retry", state="running")
+                    retrying = True
+                if retrying and kind == "AssistantMessage":
+                    progress.record("status", "Claudeとの通信が戻りました。", key="claude-retry", state="done")
+                    retrying = False
+                if kind == "ResultMessage":
                     usage = usage_of(message.usage)
                     # 失敗で終わっても、ここまでに使ったぶんは記録に残す。
                     usage_meter.charge(usage)
@@ -130,12 +155,12 @@ async def run(workspace: Path, *, prompt: str, model: str, progress, effort: str
 
 
 async def claude_turn(workspace: Path, model: str, specification, instruction, progress,
-                      effort="", notes="", text=None, installer=None, **sdk) -> dict:
+                      effort="", notes="", text=None, installer=None, *, job_id=None, checker=None, **sdk) -> dict:
     """生成エージェントから呼ぶ入口。text を渡すと、その依頼文でそのまま回す（検査の失敗を戻す修正）。"""
     prompt = text if text is not None else (
         (instruction_prompt(instruction, specification) if instruction else generation_prompt(specification)) + notes)
     return await run(workspace, prompt=prompt, model=model, progress=progress, effort=effort,
-                     installer=installer, **sdk)
+                     installer=installer, checker=checker, documents=attachments.documents(workspace, job_id), **sdk)
 
 
 def usage_of(usage: dict | None) -> dict:

@@ -188,3 +188,70 @@ def upgrade():
 """)
     result = check()
     assert result.returncode == 0, result.stdout
+
+
+@pytest.mark.parametrize("request_text, wanted", [
+    ("AIで要約する機能を追加", True), ("問い合わせをAIに分類させて", True), ("AI要約を付けて", True),
+    ("EMAILの一覧を追加", False), ("表示の変更", False)])
+def test_ai_requests_written_in_japanese_get_the_gemini_module(request_text, wanted):
+    enabled = spec(llm={"backend": "vertex"})
+    files = generation_files(enabled, request_text, existing=True)
+    assert ("backend/core/koyorina_gemini.py" in files) is wanted
+
+
+def schema_check(root):
+    import subprocess
+    import sys
+    return subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "-o", "pythonpath=.",
+                           "backend/tests/test_koyorina_database.py"], cwd=root, capture_output=True, text=True, timeout=60)
+
+
+def test_a_model_change_without_a_migration_is_reported(tmp_path):
+    core = templates(tmp_path, spec())
+    (core.parent / "main.py").write_text("from backend import models\n")
+    model = """from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+class Base(DeclarativeBase): pass
+class Item(Base):
+    __tablename__ = "items"
+    id: Mapped[int] = mapped_column(primary_key=True)
+"""
+    (core.parent / "models.py").write_text(model)
+    versions = core.parent / "migrations/versions"
+    versions.mkdir()
+    (versions / "first.py").write_text("""from alembic import op
+revision = "first"
+down_revision = None
+def upgrade():
+    op.execute("CREATE TABLE items (id INTEGER PRIMARY KEY)")
+""")
+    assert schema_check(tmp_path).returncode == 0
+    (core.parent / "models.py").write_text(model + """    note: Mapped[str]
+class Tag(Base):
+    __tablename__ = "tags"
+    id: Mapped[int] = mapped_column(primary_key=True)
+""")
+    failure = schema_check(tmp_path)
+    assert failure.returncode == 1 and "items.note" in failure.stdout and "tags" in failure.stdout
+    (versions / "second.py").write_text("""from alembic import op
+revision = "second"
+down_revision = "first"
+def upgrade():
+    op.execute("ALTER TABLE items ADD COLUMN note TEXT")
+    op.execute("CREATE TABLE tags (id INTEGER PRIMARY KEY)")
+""")
+    result = schema_check(tmp_path)
+    assert result.returncode == 0, result.stdout
+
+
+def test_only_the_untouched_old_schema_test_is_replaced(tmp_path, monkeypatch):
+    from hashlib import sha256
+    from backend.domain import generation
+    target = tmp_path / generation.SCHEMA_TEST
+    assert not generation.refresh_schema_test(tmp_path)
+    target.parent.mkdir(parents=True)
+    target.write_text("old")
+    assert not generation.refresh_schema_test(tmp_path) and target.read_text() == "old"
+    monkeypatch.setattr(generation, "SUPERSEDED_SCHEMA_TESTS", {sha256(b"old").hexdigest()})
+    assert generation.refresh_schema_test(tmp_path)
+    assert "test_models_match_migrations" in target.read_text()
+    assert not generation.refresh_schema_test(tmp_path)
