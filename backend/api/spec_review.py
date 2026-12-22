@@ -11,11 +11,10 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
-from backend.api.codex import claude_options
 from backend.api.generation import current_code, latest_local_bundle
 from backend.api.projects import RevisionInput, archive_spec, mark_spec_edited, output, working, editable
 from backend.api.tenant_llm import default_provider, generation_settings, require_provider
-from backend.core import codex_models, gemini_client
+from backend.core import claude_models, codex_models, gemini_client
 from backend.domain.generation import GEMINI_THINKING_LEVELS, REASONING_EFFORTS, Provider, gemini_options
 from backend.core.auth import actor, get_db
 from backend.core.db import Audit, GenerationJob, Project, SpecVersion, TenantMigration
@@ -148,7 +147,7 @@ async def model_choices(sessions, settings, uid, tenant, provider):
         choices = [item["id"] for item in gemini_options(settings.gemini_models)]
     elif provider == "claude":
         default = settings.claude_model
-        efforts = {item["id"]: item["efforts"] for item in claude_options(default, settings.claude_backend)}
+        efforts = {item["id"]: item["efforts"] for item in await run_in_threadpool(claude_models.options, settings)}
         choices = list(efforts)
     else:
         default = settings.openai_compatible_model

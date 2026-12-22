@@ -152,6 +152,8 @@ export interface SystemLlm {
   environment: { enabled: boolean; model: string; label?: string; base_url?: string; backend?: string }
   agents_synced?: boolean | null
 }
+/** Claude のモデルの候補。source は api=Anthropicの一覧／builtin=用意した候補／failed=取得に失敗（用意した候補）。 */
+export interface ClaudeModelCandidates { models: string[]; source: 'api' | 'builtin' | 'failed'; builtin: string[] }
 /** テナントの生成AI。mode は system=システムの既定を使う／tenant=このテナントの設定／disabled=使わせない。 */
 export type TenantLlmMode = 'system' | 'tenant' | 'disabled'
 export interface TenantLlmState<T> { kind: string; mode: TenantLlmMode; settings: T | null; system: T

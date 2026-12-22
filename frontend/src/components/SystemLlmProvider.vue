@@ -2,7 +2,7 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { useSystemLlm, type SystemLlmKind } from '@/composables/useSystemLlm'
 import { tenantProvider, type TenantLlm } from '@/composables/useTenantLlm'
-import type { TenantLlmMode } from '@/types'
+import type { ClaudeModelCandidates, TenantLlmMode } from '@/types'
 
 // 生成に使う OpenAI互換API／Claude。保存するまでは環境の設定のまま動く。
 // tenant を渡すと、そのテナントの設定にする（無ければシステムの既定を使う）。
@@ -24,7 +24,14 @@ const systemSummary = computed(() => {
 const claude = computed(() => props.kind === 'claude')
 const kindName = computed(() => claude.value ? 'Claude' : 'OpenAI互換API')
 const backend = ref<'api_key' | 'vertex'>('api_key'), project = ref(''), location = ref('global')
-const claudeModels = ['claude-sonnet-5', 'claude-opus-5-5']
+const candidates = ref<ClaudeModelCandidates>()
+// Anthropicの一覧は保存済みのキーで取ったもの。Vertex AI では用意した候補を出す。
+const claudeModels = computed(() => (backend.value === 'vertex' ? candidates.value?.builtin : candidates.value?.models) ?? [])
+const modelsFailed = computed(() => backend.value === 'api_key' && candidates.value?.source === 'failed')
+async function loadCandidates() {
+  // 候補が無くてもモデル名は入力できるので、失敗しても画面は止めない。
+  try { candidates.value = await llm.claudeModels() } catch { candidates.value = undefined }
+}
 const enabled = ref(false), model = ref('')
 const label = ref(''), baseUrl = ref(''), apiKey = ref('')
 
@@ -40,7 +47,10 @@ watch(llm.current, value => {
   label.value = source.label || 'OpenAI互換API'
   baseUrl.value = source.base_url || ''
 }, { immediate: true })
-onMounted(() => { if (!props.tenant) llm.refresh() })
+onMounted(() => {
+  if (!props.tenant) llm.refresh()
+  if (claude.value) void loadCandidates()
+})
 
 const keyBlocked = computed(() => !!apiKey.value && !llm.current.value?.secrets_available)
 const environmentSummary = computed(() => {
@@ -58,7 +68,10 @@ async function save() {
           location: backend.value === 'vertex' ? location.value : '' }
       : { enabled: enabled.value, label: label.value, base_url: baseUrl.value, model: model.value }
   const key = claude.value && backend.value === 'vertex' ? '' : apiKey.value.trim()
-  if (await llm.save(input, key)) apiKey.value = ''
+  if (await llm.save(input, key)) {
+    apiKey.value = ''
+    if (claude.value) await loadCandidates()
+  }
 }
 </script>
 
@@ -98,10 +111,13 @@ async function save() {
             <v-combobox v-model="model" :items="claudeModels" label="モデル" />
             <template v-if="backend === 'vertex'">
               <v-text-field v-model="project" label="GCP プロジェクトID" />
-              <v-text-field v-model="location" label="リージョン" placeholder="global や us-east5"
+              <v-text-field v-model="location" label="リージョン" placeholder="global、us、eu（4.6以前は us-east5 なども可）"
                 persistent-placeholder />
             </template>
           </div>
+          <p v-if="modelsFailed" class="tip tip--warn my-3">
+            <v-icon icon="mdi-alert-outline" /><span>Anthropic からモデルの一覧を取得できなかったため、代表的なモデルを
+              出しています。APIキーと通信を確認してください。モデル名は直接入力もできます。</span></p>
           <p v-if="backend === 'vertex'" class="meta">認証は「Gemini」タブの Vertex AI（Workload Identity 連携か
             鍵ファイル）と同じ身元を使います。その身元に、上のプロジェクトで Claude を使う権限
             （roles/aiplatform.user）を付けてください。Claude のモデルは Model Garden で有効にしておく必要があります。</p>

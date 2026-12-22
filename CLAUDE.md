@@ -69,7 +69,7 @@ frontend (Vue) ── /api ──> 管理アプリ backend/main.py ── Postgr
 | 生成元ごとの挙動 | `core/codex_bridge.py`, `worker/gemini_generation.py`, `worker/claude_agent.py`, `worker/openai_compatible_agent.py` | — | `codex_generation`, `gemini_generation`, `claude_agent`, `openai_compatible_agent` |
 | 生成後の依存導入・検査 | `domain/toolchain.py`, `worker/toolchain_runner.py`, `worker/self_checks.py` | `GenerationChecks.vue` | `toolchain`, `self_checks` |
 | 生成アプリの作り方・見た目 | `conventions/`, `Skills/`（ルート） | — | `conventions_source`, `generation_components` |
-| 生成AIの設定・APIキー | `domain/system_llm.py`, `domain/system_gemini.py`, `domain/tenant_llm.py` と対応する `api/` | `SystemLlm*.vue`, `SystemGemini.vue`, `TenantAiSettings.vue` | `system_llm`, `system_gemini`, `tenant_llm` |
+| 生成AIの設定・APIキー | `domain/system_llm.py`, `domain/system_gemini.py`, `domain/tenant_llm.py` と対応する `api/`、Claudeのモデル一覧は `core/claude_models.py` | `SystemLlm*.vue`, `SystemGemini.vue`, `TenantAiSettings.vue` | `system_llm`, `system_gemini`, `tenant_llm`, `claude_models` |
 | プロジェクト・仕様・ヒアリング | `api/projects.py`, `domain/projects.py`, `domain/interview.py`, `api/spec_review.py` | `HomeView.vue`, `SpecDocuments.vue`, `RequirementsInterview.vue` | `projects`, `spec_review`, `interview_schema` |
 | プレビュー | `api/preview.py`, `core/preview_backend.py`, `worker/preview_controller.py`, `domain/preview.py` | `PreviewControls.vue`, `usePreview.ts` | `preview*` |
 | 公開・ビルド | `api/publication.py`, `domain/publication.py`, `worker/publication_controller.py` | `PublicationPanel.vue`, `PublicationOperations.vue` | `publication`, `compose_publication` |

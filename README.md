@@ -217,7 +217,7 @@ docker compose up -d --build
 - **Codex**: 画面の「Codexへログイン」から本人のChatGPTアカウントに接続します。管理画面の「生成AIの設定 → Codex」で、各自のChatGPT認証の代わりに運営の共通APIキー（OpenAI）を全員で使う設定にもできます
 - **Gemini**: Gemini API（Google AI StudioのAPIキー）
 - **Ollama等のOpenAI互換API / Claude**: 接続先・モデル・APIキー。ホストのOllamaは
-  `http://host.docker.internal:11434/v1`
+  `http://host.docker.internal:11434/v1`。ClaudeをAPIキーで使うと、モデルの候補はAnthropicの一覧から自動で出ます
 
 止めるときは `docker compose down`（データは残ります）。ログは
 `docker compose logs -f app codex-controller agent`。`make compose-up` / `compose-down` /

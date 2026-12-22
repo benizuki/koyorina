@@ -1,6 +1,6 @@
 import { ref } from 'vue'
 import { api } from './useApi'
-import type { SystemLlm } from '@/types'
+import type { ClaudeModelCandidates, SystemLlm } from '@/types'
 
 export type SystemLlmKind = 'openai-compatible' | 'claude'
 export type SystemLlmForm = Pick<SystemLlm, 'enabled' | 'model' | 'label' | 'base_url'
@@ -31,5 +31,8 @@ export function useSystemLlm(kind: SystemLlmKind | 'codex') {
     } finally { saving.value = false }
   }
 
-  return { current, loading, saving, error, refresh, save }
+  /** Claude のモデルの候補。保存済みの設定で取る。 */
+  const claudeModels = () => api<ClaudeModelCandidates>('/api/system/llm/claude/models')
+
+  return { current, loading, saving, error, refresh, save, claudeModels }
 }

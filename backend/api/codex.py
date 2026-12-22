@@ -7,7 +7,7 @@ from backend.domain import multi_model
 from backend.domain.roles import can_develop_in
 from backend.core.generation_client import controller
 from backend.api.tenant_llm import generation_settings
-from backend.core import codex_models, gemini_client
+from backend.core import claude_models, codex_models, gemini_client
 from backend.domain.generation import gemini_options, openai_compatible_options
 
 router = APIRouter(prefix="/api/codex")
@@ -98,16 +98,6 @@ async def start_runtime(tenant_id: UUID, request: Request):
                             tenant_id=tenant_id)
 
 
-def claude_options(model: str, where: str) -> list[dict]:
-    """Claude の選択肢。設定したモデルを既定にし、もう一方の代表的なモデルも並べる。"""
-    names = [model] + [name for name in ("claude-sonnet-5", "claude-opus-5-5") if name != model]
-
-    return [{"id": name, "label": f"{name}（Claude・{where}）", "provider": "claude",
-             "description": "Claude Agent SDK で生成します。コマンドは実行しません。",
-             "efforts": ["low", "medium", "high", "xhigh", "max"], "default_effort": "high",
-             "is_default": False} for name in names if name]
-
-
 @router.get("/models")
 async def models(request: Request, tenant_id: UUID | None = None):
     """選べるモデル。Codexは本人の接続から、Gemini・OpenAI互換は運用設定から出す。
@@ -156,8 +146,7 @@ async def models(request: Request, tenant_id: UUID | None = None):
                                              settings.openai_compatible_label)
 
     if getattr(settings, "claude_enabled", False):
-        options += claude_options(settings.claude_model,
-                                  "Vertex AI" if settings.claude_backend == "vertex" else "Anthropic API")
+        options += await run_in_threadpool(claude_models.options, settings)
 
     if settings.default_generator != "codex":
         # 既定はCodexが先頭に来る並び順とCodex自身のis_defaultで決まる。

@@ -161,7 +161,8 @@ def overrides(values: dict, secret_key: str) -> dict:
     update = {}
     if claude := values.get(CLAUDE):
         update.update(claude_enabled=bool(claude.get("enabled")), claude_model=claude.get("model") or "",
-                      claude_backend=claude.get("backend") or "api_key")
+                      claude_backend=claude.get("backend") or "api_key",
+                      claude_api_key=SecretStr(_open(secret_key, claude.get("api_key_encrypted"))))
     if compatible := values.get(OPENAI_COMPATIBLE):
         update.update(openai_compatible_enabled=bool(compatible.get("enabled")),
                       openai_compatible_label=compatible.get("label") or "OpenAI互換API",

@@ -12,7 +12,7 @@ from sqlalchemy import select
 from starlette.concurrency import run_in_threadpool
 
 from backend.api.masters import existing_tenant, tenant_administrator
-from backend.core import gemini_client, k8s_token
+from backend.core import claude_models, gemini_client, k8s_token
 from backend.core.db import Audit, SystemSetting, TenantLlmSetting
 from backend.core.generation_client import controller_system
 from backend.domain import system_gemini, tenant_ai, tenant_llm
@@ -194,6 +194,16 @@ async def gemini_models(tenant_id: UUID, request: Request):
     except Exception as exc:
         raise candidate_failure(exc) from None
     return {"models": with_levels(found)}
+
+
+@router.get("/{tenant_id}/llm/claude/models")
+def claude_candidates(tenant_id: UUID, request: Request):
+    """テナントの設定画面に出す Claude のモデルの候補。テナントの設定が無ければシステムの既定で問い合わせる。"""
+    with request.app.state.sessions() as db:
+        tenant_administrator(request, db, tenant_id)
+        existing_tenant(db, tenant_id)
+        settings = generation_settings(request, tenant_id, db=db)
+    return claude_models.candidates(settings)
 
 
 @router.get("/{tenant_id}/llm/workload-identity")

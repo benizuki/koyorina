@@ -14,7 +14,7 @@ from google.auth.exceptions import RefreshError
 from pydantic import ValidationError
 from starlette.concurrency import run_in_threadpool
 
-from backend.core import gemini_client, k8s_token, model_prices, secret_box
+from backend.core import claude_models, gemini_client, k8s_token, model_prices, secret_box
 from backend.core.auth import actor
 from backend.core.db import Audit, SystemSetting
 from backend.core.generation_client import controller_system
@@ -269,6 +269,14 @@ def llm_settings(name: str, request: Request):
         row = db.get(SystemSetting, kind)
 
         return system_llm.visible(kind, row.value if row else None, settings, secret_key(settings))
+
+
+@router.get("/llm/claude/models")
+def claude_candidates(request: Request):
+    """設定画面に出す Claude のモデルの候補。保存済みの設定で問い合わせる。"""
+    with request.app.state.sessions() as db:
+        administrator(request, db)
+    return claude_models.candidates(gemini_client.effective(request.app.state.settings))
 
 
 @router.put("/llm/{name}")

@@ -104,6 +104,8 @@ class Settings(BaseSettings):
     claude_enabled: bool = False
     claude_model: str = "claude-sonnet-5"
     claude_backend: str = "api_key"
+    # 画面で保存したキーを重ねる場所。モデルの一覧を取るためだけに使う（生成はエージェントが行う）。
+    claude_api_key: SecretStr = SecretStr("")
     # 生成アプリのイメージの置き場。private=クラスタ内のRegistry / artifact=Artifact Registry。
     # 本番はartifactを想定する。取り込んだイメージに脆弱性検査が付くため。
     app_registry_kind: str = "private"

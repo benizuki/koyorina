@@ -1,6 +1,6 @@
 import { computed, ref, type Ref } from 'vue'
 import { api } from './useApi'
-import type { AIProvider, GeminiModelCandidate, SystemGemini, SystemLlm, SystemWorkloadIdentity, TenantLlmMode, TenantLlmSettings,
+import type { AIProvider, ClaudeModelCandidates, GeminiModelCandidate, SystemGemini, SystemLlm, SystemWorkloadIdentity, TenantLlmMode, TenantLlmSettings,
   TenantLlmState } from '@/types'
 import type { SystemGeminiForm } from './useSystemSettings'
 import type { SystemLlmForm, SystemLlmKind } from './useSystemLlm'
@@ -58,7 +58,11 @@ export function useTenantLlm(tenantId: string) {
     return (await api<{ models: GeminiModelCandidate[] }>(`${path}/gemini/models`, 'POST')).models
   }
 
-  return { state, identity, loading, saving, error, identityError, refresh, save, saveDefault, loadIdentity, listModels }
+  /** Claude のモデルの候補。テナントの設定が無ければシステムの既定で取る。 */
+  const claudeModels = () => api<ClaudeModelCandidates>(`${path}/claude/models`)
+
+  return { state, identity, loading, saving, error, identityError, refresh, save, saveDefault, loadIdentity, listModels,
+    claudeModels }
 }
 
 export type TenantLlm = ReturnType<typeof useTenantLlm>
@@ -87,5 +91,6 @@ export function tenantProvider(tenant: TenantLlm, kind: SystemLlmKind | 'codex')
     current: computed(() => shown(tenant.state.value?.[key])) as Ref<SystemLlm | undefined>,
     loading: tenant.loading, saving: tenant.saving, error: tenant.error, refresh: tenant.refresh,
     save: (input: SystemLlmForm, apiKey: string) => tenant.save(key, 'tenant', input, apiKey),
+    claudeModels: tenant.claudeModels,
   }
 }
