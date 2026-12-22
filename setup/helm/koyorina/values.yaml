@@ -85,6 +85,8 @@ agentToleration: false
 serverNodeSelector: {}
 
 storageClass: local-path
+# PVCを拡張できないStorageClass（カンマ区切り）。画面では増量の代わりに警告基準を変える。
+fixedStorageClasses: local-path
 storageAccessMode: ReadWriteOnce
 
 codex:

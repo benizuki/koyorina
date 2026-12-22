@@ -1,4 +1,4 @@
-"""Track storage class and per-claim local-path warning budgets."""
+"""Track storage class and warning budgets for claims that cannot be expanded."""
 from alembic import op
 import sqlalchemy as sa
 

@@ -63,6 +63,7 @@ spec:
             - {name: PREVIEW_CONTROLLER_NODE, value: ""}
             - {name: PREVIEW_CONTROLLER_NODE_SELECTOR, value: {{ .Values.nodeSelector | toJson | quote }}}
             - {name: PREVIEW_CONTROLLER_STORAGE_CLASS, value: {{ .Values.storageClass | quote }}}
+            - {name: PREVIEW_CONTROLLER_FIXED_STORAGE_CLASSES, value: {{ .Values.fixedStorageClasses | quote }}}
             - {name: PREVIEW_CONTROLLER_STORAGE_ACCESS_MODE, value: {{ .Values.storageAccessMode | quote }}}
             - {name: PREVIEW_CONTROLLER_AGENT_TOLERATION, value: {{ .Values.agentToleration | quote }}}
             - {name: PREVIEW_CONTROLLER_IMAGE_PULL_SECRET, value: {{ .Values.previewImagePullSecret | quote }}}

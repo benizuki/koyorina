@@ -53,7 +53,7 @@ export interface AiUsageSummary {
   tenants: AiUsageTenantRow[]
 }
 export interface StorageClaimUsage {
-  storage_class?: string | null; basis_bytes?: number
+  storage_class?: string | null; fixed_size?: boolean; basis_bytes?: number
   status: 'ok' | 'missing' | 'error' | 'unavailable' | 'not_measured'; claim_name: string
   requested_bytes: number; used_bytes: number; capacity_bytes: number; available_bytes: number
   usage_percent: number; level: 'ok' | 'warning' | 'danger' | 'unknown'

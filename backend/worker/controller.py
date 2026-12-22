@@ -128,6 +128,8 @@ class ControllerSettings(BaseSettings):
     # 既定は無効。環境ファイルからコントローラを経由して明示的に有効化する。
     audit_log_request_content: bool = False
     storage_class: str = Field(default="local-path", max_length=253)
+    # PVCを拡張できないStorageClass（カンマ区切り）。拡張の依頼を断る。
+    fixed_storage_classes: str = "local-path"
     # 既定のストレージクラスはReadWriteOnceのノード固定型。Filestore/NFS 等の
     # RWX クラスへ切り替えると、テナントPVCを複数ノードへ跨いでマウントできる。
     storage_access_mode: Literal["ReadWriteOnce", "ReadWriteMany"] = "ReadWriteOnce"
@@ -1673,7 +1675,8 @@ def create_controller(settings=None):
         if settings.backend == "compose":
             raise HTTPException(409, "Compose環境では拡張できません。")
         async with mutation_lock:
-            return await expand_claim(provisioner.kube, generation_claim(tenant_id), payload)
+            return await expand_claim(provisioner.kube, generation_claim(tenant_id), payload,
+                                      settings.fixed_storage_classes)
 
     @app.get("/tenants/{tenant_id}/storage")
     async def storage(tenant_id: UUID):

@@ -115,6 +115,8 @@ class Settings(BaseSettings):
     # 公開用イメージを残す件数（成功したビルドの新しいもの）。公開中のものは件数に関わらず残す。
     publication_keep_builds: int = Field(default=5, ge=1, le=50)
     app_registry_scanning_enabled: bool = False
+    # PVCを拡張できないStorageClass（カンマ区切り）。増量の代わりに警告基準だけを変える。
+    fixed_storage_classes: str = "local-path"
 
     @model_validator(mode="after")
     def safe_configuration(self):

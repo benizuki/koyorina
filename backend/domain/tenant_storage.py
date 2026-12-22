@@ -18,6 +18,11 @@ class StorageIncrease(BaseModel):
     storage_class: str = Field(min_length=1, max_length=253)
 
 
+def storage_class_names(value: str) -> frozenset[str]:
+    """カンマ区切りの設定値を、StorageClass名の集合にする。"""
+    return frozenset(name.strip() for name in value.split(",") if name.strip())
+
+
 def canonical_tenant_id(value: str | UUID) -> str:
     """Accept only UUID tenant identifiers before they reach Kubernetes."""
     return str(UUID(str(value)))

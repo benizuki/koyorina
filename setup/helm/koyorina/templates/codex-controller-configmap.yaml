@@ -39,6 +39,7 @@ data:
   CONTROLLER_AUDIT_CA_CONFIGMAP: {{ .Values.auditCaConfigMap | quote }}
   CONTROLLER_AUDIT_LOG_REQUEST_CONTENT: {{ .Values.auditLogRequestContent | quote }}
   CONTROLLER_STORAGE_CLASS: {{ .Values.storageClass | quote }}
+  CONTROLLER_FIXED_STORAGE_CLASSES: {{ .Values.fixedStorageClasses | quote }}
   # ノード固定型ストレージ(RWO)が既定。Filestore/NFS等のRWXクラスを作ったら
   # ReadWriteManyへ切り替えられる（docs/deployment/storage.md参照）。
   CONTROLLER_STORAGE_ACCESS_MODE: {{ .Values.storageAccessMode | quote }}

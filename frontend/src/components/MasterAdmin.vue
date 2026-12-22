@@ -177,18 +177,18 @@ const storageStatus = (value: string) => ({ ok: '正常', warning: '注意', dan
 const storageKinds = ['generation', 'preview'] as const
 type StorageKind = typeof storageKinds[number]
 type StorageTenant = StorageUsageSummary['tenants'][number]
-const change = ref<{ row: StorageTenant; kind: StorageKind; current: number; storageClass: string }>()
+const change = ref<{ row: StorageTenant; kind: StorageKind; current: number; storageClass: string; fixedSize: boolean }>()
 const targetGiB = ref('')
 const storageMessage = ref('')
-const localBudget = computed(() => change.value?.storageClass === 'local-path')
+const localBudget = computed(() => !!change.value?.fixedSize)
 const validIncrease = computed(() => !!change.value && Number.isInteger(Number(targetGiB.value))
   && Number(targetGiB.value) <= 8388607 && Number(targetGiB.value) * 1024 ** 3 > change.value.current)
 function openIncrease(row: StorageTenant, kind: StorageKind) {
-  const { storage_class, basis_bytes } = row[kind]
+  const { storage_class, fixed_size, basis_bytes } = row[kind]
   if (!storage_class || !basis_bytes) return
   targetGiB.value = ''
   storageMessage.value = error.value = ''
-  change.value = { row, kind, current: basis_bytes, storageClass: storage_class }
+  change.value = { row, kind, current: basis_bytes, storageClass: storage_class, fixedSize: !!fixed_size }
 }
 async function submitIncrease() {
   if (!change.value || !validIncrease.value || loading.value) return
@@ -265,7 +265,7 @@ const claimText = (claim: StorageClaimUsage) =>
             @click="refreshStorage(true)">再計測</v-btn>
         </div>
         <p class="tip usage-note mb-4"><v-icon icon="mdi-information-outline" />
-          <span>各領域は「使用量 / 要求容量」で表示します。local-path の分母は警告基準で、ノードの空き容量を共有します。
+          <span>各領域は「使用量 / 要求容量」で表示します。「基準変更」と出る領域の分母は警告基準で、ノードの空き容量を共有します。
             変更ボタンがない場合は再計測してください。</span></p>
         <div v-if="storage" class="usage-cards storage-cards mb-4">
           <v-card class="metric pa-4"><v-icon icon="mdi-harddisk" /><div>
@@ -293,7 +293,7 @@ const claimText = (claim: StorageClaimUsage) =>
                 {{ claimText(row[kind]) }}
                 <v-btn v-if="row[kind].status === 'ok' && row[kind].storage_class && row[kind].basis_bytes"
                   size="small" variant="text" color="primary" :disabled="loading" @click="openIncrease(row, kind)">
-                  {{ row[kind].storage_class === 'local-path' ? '基準変更' : '増量' }}
+                  {{ row[kind].fixed_size ? '基準変更' : '増量' }}
                 </v-btn>
               </td><td>{{ bytes(row.used_bytes) }}</td>
               <td><span class="chip chip--sm" :class="row.level === 'danger' ? 'chip--warn' : 'chip--brand'">
@@ -308,7 +308,7 @@ const claimText = (claim: StorageClaimUsage) =>
             <v-card-text>
               <strong>{{ change.row.tenant_name }} ／ {{ change.kind === 'generation' ? '生成領域' : 'プレビュー領域' }}</strong>
               <p class="mb-3">現在の{{ localBudget ? '警告基準' : '要求容量' }}　{{ bytes(change.current) }}</p>
-              <p v-if="localBudget" class="mb-4">local-path では設定値の80%で注意、90%で逼迫と表示します。
+              <p v-if="localBudget" class="mb-4">{{ change.storageClass }} では設定値の80%で注意、90%で逼迫と表示します。
                 ノードの空き容量や実際に保存できる量は変わりません。</p>
               <p v-else class="mb-4">{{ change.storageClass }} に拡張を申請します。増量後は縮小できません。
                 追加料金が発生する場合があります。</p>

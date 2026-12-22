@@ -93,6 +93,8 @@ class ControllerSettings(BaseSettings):
             return json.loads(value)
         return value
     storage_class: str = Field(default="local-path", max_length=253)
+    # PVCを拡張できないStorageClass（カンマ区切り）。拡張の依頼を断る。
+    fixed_storage_classes: str = "local-path"
     storage_access_mode: Literal["ReadWriteOnce", "ReadWriteMany"] = "ReadWriteOnce"
     storage_size: str = Field(default="20Gi", max_length=20)
     # 旧共有PVCは管理者が開始した移行Podだけが読む。
@@ -946,7 +948,8 @@ def create_controller(settings=None):
     @app.put("/tenants/{tenant_id}/storage")
     async def increase_storage(tenant_id: UUID, payload: StorageIncrease):
         async with provisioner.lock:
-            return await expand_claim(provisioner.kube, preview_claim(tenant_id), payload)
+            return await expand_claim(provisioner.kube, preview_claim(tenant_id), payload,
+                                      settings.fixed_storage_classes)
 
     @app.get("/tenants/{tenant_id}/storage")
     async def storage(tenant_id: UUID):

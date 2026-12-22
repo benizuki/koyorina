@@ -53,6 +53,13 @@ def test_platform_admin_refreshes_and_reads_tenant_storage(tmp_path, monkeypatch
         change.update(size_gib=30, current_bytes=40 * 1024**3)
         assert client.put(path + "/generation", json=change).status_code == 422
 
+        # どのStorageClassを拡張不可とみなすかは設定で決まる。
+        assert refreshed["generation"]["fixed_size"] and not refreshed["preview"]["fixed_size"]
+        app.state.settings = settings.model_copy(update={"fixed_storage_classes": "other, standard"})
+        moved = client.get("/api/admin/storage-usage").json()["tenants"][0]["generation"]
+        assert not moved["fixed_size"] and moved["basis_bytes"] == 1000
+        app.state.settings = settings
+
         with app.state.sessions.begin() as db:
             preview = db.get(StorageUsageSnapshot, (tenant_id, "preview"))
             preview.status, preview.storage_class = "ok", "standard"
@@ -98,3 +105,9 @@ def test_controllers_only_expand_current_tenant_claim(tmp_path):
             assert client.put(url, json=change).json() == {"requested_bytes": 30 * 1024**3}
             assert updates == [{"metadata": {"resourceVersion": "42"},
                                 "spec": {"resources": {"requests": {"storage": "30Gi"}}}}]
+
+        fixed = module.create_controller(settings.model_copy(update={"fixed_storage_classes": "other, standard"}))
+        fixed.state.provisioner.kube = kube
+        with TestClient(fixed, headers={"Authorization": "Bearer " + settings.token.get_secret_value()}) as client:
+            assert client.put(url, json=change).status_code == 409
+            assert len(updates) == 1

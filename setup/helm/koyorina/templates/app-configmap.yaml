@@ -5,6 +5,7 @@ metadata:
   namespace: {{ .Release.Name }}
 data:
   APP_ENV: production
+  FIXED_STORAGE_CLASSES: {{ .Values.fixedStorageClasses | quote }}
   APP_DISPLAY_NAME: {{ .Values.appDisplayName | default "" | quote }}
   APP_ORIGIN: "https://{{ .Values.domain }}"
   # 生成アプリのバックエンドが、Googleドライブ連携の内部APIを呼ぶためのURL（クラスタ内のService）。
